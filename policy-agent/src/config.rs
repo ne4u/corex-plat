@@ -500,6 +500,9 @@ pub struct WafProfile {
     /// Where `redirect` sends the visitor, or the page of a `challenge` if it
     /// is not the usual one.
     pub redirect_url: Option<String>,
+    /// Rules that let through but whose matches belong in the event log: the
+    /// virtual patches that only detect. They have to `log`.
+    pub detect_rules: Vec<u64>,
     /// The WAF rule behind `action`, which the log of a `challenge` names.
     pub rule_id: i64,
     pub rule_name: String,
@@ -1244,6 +1247,9 @@ pub struct PageProtectCfg {
     /// Client-side asset hashing: browsers report SHA-256 hashes and
     /// upload content only for corroborated, unknown hashes.
     pub client_hash: ClientHashCfg,
+    /// Also hand the CSP reports and asset beacons to the API through
+    /// Valkey: it cannot read the proxy's log, as in Docker Swarm.
+    pub share_events: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

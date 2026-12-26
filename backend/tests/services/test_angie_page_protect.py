@@ -9,8 +9,9 @@ import re
 
 import pytest
 from app.core.config import get_settings
+from app.models.logging import VectorSink
 from app.models.routing import Redirect, Rewrite
-from app.services import angie
+from app.services import angie, vector_pipeline
 from app.services.page_protect import update_page_protect_settings
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server, make_waf_rule
@@ -176,3 +177,19 @@ def test_redirects_and_rewrites_leave_its_paths_alone(db, change):
     assert not any(own.search(path) for path in ("/", "/_cx-assets.js/x", "/a/_cx-assets.js"))
     first = re.search(r"^ *(rewrite |if .*new\.example)", cfg, re.M)
     assert first and cfg.index(guard) < first.start()
+
+
+@pytest.mark.parametrize("via_vector", [False, True])
+def test_a_vector_sink_does_not_take_the_beacons_away(db, monkeypatch, via_vector):
+    """Angie may leave them out of its stdout, where the sampler reads them,
+    only if Vector is told to write them to the file, and can: our deployments
+    mount the directory read-only for it."""
+    monkeypatch.setattr(settings, "PAGE_PROTECT_EVENTS_VIA_VECTOR", via_vector)
+    _listener(db)
+    _enable(db)
+    db.add(VectorSink(name="logs", type="http", source="corex", options={"uri": "https://logs.example"}, enabled=True))
+    db.commit()
+    [stdout] = [line for line in angie.generate_config(db).splitlines() if "access_log  /dev/stdout" in line]
+    assert stdout.endswith("if=$cx_log_stdout;" if via_vector else "if=$cx_log_write;")
+    toml = vector_pipeline.generate_vector_toml_text(db)
+    assert (settings.PAGE_PROTECT_EVENTS_PATH in toml) is via_vector

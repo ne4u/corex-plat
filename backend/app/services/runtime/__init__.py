@@ -29,7 +29,7 @@ from .base import RuntimeBackend
 logger = logging.getLogger(__name__)
 
 
-class _NullRuntime(RuntimeBackend):
+class NullRuntime(RuntimeBackend):
     """No-op runtime backend — all operations return unavailable."""
 
     def validate_dataplane_config(self, config_path: str) -> tuple[bool, str]:
@@ -113,7 +113,7 @@ def get_runtime() -> RuntimeBackend:
         return HostRuntime()
     else:
         logger.info("Using null runtime backend (no container management)")
-        return _NullRuntime()
+        return NullRuntime()
 
 
-__all__ = ["RuntimeBackend", "get_runtime"]
+__all__ = ["NullRuntime", "RuntimeBackend", "get_runtime"]

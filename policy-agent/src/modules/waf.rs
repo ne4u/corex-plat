@@ -12,13 +12,14 @@
 //! when reused).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 use xngin_rs::{Request, Text, Value, Verdict};
-use zentinel_modsec::actions::DisruptiveOutcome;
+use zentinel_modsec::actions::{DisruptiveOutcome, Severity};
 use zentinel_modsec::engine::phase::Phase;
 use zentinel_modsec::engine::ruleset::{CompiledRule, RuleEngineMode};
 use zentinel_modsec::engine::CtlDirective;
@@ -70,6 +71,8 @@ struct Profile {
     denies: bool,
     /// [`head_enforced`].
     head_enforced: bool,
+    /// No rule would deny anything, with the engine On either.
+    never_denies: bool,
     /// Every rule id, at its first rule: what [`allowed`] looks up.
     ids: HashMap<String, IdRule>,
     /// The first phase with a rule that has no id and carries a
@@ -87,6 +90,8 @@ struct IdRule {
     phase: Phase,
     /// Its `allow`: None when its disruptive action is not one.
     allow: Option<AllowScope>,
+    /// Whether it denies, or redirects.
+    denies: bool,
     /// The phase of the next rule with the same id, if any.
     again: Option<Phase>,
 }
@@ -128,6 +133,12 @@ impl AllowScope {
     }
 }
 
+/// Whether a request that matches the rule goes no further.
+fn stops(r: &CompiledRule) -> bool {
+    use DisruptiveOutcome::{Block, Deny, Drop, Redirect};
+    matches!(r.on_match.disruptive, Some(Deny(_) | Block | Drop | Redirect(_)))
+}
+
 impl Profile {
     fn new(waf: ModSecurity) -> Profile {
         let set = waf.ruleset();
@@ -163,6 +174,7 @@ impl Profile {
                                 IdRule {
                                     phase: p,
                                     allow: AllowScope::of(r),
+                                    denies: stops(r),
                                     again: None,
                                 },
                             );
@@ -184,6 +196,7 @@ impl Profile {
             off: mode == RuleEngineMode::Off,
             denies: mode == RuleEngineMode::On || (mode == RuleEngineMode::DetectionOnly && switches_on),
             head_enforced: head_enforced(&waf),
+            never_denies: !ids.values().any(|r| r.denies),
             ids,
             idless_engine_ctl,
             engine_on,
@@ -280,6 +293,8 @@ pub struct Waf {
     on_match: HashMap<String, OnMatch>,
     /// `status` per profile name.
     statuses: HashMap<String, u16>,
+    /// `detect_rules` per profile name, where there are any.
+    detect_rules: HashMap<String, HashSet<String>>,
     default_profile: Option<String>,
     /// Decoded-size bound for coded response bodies (XNAP v2 carries wire
     /// bytes; decoded plaintext is unbounded without this).
@@ -518,6 +533,12 @@ impl Waf {
                     Some((name.clone(), status))
                 })
                 .collect(),
+            detect_rules: bundle
+                .waf_profiles
+                .iter()
+                .filter(|(_, prof)| !prof.detect_rules.is_empty())
+                .map(|(name, prof)| (name.clone(), prof.detect_rules.iter().map(u64::to_string).collect()))
+                .collect(),
             default_profile: bundle.waf_default_profile.clone(),
             max_decoded: DEFAULT_MAX_DECODED,
         })
@@ -613,6 +634,7 @@ impl Waf {
     /// connection-drop action, so `drop_connection` collapses to deny.
     fn deny_of(
         &self,
+        p: &Profile,
         itv: &Intervention,
         tx: &Transaction,
         profile: &str,
@@ -650,6 +672,8 @@ impl Waf {
         v.vars.push(("waf_anomaly_score".into(), score.to_string().into()));
         if let Some(first) = itv.rule_ids.first() {
             v.vars.push(("waf_rule_id".into(), first.to_string().into()));
+            let severity = itv.metadata.first().and_then(|m| m.severity);
+            Denial::new(p, tx, itv.phase, first, severity, itv.log.as_deref()).put(&mut v);
         }
         v
     }
@@ -658,6 +682,7 @@ impl Waf {
     /// under DetectionOnly. `reason` is an own deny the engine mode waived.
     fn allow_of(
         &self,
+        p: &Profile,
         tx: &Transaction,
         profile: &str,
         stream: Stream,
@@ -670,6 +695,10 @@ impl Waf {
                 .push(("waf_rules".into(), tx.matched_rules().join(",").into()));
             v.vars
                 .push(("waf_rule_id".into(), tx.matched_rules()[0].to_string().into()));
+        }
+        let detected = || Denial::detected(p, tx, stream, self.detect_rules.get(profile)?);
+        if let Some(denial) = Denial::waived(p, tx, stream).or_else(detected) {
+            denial.put(&mut v);
         }
         v
     }
@@ -706,7 +735,7 @@ impl Waf {
             return None;
         }
         if let Some(i) = tx.intervention() {
-            return Some(self.deny_of(i, &tx, &profile, Stream::Request));
+            return Some(self.deny_of(p, i, &tx, &profile, Stream::Request));
         }
         // The body is still to come: `handle_request` sees how much of it did.
         match own_checks(p, &tx, req, self.body_prefix(req).is_some()) {
@@ -733,7 +762,7 @@ impl Waf {
             return Verdict::deny(500, "waf: header phase error");
         }
         if let Some(i) = tx.intervention() {
-            return self.deny_of(i, &tx, profile, Stream::Request);
+            return self.deny_of(p, i, &tx, profile, Stream::Request);
         }
         // A body can also be cut because nothing of it was read.
         let enough = self.body_prefix(req).is_some_and(|min| req.body.len() >= min);
@@ -752,7 +781,7 @@ impl Waf {
             return Verdict::deny(500, "waf: body phase error");
         }
         match tx.intervention() {
-            Some(i) => self.deny_of(i, &tx, profile, Stream::Request),
+            Some(i) => self.deny_of(p, i, &tx, profile, Stream::Request),
             // a body-side deny waived before phase 2 stands when phase
             // 2 enforced after all: its rules saw a prefix, not the body
             // v3 sees
@@ -766,7 +795,7 @@ impl Waf {
                         false if checked.prefix_checked => Some(PREFIX_CHECKED),
                         false => waived.as_deref(),
                     };
-                    self.allow_of(&tx, profile, Stream::Request, reason)
+                    self.allow_of(p, &tx, profile, Stream::Request, reason)
                 }
             },
         }
@@ -863,14 +892,14 @@ impl Waf {
             return Verdict::deny(500, "waf: response body phase error");
         }
         let mut v = match tx.intervention() {
-            Some(i) => self.deny_of(i, &tx, profile, Stream::Response),
+            Some(i) => self.deny_of(p, i, &tx, profile, Stream::Response),
             // the decode error waived after phase 3 stands when phase 4
             // enforced after all (a ctl:ruleEngine=On there)
             None => match &waived {
                 Some(why) if enforced_in(p, &tx, Phase::ResponseBody) => {
                     return self.own_deny(&tx, profile, Stream::Response, why);
                 }
-                _ => self.allow_of(&tx, profile, Stream::Response, waived.as_deref()),
+                _ => self.allow_of(p, &tx, profile, Stream::Response, waived.as_deref()),
             },
         };
         if capped {
@@ -944,6 +973,139 @@ pub fn let_through(mut v: Verdict) -> Verdict {
         vars: v.vars,
         ..Verdict::allow()
     }
+}
+
+/// Var with the [`Denial`] of a verdict, on its way to the event log.
+/// [`take_denial`] removes it: the proxy has no use for it.
+const DENIAL: &str = "waf_denial";
+
+/// What one event names at most, as the request decides how many rules match
+/// and a message can quote it.
+const LOGGED_RULES: usize = 16;
+const LOGGED_MSG_CHARS: usize = 256;
+
+/// What the event log says about a request that a rule denies, or would deny
+/// if the engine were On or the rule did more than detect.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Denial {
+    /// The rule that denies.
+    pub rule_id: String,
+    /// Its message.
+    pub reason: Option<String>,
+    /// The rules that it is for: itself, unless it [`only_scores`], and then
+    /// all others that matched, the most severe first.
+    pub rules: Vec<LoggedRule>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LoggedRule {
+    pub rule_id: String,
+    pub severity: Option<String>,
+    pub msg: Option<String>,
+}
+
+/// Whether a CRS rule only adds up the scores of the others: it denies, but
+/// does not say for what. `_CRS_ANOMALY_PREFIXES` in waf_metrics.py.
+fn only_scores(id: &str) -> bool {
+    id.len() == 6 && ["949", "959", "980"].iter().any(|p| id.starts_with(p))
+}
+
+/// Whether a phase is about the response. What is odd about a request is no
+/// reason to deny its page.
+fn of_response(phase: Phase) -> bool {
+    phase > Phase::RequestBody
+}
+
+impl Denial {
+    /// `phase` is that of the rule that denies.
+    fn new(p: &Profile, tx: &Transaction, phase: Phase, rule_id: &str, severity: Option<u8>, reason: Option<&str>) -> Self {
+        // First the rule itself, as one with `nolog` has no message.
+        let logged = tx.messages().iter().filter_map(|m| Some((m.rule_id.as_deref()?, m.severity, m.msg.as_deref())));
+        let same_side = |id: &str| p.ids.get(id).is_none_or(|r| of_response(r.phase) == of_response(phase));
+        let mut rules: Vec<(&str, Option<u8>, Option<&str>)> = Vec::new();
+        for rule in std::iter::once((rule_id, severity, reason)).chain(logged) {
+            let named = rules.iter().any(|(id, ..)| *id == rule.0);
+            if !named && !only_scores(rule.0) && same_side(rule.0) {
+                rules.push(rule);
+            }
+        }
+        rules.sort_by_key(|(id, severity, _)| (*id != rule_id, severity.unwrap_or(u8::MAX)));
+        let cut = |m: &str| m.chars().take(LOGGED_MSG_CHARS).collect::<String>();
+        Denial {
+            rule_id: rule_id.to_string(),
+            reason: reason.map(cut),
+            rules: rules
+                .into_iter()
+                .take(LOGGED_RULES)
+                .map(|(id, severity, msg)| LoggedRule {
+                    rule_id: id.to_string(),
+                    severity: severity.map(|s| Severity::from(s).name().to_string()),
+                    msg: msg.map(cut),
+                })
+                .collect(),
+        }
+    }
+
+    /// What the rules would have denied if the engine were On. The engine
+    /// itself says nothing about it.
+    fn waived(p: &Profile, tx: &Transaction, stream: Stream) -> Option<Self> {
+        // While it is On, a rule that denies has denied.
+        if enforces(tx) || p.never_denies {
+            return None;
+        }
+        Self::of_first(p, tx, stream, |_, rule| rule.denies)
+    }
+
+    /// What the rules that only `detect` would have denied. It names no other
+    /// rules: with this one On, the engine would not have come to them.
+    fn detected(p: &Profile, tx: &Transaction, stream: Stream, detect: &HashSet<String>) -> Option<Self> {
+        // Hardly a request has a message, but many match rules without one.
+        if !tx.messages().iter().any(|m| m.rule_id.as_ref().is_some_and(|id| detect.contains(id))) {
+            return None;
+        }
+        let mut denial = Self::of_first(p, tx, stream, |id, _| detect.contains(id))?;
+        denial.rules.retain(|r| detect.contains(&r.rule_id));
+        Some(denial)
+    }
+
+    /// The denial by the first rule that matched and `denies`.
+    fn of_first(
+        p: &Profile,
+        tx: &Transaction,
+        stream: Stream,
+        denies: impl Fn(&str, &IdRule) -> bool,
+    ) -> Option<Self> {
+        let mut allowed: Option<(Phase, AllowScope)> = None;
+        let (id, phase) = tx.matched_rules().iter().find_map(|id| {
+            let rule = p.ids.get(id.as_str())?;
+            // An `allow` does nothing under DetectionOnly either.
+            if let (Some(scope), None) = (rule.allow, allowed) {
+                allowed = Some((rule.phase, scope));
+            }
+            let let_through = allowed.is_some_and(|(from, scope)| from == rule.phase || scope.covers(rule.phase));
+            // The event of the request has said this about the request.
+            let said = stream == Stream::Response && !of_response(rule.phase);
+            (denies(id, rule) && !let_through && !said).then_some((id.as_str(), rule.phase))
+        })?;
+        let own = tx.messages().iter().find(|m| m.rule_id.as_deref() == Some(id));
+        Some(Denial::new(p, tx, phase, id, own.and_then(|m| m.severity), own.and_then(|m| m.msg.as_deref())))
+    }
+
+    fn put(&self, v: &mut Verdict) {
+        // Strings only: this cannot fail.
+        v.vars.push((DENIAL.into(), serde_json::to_string(self).unwrap_or_default().into()));
+    }
+}
+
+/// Take the [`Denial`] out of a verdict; None if no rule denies.
+pub fn take_denial(v: &mut Verdict) -> Option<Denial> {
+    let at = v.vars.iter().position(|(k, _)| k == DENIAL)?;
+    serde_json::from_str(&v.vars.remove(at).1).ok()
+}
+
+/// Whether a verdict that lets through would be a denial with the engine On.
+pub fn is_waived(v: &Verdict) -> bool {
+    v.action == "allow" && v.vars.iter().any(|(k, _)| k == DENIAL)
 }
 
 /// What the access log shows as the WAF's action.

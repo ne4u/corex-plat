@@ -1597,8 +1597,8 @@ impl PolicyAgent {
         if !rt.has_waf_bypass_rules
             && (!req.body.is_empty() || req.body_truncated || req.headers_truncated)
         {
-            if let Some(v) = rt.waf.early(req) {
-                self.record_waf(req, EvAction::Deny(v.status.unwrap_or(403) as u16), &v);
+            if let Some(mut v) = rt.waf.early(req) {
+                self.record_waf(req, EvAction::Deny(v.status.unwrap_or(403) as u16), &mut v);
                 return Some(finalize(v));
             }
         }
@@ -2755,27 +2755,29 @@ impl PolicyAgent {
         None
     }
 
-    /// Log what the WAF said about a request or a held response.
-    fn record_waf(&self, req: &Request, action: EvAction, v: &Verdict) {
-        let rules = v
-            .vars
-            .iter()
-            .find(|(k, _)| k == "waf_rules")
-            .map_or("", |(_, rules)| rules.as_str());
+    /// Log what the WAF said about a request or a held response, with the
+    /// rules that it is for.
+    fn record_waf(&self, req: &Request, action: EvAction, v: &mut Verdict) {
+        let waf::Denial { rule_id, reason, rules } = waf::take_denial(v).unwrap_or_default();
         let unnamed = match req.msg == "http-response" {
             true => "waf response intervention",
             false => "waf intervention",
         };
-        self.events.record(
-            req,
-            "waf",
-            action,
-            json!({
-                "msg": v.reason.as_deref().unwrap_or(unnamed),
-                "rule_id": rules.split(',').next().unwrap_or(""),
-                "matched_rules": rules,
-            }),
-        );
+        let reason = reason.as_deref().or(v.reason.as_deref()).unwrap_or(unnamed);
+        let first = rules.first();
+        let mut matched: Vec<&str> = rules.iter().map(|r| r.rule_id.as_str()).collect();
+        if !rule_id.is_empty() && !matched.contains(&rule_id.as_str()) {
+            matched.push(&rule_id);
+        }
+        let detail = json!({
+            "msg": first.and_then(|r| r.msg.as_deref()).unwrap_or(reason),
+            "reason": reason,
+            "rule_id": matched.first().unwrap_or(&""),
+            "severity": first.and_then(|r| r.severity.as_deref()),
+            "matched_rules": matched.join(","),
+            "rules": rules,
+        });
+        self.events.record(req, "waf", action, detail);
     }
 
     /// What becomes of a request or a held response that the WAF denies with
@@ -2793,11 +2795,11 @@ impl PolicyAgent {
             let by_a_rule = v.action == "deny" && v.vars.iter().any(|(k, _)| k == "waf_rules");
             match rt.waf.on_match(req) {
                 OnMatch::Allow | OnMatch::Log => {
-                    self.record_waf(req, EvAction::Allow, &v);
+                    self.record_waf(req, EvAction::Allow, &mut v);
                     waf::let_through(v)
                 }
                 OnMatch::Redirect(url) if by_a_rule => {
-                    self.record_waf(req, EvAction::Redirect, &v);
+                    self.record_waf(req, EvAction::Redirect, &mut v);
                     waf::set_waf_action(&mut v, "redirect");
                     Verdict {
                         action: "redirect".into(),
@@ -2817,11 +2819,11 @@ impl PolicyAgent {
                         .await
                     {
                         Challenge::Solved => {
-                            self.record_waf(req, EvAction::Allow, &v);
+                            self.record_waf(req, EvAction::Allow, &mut v);
                             waf::let_through(v)
                         }
                         Challenge::Verdict(mut page) => {
-                            self.record_waf(req, EvAction::Challenge, &v);
+                            self.record_waf(req, EvAction::Challenge, &mut v);
                             waf::set_waf_action(&mut v, "challenge");
                             page.reason = v.reason;
                             page.score = v.score;
@@ -2831,7 +2833,7 @@ impl PolicyAgent {
                     }
                 }
                 _ => {
-                    self.record_waf(req, EvAction::Deny(v.status.unwrap_or(403) as u16), &v);
+                    self.record_waf(req, EvAction::Deny(v.status.unwrap_or(403) as u16), &mut v);
                     v
                 }
             }
@@ -2843,7 +2845,11 @@ impl PolicyAgent {
     async fn waf_verdict(&self, rt: &RuntimeBundle, req: &Request) -> Result<Verdict, Box<Verdict>> {
         let task = rt.waf.task(req);
         let wait = if task.denies { heavy::PATIENCE } else { heavy::BRIEF };
-        if let Some(v) = self.heavy.run(task.bytes, wait, || rt.waf.evaluate(req)).await {
+        if let Some(mut v) = self.heavy.run(task.bytes, wait, || rt.waf.evaluate(req)).await {
+            // Nobody else hears of it, as it is no denial.
+            if waf::is_waived(&v) {
+                self.record_waf(req, EvAction::Allow, &mut v);
+            }
             return Ok(v);
         }
         let why = "too many large bodies at once: not checked";
@@ -5054,6 +5060,203 @@ mod tests {
             })
             .collect();
         assert_eq!(logged, expected);
+    }
+
+    /// The CRS denies with a rule that only adds up scores. The log named that
+    /// one alone, and without a severity, so nobody could see what the attack was.
+    #[tokio::test]
+    async fn the_log_names_the_rules_behind_an_anomaly_score() {
+        let path = events_path();
+        let crs = "SecRequestBodyAccess On\n\
+             SecAction \"id:901000,phase:1,pass,nolog,setvar:tx.score=0\"\n\
+             SecRule REQUEST_HEADERS:x-tool \"@contains scan\" \"id:920350,phase:1,pass,log,severity:'WARNING',\
+             msg:'Odd header',setvar:tx.score=+3\"\n\
+             SecRule REQUEST_URI \"@contains /.env\" \"id:930130,phase:1,pass,log,severity:'CRITICAL',\
+             msg:'Restricted File Access Attempt',setvar:tx.score=+5\"\n\
+             SecRule TX:score \"@ge 5\" \"id:949110,phase:2,deny,status:403,\
+             msg:'Inbound Anomaly Score Exceeded (Total Score: %{tx.score})'\"\n\
+             SecRuleEngine On";
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "block",
+            "waf_profiles": {
+                "block": {"directives": crs, "action": "block"},
+                "log": {"directives": crs, "action": "log"},
+            },
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        for (profile, action) in [("block", "deny"), ("log", "allow")] {
+            let mut req = waf_req(http_request(), profile, "/.env");
+            req.headers.insert("x-tool".into(), vec!["scan".into()]);
+            let v = agent.handle(&req).await;
+            assert_eq!(v.action, action, "{profile}");
+            // The proxy gets what it always got.
+            let vars: Vec<_> = v.vars.iter().filter(|(k, _)| k.starts_with("waf_rule")).collect();
+            assert_eq!(format!("{vars:?}"), r#"[("waf_rules", "949110"), ("waf_rule_id", "949110")]"#);
+        }
+        for (e, action) in events_of("waf", &path, 2).await.iter().zip(["deny", "pass"]) {
+            assert_eq!((&e["action"], &e["rule_id"]), (&json!(action), &json!("930130")));
+            assert_eq!((&e["severity"], &e["msg"]), (&json!("CRITICAL"), &json!("Restricted File Access Attempt")));
+            assert_eq!(e["detail"]["matched_rules"], "930130,920350,949110");
+            assert_eq!(e["detail"]["reason"], "Inbound Anomaly Score Exceeded (Total Score: 8)");
+            assert_eq!(e["detail"]["rules"], json!([
+                {"rule_id": "930130", "severity": "CRITICAL", "msg": "Restricted File Access Attempt"},
+                {"rule_id": "920350", "severity": "WARNING", "msg": "Odd header"},
+            ]));
+        }
+    }
+
+    /// A WAF rule set to "Detection only" left no trace: no page showed what it
+    /// would have blocked.
+    #[tokio::test]
+    async fn detection_only_logs_what_it_would_have_blocked() {
+        let path = events_path();
+        let crs = "SecRequestBodyAccess On\nSecResponseBodyAccess On\nSecResponseBodyMimeType text/html\n\
+             SecAction \"id:901000,phase:1,pass,nolog,setvar:tx.in=0,setvar:tx.out=0\"\n\
+             SecRule REQUEST_HEADERS:x-tool \"@streq mine\" \"id:1000,phase:1,allow,nolog\"\n\
+             SecRule REQUEST_HEADERS:x-tool \"@contains scan\" \"id:920350,phase:1,pass,log,severity:'WARNING',\
+             msg:'Odd header',setvar:tx.in=+3\"\n\
+             SecRule REQUEST_URI \"@contains /.env\" \"id:930130,phase:1,pass,log,severity:'CRITICAL',\
+             msg:'Restricted File Access Attempt',setvar:tx.in=+5\"\n\
+             SecRule TX:in \"@ge 5\" \"id:949110,phase:2,deny,status:403,\
+             msg:'Inbound Anomaly Score Exceeded (Total Score: %{tx.in})'\"\n\
+             SecRule RESPONSE_BODY \"@contains secret\" \"id:950100,phase:4,pass,log,severity:'ERROR',\
+             msg:'Leak',setvar:tx.out=+4\"\n\
+             SecRule TX:out \"@ge 4\" \"id:959100,phase:4,deny,status:403,msg:'Outbound Anomaly Score Exceeded'\"\n\
+             SecRuleEngine ";
+        // Whatever the action of the rule: the engine never denies.
+        let profile = |engine: &str, action: &str| json!({"directives": format!("{crs}{engine}"), "action": action});
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "detect",
+            "waf_profiles": {
+                "detect": profile("DetectionOnly", "block"),
+                "detect_log": profile("DetectionOnly", "log"),
+                "on": profile("On", "block"),
+            },
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        let ask = |profile: &str, uri: &str, tool: &str| {
+            let mut req = waf_req(http_request(), profile, uri);
+            req.headers.insert("x-tool".into(), vec![tool.to_string().into()]);
+            req
+        };
+        let page = |profile: &str, uri: &str, tool: &str, body: &str| {
+            let mut req = waf_req(http_response(200), profile, uri);
+            req.headers.insert("content-type".into(), vec!["text/html".into()]);
+            req.fields.insert(
+                "req-headers".into(),
+                Value::Kvl(vec![("x-tool".into(), Value::Str(tool.to_string().into()))]),
+            );
+            req.body = body.as_bytes().to_vec();
+            req
+        };
+        for profile in ["detect", "detect_log"] {
+            // Below the threshold, harmless, or let through by an allow rule.
+            for (uri, tool) in [("/", "scan"), ("/", ""), ("/.env", "mine")] {
+                let v = agent.handle(&ask(profile, uri, tool)).await;
+                assert_eq!(v.action, "allow", "{profile} {uri} {tool}");
+            }
+            let v = agent.handle(&ask(profile, "/.env", "scan")).await;
+            assert_eq!((v.action.as_str(), v.reason.as_deref()), ("allow", None), "{profile}");
+            // The proxy gets what it always got.
+            let vars: Vec<_> =
+                v.vars.iter().filter(|(k, _)| k.starts_with("waf_")).map(|(k, v)| format!("{k}={v}")).collect();
+            let name = format!("waf_profile={profile}");
+            let rules = "waf_rules=901000,920350,930130,949110";
+            assert_eq!(vars, [&name, "waf_action=pass", "waf_anomaly_score=0", rules, "waf_rule_id=901000"]);
+            // The page of that request is no second event, and a leak names
+            // its own rules only.
+            assert_eq!(agent.handle(&page(profile, "/.env", "scan", "hello")).await.action, "allow");
+            assert_eq!(agent.handle(&page(profile, "/.env", "scan", "a secret")).await.action, "allow");
+        }
+        // A denied page is not denied for what is odd about its request.
+        assert_eq!(agent.handle(&page("on", "/", "scan", "a secret")).await.action, "deny");
+
+        let logged: Vec<_> = events_of("waf", &path, 5)
+            .await
+            .iter()
+            .map(|e| {
+                let of = |k: &str| e[k].as_str().unwrap_or("-").to_string();
+                let matched = e["detail"]["matched_rules"].as_str().unwrap();
+                let reason = e["detail"]["reason"].as_str().unwrap();
+                format!("{} {} {} | {matched} | {reason}", of("action"), of("rule_id"), of("severity"))
+            })
+            .collect();
+        let request = "pass 930130 CRITICAL | 930130,920350,949110 | Inbound Anomaly Score Exceeded (Total Score: 8)";
+        let leak = "950100 ERROR | 950100,959100 | Outbound Anomaly Score Exceeded";
+        let passed = format!("pass {leak}");
+        let denied = format!("deny {leak}");
+        assert_eq!(logged, [request, &passed, request, &passed, &denied]);
+    }
+
+    /// A virtual patch that only detects has rules that let through, and left
+    /// no trace: nobody could tell whether it may block.
+    #[tokio::test]
+    async fn a_patch_that_only_detects_logs_its_matches() {
+        let path = events_path();
+        let patch = |id: u32, what: &str, phase: u8| {
+            format!("SecRule {what}\" \"id:{id},phase:{phase},deny,status:403,log,severity:CRITICAL,msg:'CVE {id}'\"\n")
+        };
+        let rules = [
+            "SecRequestBodyAccess On\nSecAction \"id:901000,phase:1,pass,nolog,setvar:tx.in=0\"\n\
+             SecRule REQUEST_HEADERS:x-tool \"@streq mine\" \"id:1000,phase:1,allow,nolog\"\n",
+            &patch(9_800_001, "REQUEST_URI \"@contains /cve", 1),
+            &patch(9_800_002, "ARGS \"@contains cve", 2),
+            &patch(9_800_003, "REQUEST_URI \"@contains /block", 1),
+            "SecRuleUpdateActionById 9800001 \"pass\"\nSecRuleUpdateActionById 9800002 \"pass\"\n\
+             SecRule REQUEST_HEADERS:x-tool \"@contains scan\" \"id:920350,phase:1,pass,log,severity:'WARNING',\
+             msg:'Odd header',setvar:tx.in=+3\"\n\
+             SecRule REQUEST_URI \"@contains /.env\" \"id:930130,phase:1,pass,log,severity:'CRITICAL',\
+             msg:'Restricted File Access Attempt',setvar:tx.in=+5\"\n\
+             SecRule TX:in \"@ge 5\" \"id:949110,phase:2,deny,status:403,msg:'Score %{tx.in}'\"\n\
+             SecRuleEngine ",
+        ]
+        .concat();
+        let profile = |engine: &str| json!({"directives": format!("{rules}{engine}"), "detect_rules": [9_800_001, 9_800_002]});
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "on",
+            "waf_profiles": {"on": profile("On"), "detect": profile("DetectionOnly")},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        for profile in ["on", "detect"] {
+            for (uri, tool, denied) in [
+                ("/", "", false),
+                // Rules of the CRS that let through are still no event.
+                ("/", "scan", false),
+                ("/cve", "mine", false),
+                ("/cve?q=cve", "scan", false),
+                ("/cve/.env", "scan", true),
+                ("/cve/block", "", true),
+            ] {
+                let mut req = waf_req(http_request(), profile, uri);
+                req.headers.insert("x-tool".into(), vec![tool.to_string().into()]);
+                let v = agent.handle(&req).await;
+                assert_eq!(v.action == "deny", denied && profile == "on", "{profile} {uri} {tool}: {v:?}");
+                assert!(v.vars.iter().all(|(k, _)| k != "waf_denial"), "{v:?}");
+            }
+            // Nor is the page of a request, which had its event.
+            let page = waf_req(http_response(200), profile, "/cve");
+            assert_eq!(agent.handle(&page).await.action, "allow", "{profile}");
+        }
+        let logged: Vec<_> = events_of("waf", &path, 6)
+            .await
+            .iter()
+            .map(|e| {
+                let of = |v: &serde_json::Value| v.as_str().unwrap_or("-").to_string();
+                let d = &e["detail"];
+                format!("{} {} | {} | {}", of(&e["action"]), of(&e["msg"]), of(&d["matched_rules"]), of(&d["reason"]))
+            })
+            .collect();
+        let expected = |stopped: &str| {
+            [
+                "pass CVE 9800001 | 9800001,9800002 | CVE 9800001".to_string(),
+                format!("{stopped} CVE 9800001 | 9800001,930130,920350,949110 | Score 8"),
+                format!("{stopped} CVE 9800003 | 9800003,9800001 | CVE 9800003"),
+            ]
+        };
+        assert_eq!(logged, [expected("deny"), expected("pass")].concat());
     }
 
     /// The check of a response runs the request's rules again: the page of a

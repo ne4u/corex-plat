@@ -219,6 +219,12 @@ def corex_source_enabled(db: Session | None) -> bool:
         return False
 
 
+def page_protect_events_via_vector(db: Session | None) -> bool:
+    """True when Vector writes the Page Protect events to their file, so that
+    Angie leaves them out of its stdout."""
+    return settings.PAGE_PROTECT_EVENTS_VIA_VECTOR and corex_source_enabled(db)
+
+
 def vector_pipeline_active(db: Session | None) -> bool:
     """True when the pipeline is configured (any source enabled or sinks exist).
 
@@ -856,7 +862,7 @@ def _transform_blocks(sources: dict[str, bool]) -> str:
             'inputs = ["mcp_file"]\n'
             f"source = '''{_MCP_PARSE_JSON}'''\n"
         )
-    if sources.get("corex"):
+    if sources.get("corex") and settings.PAGE_PROTECT_EVENTS_VIA_VECTOR:
         # Route CSP/beacon access-log lines to a dedicated file the Page
         # Protect sampler tails — avoids scraping full Angie stdout via Docker.
         parts.append(
@@ -872,7 +878,7 @@ def _transform_blocks(sources: dict[str, bool]) -> str:
             "[sinks.page_protect_file]\n"
             'type = "file"\n'
             'inputs = ["page_protect_filter"]\n'
-            'path = "/app/data/page_protect_events.jsonl"\n'
+            f"path = {json.dumps(settings.PAGE_PROTECT_EVENTS_PATH)}\n"
             "[sinks.page_protect_file.encoding]\n"
             'codec = "json"\n'
         )

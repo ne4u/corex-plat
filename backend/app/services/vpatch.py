@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from sqlalchemy import func
+from sqlalchemy import case, distinct, func, text
 
 from ..models.base import utcnow
 from ..models.models import Listener
@@ -503,13 +503,9 @@ def load_states(db: Any) -> dict[str, Any]:
     return {s.pack_id: s for s in db.query(WafVpatchState).all()}
 
 
-def directive_lines(states: dict[str, Any], listener_id: int | None) -> list[str]:
-    """SecLang for the packs enabled on ``listener_id``'s WAF profile.
-
-    The rules come from trusted bundled files and are emitted verbatim.
-    Detect mode keeps each rule's logging but swaps ``deny`` for ``pass``.
-    """
-    lines: list[str] = []
+def _active_packs(states: dict[str, Any], listener_id: int | None) -> list[tuple[VpatchPack, str]]:
+    """The packs enabled on ``listener_id``'s WAF profile, with their mode."""
+    active = []
     for pack in load_packs():
         state = states.get(pack.id)
         if state is None or not state.enabled:
@@ -517,7 +513,24 @@ def directive_lines(states: dict[str, Any], listener_id: int | None) -> list[str
         excluded = state.excluded_listener_ids or []
         if listener_id is not None and listener_id in excluded:
             continue
-        mode = state.mode if state.mode in MODES else "block"
+        active.append((pack, state.mode if state.mode in MODES else "block"))
+    return active
+
+
+def detect_rule_ids(states: dict[str, Any], listener_id: int | None) -> list[int]:
+    """The rules that only detect on ``listener_id``'s WAF profile. They let
+    through, so the policy agent has to be told that their matches matter."""
+    return [rid for pack, mode in _active_packs(states, listener_id) if mode == "detect" for rid in pack.rule_ids]
+
+
+def directive_lines(states: dict[str, Any], listener_id: int | None) -> list[str]:
+    """SecLang for the packs enabled on ``listener_id``'s WAF profile.
+
+    The rules come from trusted bundled files and are emitted verbatim.
+    Detect mode keeps each rule's logging but swaps ``deny`` for ``pass``.
+    """
+    lines: list[str] = []
+    for pack, mode in _active_packs(states, listener_id):
         lines.append(f"# Virtual patch {pack.id} r{pack.revision} ({mode}): {', '.join(pack.cves)}")
         lines.extend(pack.rules_text.rstrip("\n").splitlines())
         if mode == "detect":
@@ -534,19 +547,23 @@ def directive_lines(states: dict[str, Any], listener_id: int | None) -> list[str
 HITS_WINDOW = _dt.timedelta(hours=24)
 
 
-def hits_by_rule(db: Any, since: _dt.datetime | None = None) -> dict[str, int]:
-    """WAF metric counts per vpatch rule id over the last 24 hours."""
+def hits_by_pack(db: Any, since: _dt.datetime | None = None) -> dict[str, int]:
+    """Requests that matched each pack over the last 24 hours. A request can
+    match several rules of a pack that only detects."""
+    from .waf_metrics import REQUEST_SQL
+
     since = since or (utcnow() - HITS_WINDOW)
-    ids = [str(rid) for p in load_packs() for rid in p.rule_ids]
-    if not ids:
+    pack_of = {str(rid): p.id for p in load_packs() for rid in p.rule_ids}
+    if not pack_of:
         return {}
+    pack_id = case(pack_of, value=WafMetric.rule_id)
     rows = (
-        db.query(WafMetric.rule_id, func.count(WafMetric.id))
-        .filter(WafMetric.captured_at >= since, WafMetric.rule_id.in_(ids))
-        .group_by(WafMetric.rule_id)
+        db.query(pack_id, func.count(distinct(text(REQUEST_SQL))))
+        .filter(WafMetric.captured_at >= since, WafMetric.rule_id.in_(pack_of))
+        .group_by(text("1"))
         .all()
     )
-    return {str(rid): int(n) for rid, n in rows}
+    return {pack: int(n) for pack, n in rows}
 
 
 def pack_view(pack: VpatchPack, state: Any, hits: dict[str, int], *, include_rules: bool = False) -> dict[str, Any]:
@@ -558,7 +575,7 @@ def pack_view(pack: VpatchPack, state: Any, hits: dict[str, int], *, include_rul
         excluded_listener_ids=list(state.excluded_listener_ids or []) if state is not None else [],
         seen_revision=seen,
         is_new=seen is None or seen < pack.revision,
-        hits_24h=sum(hits.get(str(rid), 0) for rid in pack.rule_ids),
+        hits_24h=hits.get(pack.id, 0),
         updated_at=state.updated_at.isoformat() if state is not None and state.updated_at else None,
     )
     return out
@@ -578,7 +595,7 @@ def listeners_without_waf(db: Any) -> list[dict[str, Any]]:
 
 def list_view(db: Any) -> dict[str, Any]:
     states = load_states(db)
-    hits = hits_by_rule(db)
+    hits = hits_by_pack(db)
     return {
         "packs": [pack_view(p, states.get(p.id), hits) for p in load_packs()],
         "listeners_without_waf": listeners_without_waf(db),

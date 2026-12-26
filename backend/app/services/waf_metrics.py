@@ -94,7 +94,8 @@ def _stringify(value: Any) -> str | None:
     if value is None:
         return None
     if isinstance(value, str):
-        return value
+        # Postgres takes no NUL, and a rule's message can quote the request.
+        return value.replace("\x00", "")
     if isinstance(value, (list, tuple)):
         return ", ".join(str(v) for v in value)
     return str(value)
@@ -133,7 +134,7 @@ def _extract_from_match(match: dict[str, Any], time: Any = None, level: Any = No
     client_raw = match.get("client") or match.get("client_ip")
     uri_raw = match.get("uri") or match.get("path")
 
-    return {
+    parsed = {
         "time": _stringify(time),
         "level": _stringify(level),
         "action": _action_from_match(match),
@@ -144,6 +145,16 @@ def _extract_from_match(match: dict[str, Any], time: Any = None, level: Any = No
         "uri": _stringify(uri_raw),
         "unique_id": _stringify(match.get("unique_id")),
     }
+    # The policy agent writes one line per request, with the rules behind it.
+    detail = match.get("detail")
+    rules = detail.get("rules") if isinstance(detail, dict) else None
+    if isinstance(rules, list):
+        parsed["rules"] = [
+            {k: _stringify(rule.get(k)) for k in ("rule_id", "severity", "msg")}
+            for rule in rules
+            if isinstance(rule, dict)
+        ]
+    return parsed
 
 
 def _parse_line(line: str) -> dict[str, Any] | None:
@@ -285,23 +296,26 @@ def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Re
             if not parsed.get("action") or parsed["action"] == "unknown":
                 continue
             parsed["country"] = _geo_country(parsed.get("client"), reader)
-            rows.append(
+            # One row per rule. Without an ID, each would count as a request.
+            rules = parsed.get("rules") if parsed.get("unique_id") else None
+            rows.extend(
                 WafMetric(
                     captured_at=now,
                     action=parsed["action"],
-                    rule_id=parsed.get("rule_id"),
-                    severity=parsed.get("severity"),
-                    msg=parsed.get("msg"),
+                    rule_id=rule.get("rule_id"),
+                    severity=rule.get("severity"),
+                    msg=rule.get("msg"),
                     client=parsed.get("client"),
                     country=parsed.get("country"),
                     uri=parsed.get("uri"),
                     unique_id=parsed.get("unique_id") or None,
                 )
+                for rule in rules or [parsed]
             )
         new_offset = f.tell()
     if rows:
         db.bulk_save_objects(rows)
-        logger.info("Stored %d WAF events from %s", len(rows), path)
+        logger.info("Stored %d WAF rows from %s", len(rows), path)
     if gov_rows:
         db.bulk_save_objects(gov_rows)
         logger.info("Stored %d HTTP agent-governance events from %s", len(gov_rows), path)
@@ -505,6 +519,10 @@ def _auto_step(start: datetime, end: datetime) -> int:
     return 86400
 
 
+# The request a row is about: there is a row per rule that matched. Rows sampled
+# before the unique_id column existed fall back to one "request" per row.
+REQUEST_SQL = "COALESCE(NULLIF(unique_id, ''), 'row-' || CAST(id AS TEXT))"
+
 # Whitelisted columns selectable as a breakdown. The value comes from a query
 # param and is interpolated into raw SQL (column names can't be parameterized),
 # so it must be validated against this set to prevent SQL injection.
@@ -538,7 +556,7 @@ def get_waf_metrics(
         bucket_sql = "FLOOR(EXTRACT(epoch FROM captured_at) / :step) * :step"
 
     sql = text(
-        f"SELECT {bucket_sql} AS bucket, {breakdown} AS bval, COUNT(*) AS cnt "
+        f"SELECT {bucket_sql} AS bucket, {breakdown} AS bval, COUNT(DISTINCT {REQUEST_SQL}) AS cnt "
         "FROM waf_metrics "
         "WHERE captured_at >= :start AND captured_at <= :end AND action <> 'unknown' "
         "GROUP BY bucket, bval"
@@ -664,12 +682,11 @@ def _category_case_sql() -> str:
 
 _CATEGORY_SQL = _category_case_sql()
 
-# One row per WAF decision, keyed by request. Rows sampled before the
-# unique_id column existed fall back to one "request" per row.
+# The rows of the range, with the request each is about.
 _BASE_CTE = (
     "WITH base AS ("
     "SELECT action, rule_id, severity, msg, client, country, uri, captured_at, "
-    "COALESCE(NULLIF(unique_id, ''), 'row-' || CAST(id AS TEXT)) AS req "
+    f"{REQUEST_SQL} AS req "
     "FROM waf_metrics "
     f"WHERE captured_at >= :start AND captured_at <= :end AND action IN ({_FLAGGED_SQL})"
     "), blocked AS ("

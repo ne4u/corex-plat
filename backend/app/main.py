@@ -53,9 +53,6 @@ _auto_renew_scheduler = AutoRenewScheduler()
 
 def _start_leader_services() -> None:
     """Start the singleton background services for the current leader."""
-    from .core.database import SessionLocal
-    from .services.page_protect import is_page_protect_enabled, is_page_protect_hashing_enabled
-
     start_metrics_sampler()
     start_health_sync()
     start_cache_metrics_sampler()
@@ -80,14 +77,10 @@ def _start_leader_services() -> None:
     if getattr(_settings, "WAF_ENABLED", True):
         _rule_set_updater.start()
 
-    pp_db = SessionLocal()
-    try:
-        if is_page_protect_enabled(pp_db):
-            start_page_protect_sampler()
-        if is_page_protect_hashing_enabled(pp_db):
-            start_page_protect_hasher()
-    finally:
-        pp_db.close()
+    # Each round of these checks its setting, so that turning Page Protect on
+    # needs no restart.
+    start_page_protect_sampler()
+    start_page_protect_hasher()
     start_page_protect_analyzer()
     start_page_protect_ingest()
 

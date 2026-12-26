@@ -48,6 +48,7 @@ traffic goes on:
 | API Armor profiling log | writer thread | 4,096 samples, 64 MiB | dropped, warned about once |
 | Response taps (leak-watch, PII) | 1 to 8 scan threads, a quarter of the cores | 4,096 taps, 64 MiB | given up, `response_taps.skipped` |
 | CrowdSec CTI scores | background lookups, one per address | 32 at a time | asked for by a later request |
+| CSP reports and asset beacons for the API, where it cannot read the proxy's log (Swarm) | background calls | 200 a second; Valkey keeps the latest 2,000 | dropped, `shared_events.dropped` in `/debug/page_protect` |
 | Counts for `waf`, `response_code` and WAF-profile limits, shared between agents | background calls | 1,024 at a time | counted by this agent only |
 
 On SIGTERM the agent closes its listener and its connections, writes out the
@@ -83,7 +84,9 @@ of its own.
 These do hold up the request that needs them:
 
 - The WAF, also with `SecRuleEngine DetectionOnly`: its matches go into the
-  access log with the verdict. `SecRuleEngine Off` costs nothing.
+  access log with the verdict, and what it would have denied into the event
+  log, as do those of virtual patches that only detect. `SecRuleEngine Off`
+  costs nothing.
 - Strict `basic` and `advanced` rate limits: one Valkey call each, for at most
   25ms, also when the connection has to be opened first. Without an answer by
   then the agent's own count decides, and at once while Valkey is away.

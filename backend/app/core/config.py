@@ -377,6 +377,11 @@ class Settings(BaseSettings):
     PAGE_PROTECT_HASHER_BYPASS_HEADER: str = "X-CoreX-Internal"
     PAGE_PROTECT_DEFAULT_REPORT_PATH: str = "/_csp-report"
     PAGE_PROTECT_BEACON_JS_PATH: str = "/app/data/page-protect-beacon.js"
+    # Let Vector write the CSP reports and asset beacons to a file for the
+    # sampler, and keep them off Angie's stdout. Only for a Vector that has a
+    # coreX sink and may write to PAGE_PROTECT_EVENTS_PATH: our deployments
+    # mount /app/data read-only for it, and then nobody gets the events.
+    PAGE_PROTECT_EVENTS_VIA_VECTOR: bool = False
     # JSONL sink written by Vector — Page Protect sampler tails this file.
     PAGE_PROTECT_EVENTS_PATH: str = "/app/data/page_protect_events.jsonl"
     # Rotate the Vector JSONL spool once it exceeds this size (bytes).

@@ -99,9 +99,10 @@ def set_bundle_version(db: Session, version: int) -> None:
 # ------------------------------------------------------------------
 
 def _waf_profiles(db: Session) -> dict[str, Any]:
-    from app.services import waf_directives
+    from app.services import vpatch, waf_directives
 
     profiles: dict[str, Any] = {}
+    vpatch_states = vpatch.load_states(db)
     # waf_directives groups rules into per-listener profiles; the SecLang is
     # byte-identical to what coraza-spoa consumed — the agent compiles each
     # into an independent zentinel-modsec engine.
@@ -110,6 +111,9 @@ def _waf_profiles(db: Session) -> dict[str, Any]:
         profile: dict[str, Any] = {"directives": directives}
         if waf_directives.allows_large_bodies(rules):
             profile["body_prefix"] = waf_directives.INSPECTED_BODY_MAX
+        detect_rules = vpatch.detect_rule_ids(vpatch_states, listener_id)
+        if detect_rules:
+            profile["detect_rules"] = detect_rules
         # The SecLang always denies: the agent turns that into the action of
         # the first rule. Without one it blocks.
         action = (rules[0].action if rules else None) or "block"
@@ -1096,6 +1100,7 @@ def _page_protect(db: Session) -> dict[str, Any]:
         resolve_beacon_signing_key,
         resolve_pp_hasher_token,
     )
+    from app.services.page_protect_sampler import events_via_agent
 
     enabled = is_page_protect_enabled(db)
     pp_settings = get_page_protect_settings(db)
@@ -1184,6 +1189,7 @@ def _page_protect(db: Session) -> dict[str, Any]:
     return {
         "enabled": enabled,
         "report_path": get_report_path(db),
+        "share_events": enabled and events_via_agent(db),
         "beacon": {
             "enabled": beacon_active,
             "trust_enabled": enabled and bool(beacon.get("trust_enabled")),

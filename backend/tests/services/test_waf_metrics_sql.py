@@ -5,6 +5,7 @@ returns one row per (bucket, breakdown_value) group instead of loading every
 WafMetric row into Python).
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 
 from app.models.models import WafMetric
@@ -266,3 +267,38 @@ def test_waf_summary_route(client, db):
     data = resp.json()
     assert data["kpis"]["blocked"] == 1
     assert data["top_rules"][0]["rule_id"] == "942100"
+
+
+def _agent_line(unique_id: str, action: str, rules: list[dict]) -> str:
+    """What the policy agent logs for a request that the CRS denies."""
+    first = rules[0] if rules else {}
+    return json.dumps({
+        "action": action, "client_ip": "192.0.2.1", "module": "waf", "status": 403, "time": 1,
+        "msg": first.get("msg"), "rule_id": first.get("rule_id"), "severity": first.get("severity"),
+        "unique_id": unique_id, "uri": "/.env",
+        "detail": {"matched_rules": "930130,920350,949110", "rules": rules},
+    }) + "\n"
+
+
+def test_the_agents_events_fill_every_panel(db, tmp_path):
+    rules = [
+        {"rule_id": "930130", "severity": "CRITICAL", "msg": "Restricted File Access Attempt"},
+        {"rule_id": "920350", "severity": "WARNING", "msg": "Odd \x00 header"},
+    ]
+    log = tmp_path / "policy-agent.log"
+    log.write_text(_agent_line("a", "deny", rules) + _agent_line("b", "pass", rules[:1]) + _agent_line("c", "deny", []))
+    waf_metrics._ingest_file(str(log), 0, db, None)
+    db.commit()
+
+    now = datetime.now(UTC)
+    result = waf_metrics.get_waf_summary(db, now - timedelta(minutes=5))
+    kpis = result["kpis"]
+    assert (kpis["blocked"], kpis["detected"], kpis["unique_rules"]) == (2, 1, 2)
+    assert result["categories"] == [{"key": "lfi", "count": 2}, {"key": "protocol", "count": 1}]
+    assert result["severity"] == [{"key": "CRITICAL", "count": 2}, {"key": "WARNING", "count": 1}]
+    assert [(r["rule_id"], r["msg"], r["hits"], r["blocked"]) for r in result["top_rules"]] == [
+        ("930130", "Restricted File Access Attempt", 2, 1),
+        ("920350", "Odd  header", 1, 1),
+    ]
+    # A request with two rules is still one request.
+    assert waf_metrics.get_waf_metrics(db, now - timedelta(minutes=5))["totals"] == {"deny": 2, "pass": 1}

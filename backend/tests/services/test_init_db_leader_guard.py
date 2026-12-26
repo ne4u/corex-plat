@@ -90,6 +90,10 @@ def test_init_db_called_when_leader():
                 p.stop()
         mock_init.assert_called_once()
         mocks["app.services.api_armor_profiler.sync_api_armor_learners"].assert_called()
+        # Every setting reads as off here. These two check theirs each round,
+        # or turning Page Protect on would do nothing until the next restart.
+        mocks["app.main.start_page_protect_sampler"].assert_called_once()
+        mocks["app.main.start_page_protect_hasher"].assert_called_once()
 
 
 def test_init_db_not_called_when_non_leader():

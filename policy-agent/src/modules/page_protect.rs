@@ -19,7 +19,7 @@
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -52,6 +52,38 @@ const DEFAULT_CXID_TTL_SECS: u64 = 120;
 /// the backend skips it.
 const MAX_CAPTURE_BODY_BYTES: usize = xngin_rs::proto::DEFAULT_MAX_FRAME as usize - 256;
 
+/// Valkey stream with CSP reports and asset beacons for the API, which reads
+/// it in `page_protect_sampler.py`.
+const EVENTS_KEY: &str = "pp:events";
+/// The stream keeps about this many of the latest: 32 MB at 16 KB each.
+const EVENTS_MAX: usize = 2_000;
+/// It goes away when nobody reports any more.
+const EVENTS_TTL_SECS: u64 = 3_600;
+/// What one agent adds to it. Anybody can post events, and strict rate limits
+/// use the same connection. The API reads every 10 seconds, so more than this
+/// would only push out others.
+const EVENTS_PER_SEC: u32 = 200;
+
+/// The events this agent has handed to the API.
+#[derive(Default)]
+struct SharedEvents {
+    /// The current second, and the events in it.
+    second: Mutex<(u64, u32)>,
+    sent: AtomicU64,
+    dropped: AtomicU64,
+}
+
+impl SharedEvents {
+    fn has_room(&self, now: u64) -> bool {
+        let mut second = self.second.lock().unwrap_or_else(PoisonError::into_inner);
+        if second.0 != now {
+            *second = (now, 0);
+        }
+        second.1 += 1;
+        second.1 <= EVENTS_PER_SEC
+    }
+}
+
 /// Trusted-IP state for one source. `deadline` is the local sliding
 /// expiry; `granted_at` is when trust was first earned (absolute max age);
 /// `central_est` is a lower-bound estimate of the shared record's expiry.
@@ -71,6 +103,7 @@ pub struct PageProtectState {
     /// Bumped on clear so previously minted signed cxids cannot re-seed
     /// trust without a fresh HTML annotation.
     trust_epoch: AtomicU64,
+    events: SharedEvents,
 }
 
 impl PageProtectState {
@@ -140,6 +173,8 @@ pub struct PageProtect {
     state: Arc<PageProtectState>,
     shared: Option<SharedState>,
     client_store: Option<ClientHashStore>,
+    /// Where events for the API go, if it needs them from here.
+    events_store: Option<Arc<ValkeyClient>>,
 }
 
 impl PageProtect {
@@ -157,14 +192,51 @@ impl PageProtect {
             state,
             shared,
             client_store: None,
+            events_store: None,
         }
     }
 
     /// Client-side hashing needs a Valkey topology; without one its
     /// endpoints fail closed.
     pub fn with_valkey(mut self, valkey: Option<Arc<ValkeyClient>>) -> Self {
+        self.events_store = valkey.clone().filter(|_| self.cfg.share_events);
         self.client_store = valkey.map(ClientHashStore::Valkey);
         self
+    }
+
+    /// Hand an event to the API. The request does not wait for it.
+    fn share_event(&self, kind: &'static str, req: &Request, body: &str) {
+        let Some(valkey) = self.events_store.clone() else {
+            return;
+        };
+        // What is cut is no longer JSON.
+        if body.is_empty() || req.body_truncated || body.len() > MAX_CAPTURE_BODY_BYTES {
+            return;
+        }
+        if !self.state.events.has_room(client_hash::now_secs()) {
+            self.state.events.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let mut cmds = redis::pipe();
+        cmds.cmd("XADD").arg(EVENTS_KEY).arg("MAXLEN").arg("~").arg(EVENTS_MAX).arg("*");
+        cmds.arg(kind).arg(body);
+        cmds.cmd("EXPIRE").arg(EVENTS_KEY).arg(EVENTS_TTL_SECS).ignore();
+        let state = self.state.clone();
+        tokio::spawn(async move {
+            let sent = valkey.pipeline::<(String,)>(&cmds).await.is_some();
+            let count = if sent { &state.events.sent } else { &state.events.dropped };
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+    }
+
+    /// `/debug/page_protect` `shared_events`; None if the API reads the log.
+    pub fn shared_events_json(&self) -> Option<serde_json::Value> {
+        self.events_store.as_ref()?;
+        let events = &self.state.events;
+        Some(serde_json::json!({
+            "sent": events.sent.load(Ordering::Relaxed),
+            "dropped": events.dropped.load(Ordering::Relaxed),
+        }))
     }
 
     fn client_hash_on(&self) -> bool {
@@ -333,10 +405,9 @@ impl PageProtect {
         }
         let path = rules::uri_path(req).unwrap_or_default();
         if !self.cfg.report_path.is_empty() && path == self.cfg.report_path {
-            return Some(vec![(
-                "csp_report".into(),
-                truncate_capture(&String::from_utf8_lossy(&req.body)).into(),
-            )]);
+            let body = String::from_utf8_lossy(&req.body);
+            self.share_event("csp_report", req, &body);
+            return Some(vec![("csp_report".into(), truncate_capture(&body).into())]);
         }
         if self.is_beacon_script(path) {
             return Some(Vec::new());
@@ -346,6 +417,7 @@ impl PageProtect {
             && path == self.cfg.beacon.beacon_path
         {
             let body = String::from_utf8_lossy(&req.body).into_owned();
+            self.share_event("asset_beacon", req, &body);
             let vars = vec![("asset_beacon".into(), truncate_capture(&body).into())];
             if self.cfg.beacon.trust_enabled {
                 if let (Some(cxid), Some(proof)) =
@@ -796,6 +868,7 @@ mod tests {
                 tickets_per_ip_per_hour: 5,
                 queries_per_ip_per_hour: 100,
             },
+            share_events: false,
         })
     }
 
@@ -872,6 +945,90 @@ mod tests {
         let vars = p.on_request(&r).await.unwrap();
         assert_eq!(vars[0].0, "csp_report");
         assert!(vars[0].1.contains("csp-report"));
+    }
+
+    /// Where nothing answers. Reports are answered all the same.
+    fn valkey_away() -> Option<Arc<ValkeyClient>> {
+        ValkeyClient::from_legacy_url("redis://127.0.0.1:1/0")
+    }
+
+    fn event(path: &str, body: &[u8]) -> Request {
+        let mut r = with_ip(req(path), 192, 0, 2, 7);
+        r.body = body.to_vec();
+        r
+    }
+
+    #[tokio::test]
+    async fn events_go_to_the_api_only_if_it_needs_them_from_here() {
+        let p = pp(vec![]).with_valkey(valkey_away());
+        p.on_request(&event("/_cx-assets", b"{}")).await.unwrap();
+        assert_eq!(p.shared_events_json(), None);
+
+        let mut p = pp(vec![]);
+        p.cfg.share_events = true;
+        let p = p.with_valkey(valkey_away());
+        assert_eq!(p.shared_events_json().unwrap(), serde_json::json!({"sent": 0, "dropped": 0}));
+        // Nothing to pass on, or not all of it.
+        p.on_request(&event("/_cx-assets", b"")).await.unwrap();
+        let mut cut = event("/_cx-assets", b"{");
+        cut.body_truncated = true;
+        p.on_request(&cut).await.unwrap();
+        p.on_request(&event("/_cx-assets", &vec![b'x'; MAX_CAPTURE_BODY_BYTES + 1])).await.unwrap();
+        assert_eq!(*p.state.events.second.lock().unwrap(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_events_is_cut_off_and_holds_up_nobody() {
+        let mut p = pp(vec![]);
+        p.cfg.share_events = true;
+        let p = p.with_valkey(valkey_away());
+        let started = Instant::now();
+        for _ in 0..5_000 {
+            let vars = p.on_request(&event("/_csp-report", b"{}")).await.unwrap();
+            assert_eq!(vars[0].0, "csp_report");
+        }
+        // Without waiting for a Valkey that is away.
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+
+        let events = SharedEvents::default();
+        let passed = |now| (0..1_000).filter(|_| events.has_room(now)).count();
+        assert_eq!((passed(7), passed(7), passed(8)), (200, 0, 200));
+    }
+
+    /// Opt-in: `POLICY_AGENT_TEST_VALKEY=host:port` of a disposable server.
+    #[tokio::test]
+    async fn events_wait_in_valkey_for_the_api() {
+        let Ok(addr) = std::env::var("POLICY_AGENT_TEST_VALKEY") else { return };
+        let valkey = ValkeyClient::from_legacy_url(&format!("redis://{addr}/0"));
+        let store = valkey.clone().unwrap();
+        store.del(EVENTS_KEY).await;
+        // Two agents behind the proxies.
+        let agent = || {
+            let mut p = pp(vec![]);
+            p.cfg.share_events = true;
+            p.with_valkey(valkey.clone())
+        };
+        let (a, b) = (agent(), agent());
+        a.on_request(&event("/_cx-assets", b"{\"resources\":[]}")).await.unwrap();
+        b.on_request(&event("/_csp-report", b"{\"csp-report\":\"\xff\"}")).await.unwrap();
+        let mut stored: Vec<(String, Vec<(String, String)>)> = vec![];
+        for _ in 0..200 {
+            stored = store.command(redis::cmd("XRANGE").arg(EVENTS_KEY).arg("-").arg("+")).await.unwrap();
+            if stored.len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut fields: Vec<_> = stored.into_iter().flat_map(|(_, fields)| fields).collect();
+        fields.sort();
+        // Always valid UTF-8, or the API could not read the stream.
+        assert_eq!(fields, [
+            ("asset_beacon".to_string(), "{\"resources\":[]}".to_string()),
+            ("csp_report".to_string(), "{\"csp-report\":\"\u{fffd}\"}".to_string()),
+        ]);
+        let ttl: i64 = store.command(redis::cmd("TTL").arg(EVENTS_KEY)).await.unwrap();
+        assert!((1..=EVENTS_TTL_SECS as i64).contains(&ttl), "{ttl}");
+        store.del(EVENTS_KEY).await;
     }
 
     #[tokio::test]
