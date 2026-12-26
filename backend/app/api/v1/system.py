@@ -36,7 +36,7 @@ from ...schemas.stats import (
     WafSummaryResponse,
 )
 from ...services import stick_tables, valkey_inspect
-from ...services.geoip import download_maxmind_dbs
+from ...services.geoip import download_maxmind_dbs, locate
 from ...services.metrics import get_metrics
 from ...services.runtime import get_runtime
 from ...services.settings import get_maxmind_license_key, get_setting, set_setting
@@ -182,11 +182,9 @@ def _mcp_health(db: Session, user: User) -> dict[str, Any]:
     A gateway that rejected its config still counts as available: it runs the
     previous one, and would have none after a restart.
     """
-    import httpx
-
     from ...core.config import get_settings as _get_settings
     from ...models.mcp import McpServer
-    from .mcp import _read_server_health_from_valkey, rejected_config
+    from .mcp import GatewayUnavailable, _read_server_health_from_valkey, fetch_gateway_status, rejected_config
 
     st = _get_settings()
     host = (st.MCP_GATEWAY_RS_INTERNAL_HOST or "").strip()
@@ -200,22 +198,11 @@ def _mcp_health(db: Session, user: User) -> dict[str, Any]:
             "servers": {"total": 0, "healthy": 0, "unhealthy": 0, "unknown": 0},
         }
 
-    url = f"http://{host}:{st.MCP_GATEWAY_RS_INTERNAL_PORT}/status"
-
-    gateway_ok = False
     gateway_error: str | None = None
-    config = rejected_config({}, user)
+    answer: dict[str, Any] = {}
     try:
-        headers = {}
-        if st.MCP_ADMIN_TOKEN:
-            headers["authorization"] = f"Bearer {st.MCP_ADMIN_TOKEN}"
-        resp = httpx.get(url, headers=headers, timeout=3.0)
-        gateway_ok = resp.status_code == 200
-        if not gateway_ok:
-            gateway_error = f"HTTP {resp.status_code}"
-        else:
-            config = rejected_config(resp.json(), user)
-    except Exception as exc:
+        answer = fetch_gateway_status()
+    except GatewayUnavailable as exc:
         gateway_error = str(exc)
 
     total = healthy = unhealthy = unknown = 0
@@ -235,7 +222,7 @@ def _mcp_health(db: Session, user: User) -> dict[str, Any]:
 
     return {
         "enabled": True,
-        "gateway": {"available": gateway_ok, "error": gateway_error, **config},
+        "gateway": {"available": gateway_error is None, "error": gateway_error, **rejected_config(answer, user)},
         "servers": {"total": total, "healthy": healthy, "unhealthy": unhealthy, "unknown": unknown},
     }
 
@@ -442,6 +429,16 @@ def get_recent_logs(limit: int = Query(100, le=1000), user=Depends(get_current_u
     # lines_out was collected newest→oldest; reverse to oldest→newest so the
     # frontend's `.reverse()` yields a newest-first display.
     lines_out.reverse()
+
+    # Angie's log line has the address of the client, not where it is.
+    def client_ip(entry: dict[str, Any]) -> str:
+        parsed = entry["parsed"]
+        return str(parsed.get("client_ip") or "") if isinstance(parsed, dict) else ""
+
+    geo = locate(client_ip(entry) for entry in lines_out)
+    for entry in lines_out:
+        if where := geo.get(client_ip(entry)):
+            entry["geo"] = where
 
     return {
         "lines": lines_out,

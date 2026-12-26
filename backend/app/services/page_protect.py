@@ -708,9 +708,11 @@ def beacon_js_for(db: Session) -> str:
 
 
 def build_beacon_rule(
-    pp_settings: dict[str, Any], beacon_script_url: str, beacon_js: str | None = None
+    beacon: dict[str, Any], beacon_script_url: str, beacon_js: str | None = None
 ) -> dict[str, Any]:
     """Build a resp_transform inject rule dict for the beacon script tag.
+
+    ``beacon`` is what ``get_beacon_settings`` returns.
 
     This rule is merged into the per-backend resp-transform JSON config file
     alongside any user-defined transform rules.
@@ -726,9 +728,9 @@ def build_beacon_rule(
     separator = "&" if "?" in beacon_script_url else "?"
     versioned_url = f"{beacon_script_url}{separator}v={version}"
     content_types = [
-        c.strip() for c in (pp_settings.get("beacon_content_types") or "text/html").split(",") if c.strip()
+        c.strip() for c in (beacon.get("content_types") or "text/html").split(",") if c.strip()
     ]
-    path_patterns = [p.strip() for p in (pp_settings.get("beacon_path_patterns") or "").split(",") if p.strip()]
+    path_patterns = [p.strip() for p in (beacon.get("path_patterns") or "").split(",") if p.strip()]
     return {
         "id": 999999,  # sentinel ID to distinguish beacon rules from user rules
         "enabled": True,

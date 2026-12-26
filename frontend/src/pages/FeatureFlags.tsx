@@ -1,21 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Fingerprint, FileText, HardDrive, Wand2, ShieldCheck, ShieldAlert, Network, UserCog } from 'lucide-react'
-import { settings, apiArmor, securityLists, getConfigStatus, agents, getErrorDetail } from '../services/api'
-
-// Fetch config status immediately and pass the result to Layout via event
-// detail so the apply banner appears without waiting for the 10s poll.
-async function notifyConfigChanged() {
-  let unapplied: boolean
-  try {
-    const sr = await getConfigStatus()
-    unapplied = sr.data.unapplied
-  } catch {
-    // If the status check fails, assume unapplied so the banner shows.
-    unapplied = true
-  }
-  window.dispatchEvent(new CustomEvent('config-status-changed', { detail: { unapplied } }))
-}
+import { settings, apiArmor, agents, getErrorDetail } from '../services/api'
+import { notifyConfigChanged } from '../lib/configStatus'
 
 // `agent_governance_enabled` is also the engines' enforcement switch, so it goes
 // through the governance settings API (bundle push + issuer key bootstrap).
@@ -167,10 +154,6 @@ export default function FeatureFlags() {
   const [crowdsecFeatureSaving, setCrowdsecFeatureSaving] = useState(false)
   const [crowdsecFeatureMessage, setCrowdsecFeatureMessage] = useState('')
 
-  const [trustedNetworkLists, setTrustedNetworkLists] = useState<string[]>([])
-  const [networkLists, setNetworkLists] = useState<{ id: number; name: string }[]>([])
-  const [trustedSaving, setTrustedSaving] = useState(false)
-  const [trustedMessage, setTrustedMessage] = useState('')
 
   useEffect(() => {
     settings.get('ja4_enabled')
@@ -206,15 +189,6 @@ export default function FeatureFlags() {
     settings.get('crowdsec_feature_enabled')
       .then((r) => setCrowdsecFeatureEnabled((r.data.value || 'false').toLowerCase() === 'true'))
       .catch(() => setCrowdsecFeatureEnabled(false))
-    settings.get('restore_client_ip_trusted_network_list')
-      .then((r) => {
-        const raw = r.data.value || ''
-        setTrustedNetworkLists(raw ? raw.split(',').map((s: string) => s.trim()).filter(Boolean) : [])
-      })
-      .catch(() => setTrustedNetworkLists([]))
-    securityLists.network.list()
-      .then((r) => setNetworkLists((r.data || []).map((l: any) => ({ id: l.id, name: l.name }))))
-      .catch(() => setNetworkLists([]))
   }, [])
 
   const saveJa4 = async () => {
@@ -369,348 +343,287 @@ export default function FeatureFlags() {
     }
   }
 
-  const saveTrustedNetworkList = async () => {
-    setTrustedSaving(true)
-    setTrustedMessage('')
-    try {
-      const value = trustedNetworkLists.join(',')
-      await settings.update('restore_client_ip_trusted_network_list', { value })
-      setTrustedMessage(trustedNetworkLists.length > 0 ? t('pages:featureFlags.restoreClientIp.savedMsg') : t('pages:featureFlags.restoreClientIp.clearedMsg'))
-      void notifyConfigChanged()
-    } catch (err: any) {
-      setTrustedMessage(err?.response?.data?.detail || t('pages:featureFlags.restoreClientIp.saveFailed'))
-    } finally {
-      setTrustedSaving(false)
-    }
-  }
-
   return (
-    <div className="space-y-6">
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Fingerprint className="h-5 w-5 text-primary" /> {t('pages:globalOptions.ja4.title')}</h2>
-        <p className="text-sm text-muted-foreground" dangerouslySetInnerHTML={{ __html: t('pages:globalOptions.ja4.description') }} />
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={ja4Enabled}
-            onChange={(e) => setJa4Enabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:globalOptions.ja4.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveJa4}
-          disabled={ja4Saving}
-        >
-          {ja4Saving ? t('common:actions.saving') : t('pages:globalOptions.ja4.save')}
-        </button>
-        {ja4Message && (
-          <p className={`text-sm ${ja4Message === t('pages:globalOptions.ja4.enabled') || ja4Message === t('pages:globalOptions.ja4.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-            {ja4Message}
-          </p>
-        )}
-      </div>
-
-      <FingerprintToggles />
-
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><FileText className="h-5 w-5 text-primary" /> {t('pages:globalOptions.reqFp.title')}</h2>
-        <p className="text-sm text-muted-foreground" dangerouslySetInnerHTML={{ __html: t('pages:globalOptions.reqFp.description') }} />
-        <p className="text-xs text-muted-foreground">{t('pages:globalOptions.reqFp.requiredByApiArmor')}</p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={reqFpEnabled}
-            onChange={(e) => setReqFpEnabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:globalOptions.reqFp.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveReqFp}
-          disabled={reqFpSaving}
-        >
-          {reqFpSaving ? t('common:actions.saving') : t('pages:globalOptions.reqFp.save')}
-        </button>
-        {reqFpMessage && (
-          <p className={`text-sm ${reqFpMessage === t('pages:globalOptions.reqFp.enabled') || reqFpMessage === t('pages:globalOptions.reqFp.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-            {reqFpMessage}
-          </p>
-        )}
-        <div className="border-t border-border pt-4 space-y-3">
+    <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+      <div className="space-y-6 min-w-0">
+        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2"><Fingerprint className="h-5 w-5 text-primary" /> {t('pages:globalOptions.ja4.title')}</h2>
+          <p className="text-sm text-muted-foreground" dangerouslySetInnerHTML={{ __html: t('pages:globalOptions.ja4.description') }} />
           <label className="flex items-center gap-2">
             <input
               type="checkbox"
-              checked={reqFpParseBody}
-              onChange={(e) => setReqFpParseBody(e.target.checked)}
-              disabled={!reqFpEnabled}
+              checked={ja4Enabled}
+              onChange={(e) => setJa4Enabled(e.target.checked)}
             />
-            <span className="text-sm">{t('pages:globalOptions.reqFp.parseBody.enable')}</span>
+            <span className="text-sm">{t('pages:globalOptions.ja4.enable')}</span>
           </label>
-          <p className="text-xs text-muted-foreground">
-            {t('pages:globalOptions.reqFp.parseBody.description')}
-          </p>
           <button
             className="btn-primary"
-            onClick={saveReqFpParseBody}
-            disabled={reqFpParseBodySaving || !reqFpEnabled}
+            onClick={saveJa4}
+            disabled={ja4Saving}
           >
-            {reqFpParseBodySaving ? t('common:actions.saving') : t('pages:globalOptions.reqFp.parseBody.save')}
+            {ja4Saving ? t('common:actions.saving') : t('pages:globalOptions.ja4.save')}
           </button>
-          {reqFpParseBodyMessage && (
-            <p className={`text-sm ${reqFpParseBodyMessage === t('pages:globalOptions.reqFp.parseBody.enabled') || reqFpParseBodyMessage === t('pages:globalOptions.reqFp.parseBody.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-              {reqFpParseBodyMessage}
+          {ja4Message && (
+            <p className={`text-sm ${ja4Message === t('pages:globalOptions.ja4.enabled') || ja4Message === t('pages:globalOptions.ja4.disabled') ? 'text-green-400' : 'text-red-400'}`}>
+              {ja4Message}
             </p>
           )}
         </div>
-        <div className="border-t border-border pt-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <label htmlFor="req-fp-max-body-bytes" className="text-sm">{t('pages:globalOptions.reqFp.maxBodyBytes.label')}</label>
+
+        <FingerprintToggles />
+
+        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2"><FileText className="h-5 w-5 text-primary" /> {t('pages:globalOptions.reqFp.title')}</h2>
+          <p className="text-sm text-muted-foreground" dangerouslySetInnerHTML={{ __html: t('pages:globalOptions.reqFp.description') }} />
+          <p className="text-xs text-muted-foreground">{t('pages:globalOptions.reqFp.requiredByApiArmor')}</p>
+          <label className="flex items-center gap-2">
             <input
-              id="req-fp-max-body-bytes"
-              type="number"
-              min={0}
-              step={1024}
-              value={Number.isFinite(reqFpMaxBodyBytes) ? reqFpMaxBodyBytes : ''}
-              onChange={(e) => setReqFpMaxBodyBytes(e.target.value === '' ? NaN : Number(e.target.value))}
-              disabled={!reqFpEnabled || !reqFpParseBody}
-              className="input w-40"
+              type="checkbox"
+              checked={reqFpEnabled}
+              onChange={(e) => setReqFpEnabled(e.target.checked)}
             />
-            <span className="text-xs text-muted-foreground">bytes</span>
+            <span className="text-sm">{t('pages:globalOptions.reqFp.enable')}</span>
+          </label>
+          <button
+            className="btn-primary"
+            onClick={saveReqFp}
+            disabled={reqFpSaving}
+          >
+            {reqFpSaving ? t('common:actions.saving') : t('pages:globalOptions.reqFp.save')}
+          </button>
+          {reqFpMessage && (
+            <p className={`text-sm ${reqFpMessage === t('pages:globalOptions.reqFp.enabled') || reqFpMessage === t('pages:globalOptions.reqFp.disabled') ? 'text-green-400' : 'text-red-400'}`}>
+              {reqFpMessage}
+            </p>
+          )}
+          <div className="border-t border-border pt-4 space-y-3">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={reqFpParseBody}
+                onChange={(e) => setReqFpParseBody(e.target.checked)}
+                disabled={!reqFpEnabled}
+              />
+              <span className="text-sm">{t('pages:globalOptions.reqFp.parseBody.enable')}</span>
+            </label>
+            <p className="text-xs text-muted-foreground">
+              {t('pages:globalOptions.reqFp.parseBody.description')}
+            </p>
+            <button
+              className="btn-primary"
+              onClick={saveReqFpParseBody}
+              disabled={reqFpParseBodySaving || !reqFpEnabled}
+            >
+              {reqFpParseBodySaving ? t('common:actions.saving') : t('pages:globalOptions.reqFp.parseBody.save')}
+            </button>
+            {reqFpParseBodyMessage && (
+              <p className={`text-sm ${reqFpParseBodyMessage === t('pages:globalOptions.reqFp.parseBody.enabled') || reqFpParseBodyMessage === t('pages:globalOptions.reqFp.parseBody.disabled') ? 'text-green-400' : 'text-red-400'}`}>
+                {reqFpParseBodyMessage}
+              </p>
+            )}
           </div>
-          <p className="text-xs text-muted-foreground">
-            {t('pages:globalOptions.reqFp.maxBodyBytes.description')}
-          </p>
-          <button
-            className="btn-primary"
-            onClick={saveReqFpMaxBodyBytes}
-            disabled={reqFpMaxBodyBytesSaving || !reqFpEnabled || !reqFpParseBody || !Number.isFinite(reqFpMaxBodyBytes)}
-          >
-            {reqFpMaxBodyBytesSaving ? t('common:actions.saving') : t('pages:globalOptions.reqFp.maxBodyBytes.save')}
-          </button>
-          {reqFpMaxBodyBytesMessage && (
-            <p className={`text-sm ${reqFpMaxBodyBytesMessage === t('pages:globalOptions.reqFp.maxBodyBytes.saved') ? 'text-green-400' : 'text-red-400'}`}>
-              {reqFpMaxBodyBytesMessage}
+          <div className="border-t border-border pt-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <label htmlFor="req-fp-max-body-bytes" className="text-sm">{t('pages:globalOptions.reqFp.maxBodyBytes.label')}</label>
+              <input
+                id="req-fp-max-body-bytes"
+                type="number"
+                min={0}
+                step={1024}
+                value={Number.isFinite(reqFpMaxBodyBytes) ? reqFpMaxBodyBytes : ''}
+                onChange={(e) => setReqFpMaxBodyBytes(e.target.value === '' ? NaN : Number(e.target.value))}
+                disabled={!reqFpEnabled || !reqFpParseBody}
+                className="input w-40"
+              />
+              <span className="text-xs text-muted-foreground">bytes</span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t('pages:globalOptions.reqFp.maxBodyBytes.description')}
             </p>
-          )}
+            <button
+              className="btn-primary"
+              onClick={saveReqFpMaxBodyBytes}
+              disabled={reqFpMaxBodyBytesSaving || !reqFpEnabled || !reqFpParseBody || !Number.isFinite(reqFpMaxBodyBytes)}
+            >
+              {reqFpMaxBodyBytesSaving ? t('common:actions.saving') : t('pages:globalOptions.reqFp.maxBodyBytes.save')}
+            </button>
+            {reqFpMaxBodyBytesMessage && (
+              <p className={`text-sm ${reqFpMaxBodyBytesMessage === t('pages:globalOptions.reqFp.maxBodyBytes.saved') ? 'text-green-400' : 'text-red-400'}`}>
+                {reqFpMaxBodyBytesMessage}
+              </p>
+            )}
+          </div>
+          <div className="border-t border-border pt-4 space-y-3">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={reqFpEnforceMaxBody}
+                onChange={(e) => setReqFpEnforceMaxBody(e.target.checked)}
+                disabled={!reqFpEnabled || !reqFpParseBody}
+              />
+              <span className="text-sm">{t('pages:globalOptions.reqFp.enforceMaxBody.enable')}</span>
+            </label>
+            <p className="text-xs text-muted-foreground">
+              {t('pages:globalOptions.reqFp.enforceMaxBody.description')}
+            </p>
+            <button
+              className="btn-primary"
+              onClick={saveReqFpEnforceMaxBody}
+              disabled={reqFpEnforceMaxBodySaving || !reqFpEnabled || !reqFpParseBody}
+            >
+              {reqFpEnforceMaxBodySaving ? t('common:actions.saving') : t('pages:globalOptions.reqFp.enforceMaxBody.save')}
+            </button>
+            {reqFpEnforceMaxBodyMessage && (
+              <p className={`text-sm ${reqFpEnforceMaxBodyMessage === t('pages:globalOptions.reqFp.enforceMaxBody.enabled') || reqFpEnforceMaxBodyMessage === t('pages:globalOptions.reqFp.enforceMaxBody.disabled') ? 'text-green-400' : 'text-red-400'}`}>
+                {reqFpEnforceMaxBodyMessage}
+              </p>
+            )}
+          </div>
         </div>
-        <div className="border-t border-border pt-4 space-y-3">
+      </div>
+
+      <div className="space-y-6 min-w-0">
+        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2"><HardDrive className="h-5 w-5 text-primary" /> {t('pages:globalOptions.diskCache.title')}</h2>
+          <p className="text-sm text-muted-foreground">
+            {t('pages:globalOptions.diskCache.description')}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {t('pages:globalOptions.diskCache.hint')}
+          </p>
           <label className="flex items-center gap-2">
             <input
               type="checkbox"
-              checked={reqFpEnforceMaxBody}
-              onChange={(e) => setReqFpEnforceMaxBody(e.target.checked)}
-              disabled={!reqFpEnabled || !reqFpParseBody}
+              checked={diskCacheEnabled}
+              onChange={(e) => setDiskCacheEnabled(e.target.checked)}
             />
-            <span className="text-sm">{t('pages:globalOptions.reqFp.enforceMaxBody.enable')}</span>
+            <span className="text-sm">{t('pages:globalOptions.diskCache.enable')}</span>
           </label>
-          <p className="text-xs text-muted-foreground">
-            {t('pages:globalOptions.reqFp.enforceMaxBody.description')}
-          </p>
           <button
             className="btn-primary"
-            onClick={saveReqFpEnforceMaxBody}
-            disabled={reqFpEnforceMaxBodySaving || !reqFpEnabled || !reqFpParseBody}
+            onClick={saveDiskCache}
+            disabled={diskCacheSaving}
           >
-            {reqFpEnforceMaxBodySaving ? t('common:actions.saving') : t('pages:globalOptions.reqFp.enforceMaxBody.save')}
+            {diskCacheSaving ? t('common:actions.saving') : t('pages:globalOptions.diskCache.save')}
           </button>
-          {reqFpEnforceMaxBodyMessage && (
-            <p className={`text-sm ${reqFpEnforceMaxBodyMessage === t('pages:globalOptions.reqFp.enforceMaxBody.enabled') || reqFpEnforceMaxBodyMessage === t('pages:globalOptions.reqFp.enforceMaxBody.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-              {reqFpEnforceMaxBodyMessage}
+          {diskCacheMessage && (
+            <p className={`text-sm ${diskCacheMessage === t('pages:globalOptions.diskCache.enabled') || diskCacheMessage === t('pages:globalOptions.diskCache.disabled') ? 'text-green-400' : 'text-red-400'}`}>
+              {diskCacheMessage}
             </p>
           )}
         </div>
-      </div>
 
-
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><HardDrive className="h-5 w-5 text-primary" /> {t('pages:globalOptions.diskCache.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('pages:globalOptions.diskCache.description')}
-        </p>
-        <p className="text-xs text-muted-foreground">
-          {t('pages:globalOptions.diskCache.hint')}
-        </p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={diskCacheEnabled}
-            onChange={(e) => setDiskCacheEnabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:globalOptions.diskCache.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveDiskCache}
-          disabled={diskCacheSaving}
-        >
-          {diskCacheSaving ? t('common:actions.saving') : t('pages:globalOptions.diskCache.save')}
-        </button>
-        {diskCacheMessage && (
-          <p className={`text-sm ${diskCacheMessage === t('pages:globalOptions.diskCache.enabled') || diskCacheMessage === t('pages:globalOptions.diskCache.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-            {diskCacheMessage}
+        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2"><Wand2 className="h-5 w-5 text-primary" /> {t('pages:globalOptions.respTransform.title')}</h2>
+          <p className="text-sm text-muted-foreground">
+            {t('pages:globalOptions.respTransform.description')}
           </p>
-        )}
-      </div>
-
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Wand2 className="h-5 w-5 text-primary" /> {t('pages:globalOptions.respTransform.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('pages:globalOptions.respTransform.description')}
-        </p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={respTransformEnabled}
-            onChange={(e) => setRespTransformEnabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:globalOptions.respTransform.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveRespTransform}
-          disabled={respTransformSaving}
-        >
-          {respTransformSaving ? t('common:actions.saving') : t('pages:globalOptions.respTransform.save')}
-        </button>
-        {respTransformMessage && (
-          <p className={`text-sm ${respTransformMessage === t('pages:globalOptions.respTransform.enabled') || respTransformMessage === t('pages:globalOptions.respTransform.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-            {respTransformMessage}
-          </p>
-        )}
-      </div>
-
-
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-primary" /> {t('pages:featureFlags.crowdsec.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('pages:featureFlags.crowdsec.description')}
-        </p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={crowdsecFeatureEnabled}
-            onChange={(e) => setCrowdsecFeatureEnabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:featureFlags.crowdsec.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveCrowdsecFeature}
-          disabled={crowdsecFeatureSaving}
-        >
-          {crowdsecFeatureSaving ? t('common:actions.saving') : t('pages:featureFlags.crowdsec.save')}
-        </button>
-        {crowdsecFeatureMessage && (
-          <p className={`text-sm ${crowdsecFeatureMessage === t('pages:featureFlags.crowdsec.enabledMsg') || crowdsecFeatureMessage === t('pages:featureFlags.crowdsec.disabledMsg') ? 'text-green-400' : 'text-red-400'}`}>
-            {crowdsecFeatureMessage}
-          </p>
-        )}
-      </div>
-
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Network className="h-5 w-5 text-primary" /> {t('pages:featureFlags.mcpGateway.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('pages:featureFlags.mcpGateway.description')}
-        </p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={mcpGatewayEnabled}
-            onChange={(e) => setMcpGatewayEnabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:featureFlags.mcpGateway.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveMcpGateway}
-          disabled={mcpGatewaySaving}
-        >
-          {mcpGatewaySaving ? t('common:actions.saving') : t('pages:featureFlags.mcpGateway.save')}
-        </button>
-        {mcpGatewayMessage && (
-          <p className={`text-sm ${mcpGatewayMessage === t('pages:featureFlags.mcpGateway.enabledMsg') || mcpGatewayMessage === t('pages:featureFlags.mcpGateway.disabledMsg') ? 'text-green-400' : 'text-red-400'}`}>
-            {mcpGatewayMessage}
-          </p>
-        )}
-      </div>
-
-      <AgentGovernanceToggle />
-
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-primary" /> {t('pages:globalOptions.apiArmor.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('pages:globalOptions.apiArmor.description')}
-        </p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={apiArmorEnabled}
-            onChange={(e) => setApiArmorEnabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:globalOptions.apiArmor.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveApiArmor}
-          disabled={apiArmorSaving}
-        >
-          {apiArmorSaving ? t('common:actions.saving') : t('pages:globalOptions.apiArmor.save')}
-        </button>
-        {apiArmorMessage && (
-          <p className={`text-sm ${apiArmorMessage === t('pages:globalOptions.apiArmor.enabled') || apiArmorMessage === t('pages:globalOptions.apiArmor.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-            {apiArmorMessage}
-          </p>
-        )}
-      </div>
-
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Network className="h-5 w-5 text-primary" /> {t('pages:featureFlags.restoreClientIp.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('pages:featureFlags.restoreClientIp.description')}
-        </p>
-        <div>
-          <label className="text-sm">{t('pages:featureFlags.restoreClientIp.trustedNetworkLists')}</label>
-          {networkLists.length === 0 ? (
-            <p className="text-sm text-muted-foreground italic mt-1">{t('pages:featureFlags.restoreClientIp.noNetworkLists')}</p>
-          ) : (
-            <div className="space-y-1 mt-1 max-h-48 overflow-y-auto border border-subtle rounded p-2">
-              {networkLists.map((l) => (
-                <label key={l.id} className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={trustedNetworkLists.includes(l.name)}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setTrustedNetworkLists([...trustedNetworkLists, l.name])
-                      } else {
-                        setTrustedNetworkLists(trustedNetworkLists.filter((n) => n !== l.name))
-                      }
-                    }}
-                  />
-                  {l.name}
-                </label>
-              ))}
-            </div>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={respTransformEnabled}
+              onChange={(e) => setRespTransformEnabled(e.target.checked)}
+            />
+            <span className="text-sm">{t('pages:globalOptions.respTransform.enable')}</span>
+          </label>
+          <button
+            className="btn-primary"
+            onClick={saveRespTransform}
+            disabled={respTransformSaving}
+          >
+            {respTransformSaving ? t('common:actions.saving') : t('pages:globalOptions.respTransform.save')}
+          </button>
+          {respTransformMessage && (
+            <p className={`text-sm ${respTransformMessage === t('pages:globalOptions.respTransform.enabled') || respTransformMessage === t('pages:globalOptions.respTransform.disabled') ? 'text-green-400' : 'text-red-400'}`}>
+              {respTransformMessage}
+            </p>
           )}
         </div>
-        {trustedNetworkLists.length === 0 && (
-          <p className="text-xs text-amber-400">
-            {t('pages:featureFlags.restoreClientIp.noTrustedWarning')}
+
+
+        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-primary" /> {t('pages:featureFlags.crowdsec.title')}</h2>
+          <p className="text-sm text-muted-foreground">
+            {t('pages:featureFlags.crowdsec.description')}
           </p>
-        )}
-        <button
-          className="btn-primary"
-          onClick={saveTrustedNetworkList}
-          disabled={trustedSaving}
-        >
-          {trustedSaving ? t('common:actions.saving') : t('pages:featureFlags.restoreClientIp.save')}
-        </button>
-        {trustedMessage && (
-          <p className={`text-sm ${trustedMessage === t('pages:featureFlags.restoreClientIp.savedMsg') ? 'text-green-400' : 'text-red-400'}`}>
-            {trustedMessage}
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={crowdsecFeatureEnabled}
+              onChange={(e) => setCrowdsecFeatureEnabled(e.target.checked)}
+            />
+            <span className="text-sm">{t('pages:featureFlags.crowdsec.enable')}</span>
+          </label>
+          <button
+            className="btn-primary"
+            onClick={saveCrowdsecFeature}
+            disabled={crowdsecFeatureSaving}
+          >
+            {crowdsecFeatureSaving ? t('common:actions.saving') : t('pages:featureFlags.crowdsec.save')}
+          </button>
+          {crowdsecFeatureMessage && (
+            <p className={`text-sm ${crowdsecFeatureMessage === t('pages:featureFlags.crowdsec.enabledMsg') || crowdsecFeatureMessage === t('pages:featureFlags.crowdsec.disabledMsg') ? 'text-green-400' : 'text-red-400'}`}>
+              {crowdsecFeatureMessage}
+            </p>
+          )}
+        </div>
+
+        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2"><Network className="h-5 w-5 text-primary" /> {t('pages:featureFlags.mcpGateway.title')}</h2>
+          <p className="text-sm text-muted-foreground">
+            {t('pages:featureFlags.mcpGateway.description')}
           </p>
-        )}
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={mcpGatewayEnabled}
+              onChange={(e) => setMcpGatewayEnabled(e.target.checked)}
+            />
+            <span className="text-sm">{t('pages:featureFlags.mcpGateway.enable')}</span>
+          </label>
+          <button
+            className="btn-primary"
+            onClick={saveMcpGateway}
+            disabled={mcpGatewaySaving}
+          >
+            {mcpGatewaySaving ? t('common:actions.saving') : t('pages:featureFlags.mcpGateway.save')}
+          </button>
+          {mcpGatewayMessage && (
+            <p className={`text-sm ${mcpGatewayMessage === t('pages:featureFlags.mcpGateway.enabledMsg') || mcpGatewayMessage === t('pages:featureFlags.mcpGateway.disabledMsg') ? 'text-green-400' : 'text-red-400'}`}>
+              {mcpGatewayMessage}
+            </p>
+          )}
+        </div>
+
+        <AgentGovernanceToggle />
+
+        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-primary" /> {t('pages:globalOptions.apiArmor.title')}</h2>
+          <p className="text-sm text-muted-foreground">
+            {t('pages:globalOptions.apiArmor.description')}
+          </p>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={apiArmorEnabled}
+              onChange={(e) => setApiArmorEnabled(e.target.checked)}
+            />
+            <span className="text-sm">{t('pages:globalOptions.apiArmor.enable')}</span>
+          </label>
+          <button
+            className="btn-primary"
+            onClick={saveApiArmor}
+            disabled={apiArmorSaving}
+          >
+            {apiArmorSaving ? t('common:actions.saving') : t('pages:globalOptions.apiArmor.save')}
+          </button>
+          {apiArmorMessage && (
+            <p className={`text-sm ${apiArmorMessage === t('pages:globalOptions.apiArmor.enabled') || apiArmorMessage === t('pages:globalOptions.apiArmor.disabled') ? 'text-green-400' : 'text-red-400'}`}>
+              {apiArmorMessage}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   )

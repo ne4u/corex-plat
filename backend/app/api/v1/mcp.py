@@ -2764,18 +2764,34 @@ def get_server_catalog(
 # ==================== Gateway Status ====================
 
 
-def _gateway_status_url(db: Session) -> str:
-    """Return the /status URL for the MCP gateway.
+class GatewayUnavailable(Exception):
+    """The MCP gateway did not answer /status. The message says why."""
 
-    The Rust gateway (mcp-gateway-rs) is the only shipped backend — the
-    ``mcp_gateway_backend`` DB setting / ``MCP_GATEWAY_BACKEND`` env var are
-    legacy (``"python"`` pointed at the removed Python gateway) and are
-    ignored.
-    """
+
+def fetch_gateway_status() -> dict[str, Any]:
+    """The MCP gateway's /status. Everything that shows whether the gateway is
+    up asks here, so that two pages cannot disagree."""
+    import httpx
+
     from ...core.config import get_settings
 
     settings = get_settings()
-    return f"http://{settings.MCP_GATEWAY_RS_INTERNAL_HOST}:{settings.MCP_GATEWAY_RS_INTERNAL_PORT}/status", "rust"
+    host = settings.MCP_GATEWAY_RS_INTERNAL_HOST.strip()
+    headers = {}
+    if settings.MCP_ADMIN_TOKEN:
+        headers["authorization"] = f"Bearer {settings.MCP_ADMIN_TOKEN}"
+    try:
+        resp = httpx.get(f"http://{host}:{settings.MCP_GATEWAY_RS_INTERNAL_PORT}/status", headers=headers, timeout=5.0)
+        status = resp.json() if resp.status_code == 200 else None
+    except httpx.TimeoutException as exc:
+        raise GatewayUnavailable("Gateway did not answer in time") from exc
+    except httpx.ConnectError as exc:
+        raise GatewayUnavailable("Could not connect to gateway") from exc
+    except Exception as exc:
+        raise GatewayUnavailable(str(exc) or type(exc).__name__) from exc
+    if status is None:
+        raise GatewayUnavailable(f"Gateway returned HTTP {resp.status_code}")
+    return status
 
 
 def rejected_config(status: dict, user: User) -> dict[str, Any]:
@@ -2793,32 +2809,13 @@ def gateway_status(
     user: User = Depends(get_current_user),
     _=Depends(rate_limit),
 ):
-    """Get live status from the active MCP gateway.
-
-    For the Rust gateway, this scrapes the /status JSON endpoint which returns
-    metrics counters, latency histogram, active session count, open circuit
-    breakers, catalog freshness, and alert state.  For the Python gateway
-    (which does not expose /status), only basic reachability is reported.
+    """Get live status from the MCP gateway: metrics counters, latency
+    histogram, active session count, open circuit breakers, catalog freshness
+    and alert state.
     """
-    import httpx
-
-    from ...core.config import get_settings
-
-    url, backend = _gateway_status_url(db)
-    settings = get_settings()
-
+    backend = "rust"  # the only gateway there is
     try:
-        headers = {}
-        if settings.MCP_ADMIN_TOKEN:
-            headers["authorization"] = f"Bearer {settings.MCP_ADMIN_TOKEN}"
-        resp = httpx.get(url, headers=headers, timeout=5.0)
-        if resp.status_code != 200:
-            return GatewayStatusResponse(
-                backend=backend,
-                reachable=False,
-                error=f"Gateway returned HTTP {resp.status_code}",
-            )
-        data = resp.json()
+        data = fetch_gateway_status()
         metrics = None
         if isinstance(data.get("metrics"), dict):
             m = data["metrics"]
@@ -2857,12 +2854,6 @@ def gateway_status(
             catalog_freshness=[GatewayCatalogFreshness(**c) for c in data.get("catalog_freshness", [])],
             alerts=[GatewayAlertState(**a) for a in data.get("alerts", [])],
             **rejected_config(data, user),
-        )
-    except httpx.ConnectError:
-        return GatewayStatusResponse(
-            backend=backend,
-            reachable=False,
-            error="Could not connect to gateway",
         )
     except Exception as e:
         return GatewayStatusResponse(

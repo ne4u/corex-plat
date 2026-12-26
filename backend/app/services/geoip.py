@@ -1,13 +1,18 @@
 """MaxMind GeoLite2 database download and extraction."""
 
+import logging
 import os
 import re
 import shutil
 import tarfile
 import tempfile
+from collections.abc import Iterable
 from datetime import UTC, datetime
+from functools import lru_cache
 from typing import Any
 
+import geoip2.database
+import geoip2.errors
 import requests
 from sqlalchemy.orm import Session
 
@@ -17,6 +22,7 @@ from .scheduler import PeriodicTask
 from .settings import get_maxmind_license_key
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 EDITIONS = [
     {"edition_id": "GeoLite2-ASN", "path": settings.ASN_DB_PATH},
@@ -148,3 +154,49 @@ def download_maxmind_dbs(db: Session) -> dict[str, Any]:
         if not res.get("ok"):
             all_ok = False
     return {"ok": all_ok, "results": results}
+
+
+@lru_cache(maxsize=len(EDITIONS))
+def _open_reader(path: str, mtime_ns: int, size: int) -> geoip2.database.Reader:
+    """The reader of one database, kept until the file is replaced. The old one
+    is not closed here, as another request may still read from it."""
+    return geoip2.database.Reader(path)
+
+
+def locate(ips: Iterable[str]) -> dict[str, dict[str, str]]:
+    """City name, country code and ``AS<number>`` per address.
+
+    Only what the installed databases know is in there: an address without
+    any of the three is left out.
+    """
+    wanted = {ip for ip in ips if ip}
+    found: dict[str, dict[str, str]] = {}
+
+    def read(path: str, lookup: str, fields: dict[str, Any]) -> None:
+        if not wanted or not path or not os.path.exists(path):
+            return
+        try:
+            file = os.stat(path)
+            reader = _open_reader(path, file.st_mtime_ns, file.st_size)
+            for ip in wanted:
+                try:
+                    record = getattr(reader, lookup)(ip)
+                except (geoip2.errors.AddressNotFoundError, ValueError):
+                    continue
+                for name, value_of in fields.items():
+                    if value := value_of(record):
+                        found.setdefault(ip, {}).setdefault(name, value)
+        except Exception as exc:
+            logger.warning("Could not read the GeoIP database %s: %s", path, exc)
+
+    def country(record: Any) -> str | None:
+        return record.country.iso_code
+
+    def asn(record: Any) -> str | None:
+        number = record.autonomous_system_number
+        return f"AS{number}" if number else None
+
+    read(settings.GEOIP_CITY_DB_PATH, "city", {"city": lambda r: r.city.name, "country": country})
+    read(settings.GEOIP_DB_PATH, "country", {"country": country})
+    read(settings.ASN_DB_PATH, "asn", {"asn": asn})
+    return found

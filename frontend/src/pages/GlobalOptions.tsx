@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { SlidersHorizontal, Wrench, KeyRound, FileText, Timer, Gauge } from 'lucide-react'
 import { edge, getConfigStatus, auth, settings } from '../services/api'
 import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
+import RestoreClientIpCard from '../components/RestoreClientIpCard'
 import { Tabs } from '../components/ui'
 import Ciphers from './Ciphers'
 import CustomResponsePages from './CustomResponsePages'
@@ -109,54 +110,58 @@ export default function GlobalOptions() {
       />
 
       {tab === 'advanced' && (
-      <>
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <OptionsEditor
-          scope="global"
-          value={options}
-          onChange={setOptions}
-        />
-        <button
-          className="btn-primary"
-          onClick={save}
-          disabled={saving || loading}
-        >
-          {saving ? t('common:actions.saving') : t('pages:globalOptions.saveSettings')}
-        </button>
-        {message && (
-          <p className={`text-sm ${message === t('pages:globalOptions.settingsSaved') ? 'text-green-400' : 'text-red-400'}`}>
-            {message}
-          </p>
-        )}
-      </div>
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+          <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 min-w-0">
+            <OptionsEditor
+              scope="global"
+              value={options}
+              onChange={setOptions}
+            />
+            <button
+              className="btn-primary"
+              onClick={save}
+              disabled={saving || loading}
+            >
+              {saving ? t('common:actions.saving') : t('pages:globalOptions.saveSettings')}
+            </button>
+            {message && (
+              <p className={`text-sm ${message === t('pages:globalOptions.settingsSaved') ? 'text-green-400' : 'text-red-400'}`}>
+                {message}
+              </p>
+            )}
+          </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Timer className="h-5 w-5 text-primary" /> {t('pages:globalOptions.serverTimingMetrics.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('pages:globalOptions.serverTimingMetrics.description')}
-        </p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={serverTimingMetricsEnabled}
-            onChange={(e) => setServerTimingMetricsEnabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:globalOptions.serverTimingMetrics.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveServerTimingMetrics}
-          disabled={serverTimingMetricsSaving}
-        >
-          {serverTimingMetricsSaving ? t('common:actions.saving') : t('pages:globalOptions.serverTimingMetrics.save')}
-        </button>
-        {serverTimingMetricsMessage && (
-          <p className={`text-sm ${serverTimingMetricsMessage === t('pages:globalOptions.serverTimingMetrics.enabledMsg') || serverTimingMetricsMessage === t('pages:globalOptions.serverTimingMetrics.disabledMsg') ? 'text-green-400' : 'text-red-400'}`}>
-            {serverTimingMetricsMessage}
-          </p>
-        )}
-      </div>
-      </>
+          <div className="space-y-6 min-w-0">
+            <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+              <h2 className="text-lg font-semibold flex items-center gap-2"><Timer className="h-5 w-5 text-primary" /> {t('pages:globalOptions.serverTimingMetrics.title')}</h2>
+              <p className="text-sm text-muted-foreground">
+                {t('pages:globalOptions.serverTimingMetrics.description')}
+              </p>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={serverTimingMetricsEnabled}
+                  onChange={(e) => setServerTimingMetricsEnabled(e.target.checked)}
+                />
+                <span className="text-sm">{t('pages:globalOptions.serverTimingMetrics.enable')}</span>
+              </label>
+              <button
+                className="btn-primary"
+                onClick={saveServerTimingMetrics}
+                disabled={serverTimingMetricsSaving}
+              >
+                {serverTimingMetricsSaving ? t('common:actions.saving') : t('pages:globalOptions.serverTimingMetrics.save')}
+              </button>
+              {serverTimingMetricsMessage && (
+                <p className={`text-sm ${serverTimingMetricsMessage === t('pages:globalOptions.serverTimingMetrics.enabledMsg') || serverTimingMetricsMessage === t('pages:globalOptions.serverTimingMetrics.disabledMsg') ? 'text-green-400' : 'text-red-400'}`}>
+                  {serverTimingMetricsMessage}
+                </p>
+              )}
+            </div>
+
+            <RestoreClientIpCard />
+          </div>
+        </div>
       )}
 
       {tab === 'performance' && isAdmin && <GlobalPerformance />}

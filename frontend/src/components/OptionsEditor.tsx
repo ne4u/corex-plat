@@ -114,9 +114,9 @@ export default function OptionsEditor({ scope, value, onChange }: Props) {
       )}
 
       {value.map((opt, index) => (
-        <div key={index} className="rounded-lg border border-border bg-card shadow-sm p-3 grid grid-cols-12 gap-2 items-end">
+        <div key={index} className="rounded-lg border border-border bg-card shadow-sm p-3 flex flex-wrap gap-2 items-end">
           {scope === 'listener' && (
-            <div className="col-span-3">
+            <div className="flex-1 basis-32">
               <LabelWithTooltip tooltip={t(optionTooltipsKeys.target)} className="label flex items-center gap-1.5">
                 {t('pages:optionsEditor.target')}
               </LabelWithTooltip>
@@ -130,7 +130,7 @@ export default function OptionsEditor({ scope, value, onChange }: Props) {
               </select>
             </div>
           )}
-          <div className={`${scope === 'listener' ? 'col-span-3' : 'col-span-4'}`}>
+          <div className="flex-1 basis-44">
             <LabelWithTooltip tooltip={t(optionTooltipsKeys.directive)} className="label flex items-center gap-1.5">
               {t('pages:optionsEditor.directive')}
             </LabelWithTooltip>
@@ -142,7 +142,7 @@ export default function OptionsEditor({ scope, value, onChange }: Props) {
               placeholder={t('pages:optionsEditor.directivePlaceholder')}
             />
           </div>
-          <div className="col-span-4">
+          <div className="flex-1 basis-32">
             <LabelWithTooltip tooltip={t(optionTooltipsKeys.value)} className="label flex items-center gap-1.5">
               {t('common:table.value')}
             </LabelWithTooltip>
@@ -154,18 +154,18 @@ export default function OptionsEditor({ scope, value, onChange }: Props) {
               placeholder={t('pages:optionsEditor.valuePlaceholder')}
             />
           </div>
-          <label className="col-span-2 flex items-center gap-2 pb-2 text-muted-foreground">
-            <input
-              id={`opt-enabled-${index}`}
-              type="checkbox"
-              checked={opt.enabled}
-              onChange={(e) => update(index, { enabled: e.target.checked })}
-            />
-            <LabelWithTooltip className="inline-flex items-center gap-1.5" tooltip={t(optionTooltipsKeys.enabled)}>
-              {t('common:actions.enable')}
-            </LabelWithTooltip>
-          </label>
-          <div className="col-span-1 flex justify-end">
+          <div className="ms-auto flex h-9 items-center gap-3">
+            <label className="flex items-center gap-2 text-muted-foreground">
+              <input
+                id={`opt-enabled-${index}`}
+                type="checkbox"
+                checked={opt.enabled}
+                onChange={(e) => update(index, { enabled: e.target.checked })}
+              />
+              <LabelWithTooltip className="inline-flex items-center gap-1.5" tooltip={t(optionTooltipsKeys.enabled)}>
+                {t('common:actions.enable')}
+              </LabelWithTooltip>
+            </label>
             <IconButton icon={Trash2} variant="danger" aria-label={t('pages:optionsEditor.removeOption')} onClick={() => remove(index)} />
           </div>
         </div>
