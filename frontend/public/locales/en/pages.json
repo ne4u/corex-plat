@@ -747,7 +747,7 @@
     },
     "ja4": {
       "title": "JA4 TLS Fingerprinting",
-      "description": "Computes JA4 TLS client fingerprints from the ClientHello. Used by Security Rules referencing <code>http.request.ja4</code>. Disabling will automatically disable any security rules that reference JA4; re-enabling will turn them back on.",
+      "description": "Computes JA4 TLS client fingerprints from the ClientHello. Used by Security Rules referencing <code>http.request.ja4</code>. Disabling will automatically disable any security rules and rate limits that reference JA4; re-enabling will turn them back on.",
       "enable": "Enable JA4 fingerprinting",
       "save": "Save JA4 Setting",
       "enabled": "JA4 fingerprinting enabled.",
@@ -2542,7 +2542,6 @@
       "rateKeyPath": "Path",
       "rateKeyAsn": "ASN",
       "rateHeader": "Rate Header",
-      "expression": "Expression",
       "responseCode": "Response Code",
       "urlPath": "URL Path",
       "userAgent": "User Agent",
@@ -2571,7 +2570,7 @@
       "action": "Action to take when the limit is exceeded. Block: deny the request immediately with the configured status code. Allow: let the request through (use to exempt matching clients from other rate limits). Log: count and log the request but do not block. Tarpit: hold the connection open without responding, then drop it, and keep the client blocked for the configured Duration. Challenge: redirect the client to a CAPTCHA challenge page; solved challenges bypass rate limiting for the configured TTL.",
       "logAction": "Log rate-limiting decisions.",
       "suppressRequestLog": "Do not write the underlying request to the access log.",
-      "expression": "Condition expression (ACL syntax) that controls when the counter increments.",
+      "expression": "Condition expression (syntax of Security Rules, e.g. http.request.method = \"HEAD\") that controls when the counter increments.",
       "advancedResponseCode": "HTTP status returned to blocked clients.",
       "urlPath": "Path or pattern used in the expression.",
       "userAgent": "User-Agent string or pattern used in the expression.",
@@ -2592,6 +2591,7 @@
     "addRedirect": "Add Redirect",
     "rewrites": "Rewrites",
     "addRewrite": "Add Rewrite",
+    "failedToSave": "Could not save. Try again.",
     "tableHeaders": {
       "name": "Name",
       "listener": "Listener",
@@ -2638,7 +2638,7 @@
       "listeners": "Listeners this redirect applies to; none means all.",
       "source": "Path prefix or regex to match.",
       "customResponsePage": "Return an error page directly instead of redirecting.",
-      "target": "Destination URL when not using a custom response page.",
+      "target": "Destination URL when not using a custom response page. $1 inserts the first group of a regex, and $host the requested host.",
       "code": "HTTP status code for the redirect (301, 302, 307, 308).",
       "responsePageQueryString": "Query parameters set on the request before serving the custom page.",
       "type": "Match type: permanent (301), temporary (302), or regex.",
@@ -2647,7 +2647,7 @@
       "rewriteListeners": "Listeners this rewrite applies to; none means all.",
       "hostMatch": "Optional Host header value to restrict the rewrite to.",
       "regex": "Regular expression for the path. With Query and Both, the query string only changes if the expression matches it as well.",
-      "rewriteTarget": "Replacement path or query string. $1 inserts the first group of the expression, $2 the second.",
+      "rewriteTarget": "Replacement path or query string. $1 inserts the first group of the expression, $2 the second, and $uri the whole path: /shop$uri.",
       "rewriteType": "Rewrite the path, the query string, or both."
     }
   },

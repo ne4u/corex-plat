@@ -6,7 +6,8 @@ import re
 import pytest
 from app.models.routing import Redirect, RequestHeader, ResponseHeader
 from app.services import angie
-from tests.factories import make_backend, make_listener, make_rewrite, make_server
+from app.services.haproxy_expr import target_error
+from tests.factories import make_backend, make_listener, make_rewrite, make_server, make_waf_rule
 
 
 def _listener(db):
@@ -126,6 +127,113 @@ def test_a_redirect_cannot_get_line_breaks_from_the_path(db, source, target, ref
 def test_a_rewrite_cannot_get_line_breaks_from_the_path(db, target, kind, refused):
     cfg = _rewrite(db, "^/(.*)$", target, type=kind)
     assert cfg.count(REFUSED) == int(refused)
+
+
+# -- Expressions of HAProxy ---------------------------------------------------
+
+RAW_PATH = 'if ($request_uri ~ "^(?<cx_raw_path>[^?]*)") { }'
+
+
+@pytest.mark.parametrize("target, expected, raw", [
+    ("/cyber%[path]", "/cyber${uri}", False),
+    # Without the braces, the variable would be `$uriindex`.
+    ("/a%[ path ]index", "/a${uri}index", False),
+    ("/sites/%[req.hdr(Host)]%[path]", "/sites/${host}${uri}", False),
+    ("/x?from=%[path]&%[query]", "/x?from=${cx_raw_path}&${args}", True),
+])
+def test_a_rewrite_can_use_expressions_of_haproxy(db, target, expected, raw):
+    """`%[path]` was text for Angie: every page became "/cyber%25[path]"."""
+    cfg = _rewrite(db, "^/", target)
+    assert f'rewrite "^/" "{expected}";' in cfg
+    assert cfg.count(RAW_PATH) == int(raw)
+    assert REFUSED not in cfg
+
+
+def test_a_rewrite_for_one_host_can_use_expressions_of_haproxy(db):
+    cfg = _rewrite(db, "^/", "/cyber%[path]", host_match="cyber.test")
+    assert 'if ($cx_rw_1) { rewrite "^/" "/cyber${uri}"; }' in cfg
+
+
+def test_a_query_rewrite_gets_the_path_as_it_was_sent(db):
+    cfg = _rewrite(db, "^/", "p=%[path]", type="query")
+    assert '"~^/" "p=${cx_raw_path}";' in cfg and REFUSED not in cfg
+    assert cfg.count(RAW_PATH) == 1 and cfg.index(RAW_PATH) < cfg.index("set $args ")
+
+
+def test_the_query_string_of_both_cannot_get_line_breaks_from_the_path(db):
+    """Only the part after a `?` was looked at, but all of it is the query string."""
+    assert _rewrite(db, "^/", "/beta$uri", type="both").count(REFUSED) == 1
+
+
+@pytest.mark.parametrize("target, expected, raw", [
+    ("https://new.test%[path]", "https://new.test${cx_raw_path}", 1),
+    ("https://%[hdr(host)]%[capture.req.uri]", "https://${host}${request_uri}", 0),
+])
+def test_a_redirect_can_use_expressions_of_haproxy(db, target, expected, raw):
+    cfg = _redirect(db, "^/", target)
+    assert f'return 301 "{expected}";' in cfg
+    assert cfg.count(RAW_PATH) == raw
+    assert not raw or cfg.index(RAW_PATH) < cfg.index("return 301")
+    assert REFUSED not in cfg
+
+
+def test_the_path_as_it_was_sent_is_set_once_and_not_by_a_map(db):
+    """The regex of a map would run while Angie fills in the target: `$1` was
+    lost, and the answer a 500."""
+    listener = _listener(db)
+    for i in range(2):
+        db.add(Redirect(name=f"r{i}", listener_ids=[listener.id], source=f"^/{i}/(.*)$", type="regex", code=301,
+                        target="https://new.test/$1?from=%[path]", preserve_query=False, priority=i))
+    db.flush()
+    cfg = angie.generate_config(db)
+    assert cfg.count(RAW_PATH) == 1 and "map $request_uri $cx_raw_path" not in cfg
+
+
+@pytest.mark.parametrize("target, kind, unknown", [
+    ("/x%[path]", None, None),
+    ("/x%[url]", None, None),
+    ("/x%[path,lower]", None, "%[path,lower]"),
+    ("%[path,regsub(^/a,/b)]%[rand]", "path", "%[path,regsub(^/a,/b)], %[rand]"),
+    # The query string cannot be a part of the path.
+    ("/x%[url]", "path", "%[url]"),
+    ("/x%[url]", "query", None),
+    ("/x%[url]", "both", "%[url]"),
+    ("/x?u=%[url]", "path", None),
+    ("/100%/$1", "path", None),
+    (None, None, None),
+])
+def test_unknown_expressions_are_named(target, kind, unknown):
+    error = target_error(target, kind)
+    assert (error is None) if unknown is None else error.startswith(f"{unknown}: this HAProxy expression")
+
+
+# -- Paths of coreX itself ----------------------------------------------------
+
+ACME = 'if ($uri ~ "^/\\\\.well-known/acme-challenge/") { break; }'
+
+
+@pytest.mark.parametrize("add, rule", [
+    (lambda db: _rewrite(db, "^/", "/cyber$uri"), "rewrite "),
+    (lambda db: _redirect(db, "^/", "https://new.test/"), "return 301"),
+])
+def test_lets_encrypt_is_answered_before_redirects_and_rewrites(db, add, rule):
+    cfg = add(db)
+    assert cfg.count(ACME) == 1
+    assert cfg.index(ACME) < cfg.index(rule)
+
+
+def test_no_guard_without_redirects_and_rewrites(db):
+    _listener(db)
+    assert "{ break; }" not in angie.generate_config(db)
+
+
+def test_captcha_is_answered_before_redirects_and_rewrites(db):
+    listener = _listener(db)
+    make_waf_rule(db, listener_id=listener.id, action="challenge")
+    make_rewrite(db, listener_ids=[listener.id], source_regex="^/", target="/cyber$uri")
+    cfg = angie.generate_config(db)
+    guard = 'if ($uri ~ "^/_cap/") { break; }'
+    assert cfg.count(guard) == 1 and cfg.index(guard) < cfg.index('rewrite "^/" "/cyber$uri";')
 
 
 # -- Conditions of header rules -----------------------------------------------

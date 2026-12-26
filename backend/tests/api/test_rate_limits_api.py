@@ -1,5 +1,20 @@
 """Tests for the /rate-limits API endpoints, including priority ordering."""
 
+import json
+
+import pytest
+from app.models.models import NetworkList, RateLimit, RiskRuleset
+from app.services.haproxy_expr import haproxy_acl_to_ast
+from app.services.policy_agent import generate_bundle
+from app.services.rate_limits import _meaning
+from tests.factories import make_rate_limit
+
+
+def gate(db):
+    """What the agent gets as the condition of the first rate limit."""
+    return json.loads(generate_bundle(db))["rate_limits"][0]["expression_ast"]
+
+
 
 class TestRateLimitsAPI:
     def _create(self, client, name, **overrides):
@@ -85,3 +100,138 @@ class TestRateLimitsAPI:
         assert resp.status_code == 200
         assert resp.json()["algorithm"] == "gcra"
         assert resp.json()["consistency"] == "local"
+
+
+URL = "/api/v1/rate-limits"
+HEAD = 'http.request.method = "HEAD"'
+
+
+def advanced(**overrides):
+    return {"name": "heads", "limit_type": "advanced", "expression": HEAD} | overrides
+
+
+class TestExpressions:
+    """Advanced rate limits have the expressions of Security Rules."""
+
+    def test_saved_as_written_and_in_the_bundle(self, client, db):
+        r = client.post(URL, json=advanced())
+        assert r.status_code == 200, r.text
+        assert r.json()["expression"] == HEAD
+        assert gate(db) == {"type": "compare", "field": "http.request.method", "op": "=", "value": "HEAD"}
+
+    @pytest.mark.parametrize("expression", ["", None])
+    def test_optional(self, client, expression):
+        assert client.post(URL, json=advanced(expression=expression, url_path="/api")).status_code == 200
+
+    @pytest.mark.parametrize(
+        ("expression", "why"),
+        [
+            ("http.request.method = HEAD", "Expected value"),
+            ("http.request.method", "requires an operator"),
+            ('http.request.uri.path contains admin', "Expected value"),
+            ('nope = "x"', "Unknown field"),
+            ("ip.src in $network:gone", "not found"),
+            ("http.response.status_code = 404", "before there is a response"),
+            ('http.request.method = "HEAD" and http.response.headers["x-a"] exists', "before there is a response"),
+            ('http.request.uri.path ~ "(?=/api)"', "Pattern"),
+            ("{ src 10.0.0.0/8 }", "old HAProxy condition"),
+            ("!{ nope }", "old HAProxy condition"),
+        ],
+    )
+    def test_rejected(self, client, db, expression, why):
+        checked = client.post(f"{URL}/validate", json={"expression": expression}).json()
+        assert checked["ok"] is False and why in checked["error"]
+        r = client.post(URL, json=advanced(expression=expression))
+        assert r.status_code == 400 and why in r.json()["detail"]
+
+        limit = client.post(URL, json=advanced()).json()
+        assert client.put(f"{URL}/{limit['id']}", json={"expression": expression}).status_code == 400
+        db.expire_all()
+        assert db.get(RateLimit, limit["id"]).expression == HEAD
+
+    def test_validate(self, client):
+        assert client.post(f"{URL}/validate", json={"expression": ""}).json()["ok"] is True
+        checked = client.post(f"{URL}/validate", json={"expression": HEAD}).json()
+        assert checked["ok"] is True and checked["ast"]["value"] == "HEAD"
+
+    def test_only_checked_where_it_counts(self, client):
+        limit = client.post(URL, json=advanced(limit_type="basic", expression="left over")).json()
+        assert limit["expression"] == "left over"
+        assert client.put(f"{URL}/{limit['id']}", json={"events": 5}).status_code == 200
+        assert client.put(f"{URL}/{limit['id']}", json={"limit_type": "advanced"}).status_code == 400
+
+    def test_reads_a_risk_ruleset(self, client, db):
+        db.add(RiskRuleset(name="Bots", slug="bots"))
+        db.commit()
+        assert client.post(URL, json=advanced(expression="risk.bots.score > 5")).status_code == 200
+        r = client.post(URL, json=advanced(name="other", expression="risk.nope.score > 5"))
+        assert r.status_code == 400 and "Unknown risk ruleset" in r.json()["detail"]
+
+    def test_protects_the_list_it_reads(self, client, db):
+        lst = NetworkList(name="office")
+        db.add(lst)
+        db.commit()
+        limit = client.post(URL, json=advanced(expression="not ip.src in $network:office")).json()
+        r = client.delete(f"/api/v1/security-lists/network/{lst.id}")
+        assert r.status_code == 409 and "rate limit 'heads'" in r.json()["detail"]
+        client.put(f"{URL}/{limit['id']}", json={"limit_type": "basic"})
+        assert client.delete(f"/api/v1/security-lists/network/{lst.id}").status_code == 200
+
+    def test_off_while_its_fingerprint_is_not_captured(self, client, db):
+        ja4 = client.post(URL, json=advanced(expression='http.request.ja4 = "t13d1516h2_abc"')).json()["id"]
+        other = client.post(URL, json=advanced(name="other")).json()["id"]
+        for value, on in (("false", False), ("true", True)):
+            assert client.put("/api/v1/settings/ja4_enabled", json={"value": value}).status_code == 200
+            db.expire_all()
+            assert db.get(RateLimit, ja4).enabled is on
+            assert db.get(RateLimit, other).enabled is True
+
+
+class TestHaproxyConditions:
+    """Rows from before 2026-12 hold HAProxy conditions."""
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("{ method HEAD }", HEAD),
+            ("method HEAD", HEAD),
+            ("!{ method HEAD }", f"not {HEAD}"),
+            ("{ method HEAD GET }", f'{HEAD} or http.request.method = "GET"'),
+            ("{ method HEAD } { path_beg /api }", f'{HEAD} and http.request.uri.path starts_with "/api"'),
+            (
+                "{ path_beg /a /b } !{ hdr(X-Key) -m found }",
+                'http.request.uri.path starts_with "/a" and not http.request.headers["x-key"] exists or '
+                'http.request.uri.path starts_with "/b" and not http.request.headers["x-key"] exists',
+            ),
+            (r'{ path_reg ^/"x"\d+$ }', r'http.request.uri.path ~ "^/\"x\"\\d+$"'),
+            ("{ hdr(x-n) gt 5 }", 'http.request.headers["x-n"] > 5'),
+        ],
+    )
+    def test_shown_and_saved_in_the_new_syntax(self, client, db, old, new):
+        limit = make_rate_limit(db, limit_type="advanced", expression=old)
+        before = haproxy_acl_to_ast(old)
+        assert gate(db) == before
+        assert [r["expression"] for r in client.get(URL).json()] == [new]
+        assert db.get(RateLimit, limit.id).expression == old
+
+        r = client.put(f"{URL}/{limit.id}", json={"expression": new, "events": 7})
+        assert r.status_code == 200, r.text
+        db.expire_all()
+        assert db.get(RateLimit, limit.id).expression == new
+        assert _meaning(gate(db)) == _meaning(before)
+        # A script that still sends the old one.
+        assert client.post(URL, json=advanced(name="again", expression=old)).json()["expression"] == new
+
+    @pytest.mark.parametrize("old", ["{ src 10.0.0.0/8 }", "src 10.0.0.0/8", "{ dst 10.0.0.1 }", "{ ssl_fc }"])
+    def test_kept_without_an_equivalent(self, client, db, old):
+        limit = make_rate_limit(db, limit_type="advanced", expression=old)
+        assert client.get(URL).json()[0]["expression"] == old
+        r = client.put(f"{URL}/{limit.id}", json={"expression": old, "events": 7})
+        assert r.status_code == 200 and r.json()["events"] == 7
+        assert gate(db) == haproxy_acl_to_ast(old)
+
+    def test_unreadable_never_matches(self, client, db):
+        limit = make_rate_limit(db, limit_type="advanced", expression="{ nope }")
+        assert gate(db) == {"type": "literal", "value": False}
+        assert client.put(f"{URL}/{limit.id}", json={"expression": "{ nope }"}).status_code == 400
+        assert client.put(f"{URL}/{limit.id}", json={"enabled": False}).status_code == 200

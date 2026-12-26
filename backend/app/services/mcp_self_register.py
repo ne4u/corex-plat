@@ -265,7 +265,9 @@ families:
 ### Rate limits and shared state
 
 - Rate limits: `list_rate_limits`, `create_rate_limit`, `update_rate_limit`,
-  `delete_rate_limit`, `reorder_rate_limits`.
+  `delete_rate_limit`, `reorder_rate_limits`, `validate_rate_limit`. The `expression`
+  of an `advanced` rate limit has the syntax of security rules, such as
+  `http.request.method = "HEAD"`, without fields of the response.
 - Shared-zone/state inspection (legacy names): `list_stick_tables`, `get_stick_table`,
   `clear_stick_table`, `clear_stick_table_entry`. These expose Angie limit/cache/slab
   zones plus policy-agent bans, rate-limit windows, and beacon trust state.

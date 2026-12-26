@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeftRight, Pencil, GripVertical, Trash2 } from 'lucide-react'
-import { redirects, rewrites, listeners, errorPages } from '../services/api'
+import { AlertTriangle, ArrowLeftRight, Pencil, GripVertical, Trash2 } from 'lucide-react'
+import { redirects, rewrites, listeners, errorPages, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import { IconButton } from '../components/ui'
@@ -44,24 +44,45 @@ export default function Redirects() {
   const [wEditing, setWEditing] = useState<number | null>(null)
   const initialWform = { name: '', listener_ids: [] as number[], host_match: '', source_regex: '', target: '', type: 'path' }
   const [wform, setWform] = useState<any>(initialWform)
+  // Only one of the two dialogs is open at a time.
+  const [error, setError] = useState('')
 
-  const openAdd = () => { setEditing(null); setForm(initialForm); setOpen(true) }
-  const openEdit = (r: any) => { setEditing(r.id); setForm({ ...r, listener_ids: r.listener_ids || (r.listener_id ? [r.listener_id] : []), error_page_id: r.error_page_id || null, error_page_query: r.error_page_query || '' }); setOpen(true) }
+  const openAdd = () => { setError(''); setEditing(null); setForm(initialForm); setOpen(true) }
+  const openEdit = (r: any) => { setError(''); setEditing(r.id); setForm({ ...r, listener_ids: r.listener_ids || (r.listener_id ? [r.listener_id] : []), error_page_id: r.error_page_id || null, error_page_query: r.error_page_query || '' }); setOpen(true) }
 
-  const openWAdd = () => { setWEditing(null); setWform(initialWform); setWopen(true) }
-  const openWEdit = (r: any) => { setWEditing(r.id); setWform({ ...r, listener_ids: r.listener_ids || (r.listener_id ? [r.listener_id] : []), host_match: r.host_match || '' }); setWopen(true) }
+  const openWAdd = () => { setError(''); setWEditing(null); setWform(initialWform); setWopen(true) }
+  const openWEdit = (r: any) => { setError(''); setWEditing(r.id); setWform({ ...r, listener_ids: r.listener_ids || (r.listener_id ? [r.listener_id] : []), host_match: r.host_match || '' }); setWopen(true) }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     const payload = { ...form, target: form.error_page_id ? '' : form.target, code: form.error_page_id ? (errorPageList.find((ep: any) => ep.id === form.error_page_id)?.code || 403) : form.code, priority: editing ? form.priority : reds.length }
-    if (editing) await redirects.update(editing, payload)
-    else await redirects.create(payload)
+    try {
+      if (editing) await redirects.update(editing, payload)
+      else await redirects.create(payload)
+    } catch (err) {
+      setError(getErrorDetail(err, t('pages:redirects.failedToSave')))
+      return
+    }
     setEditing(null)
     setForm(initialForm)
     setOpen(false)
     rr()
   }
-  const wsubmit = async (e: React.FormEvent) => { e.preventDefault(); const payload = { ...wform, priority: wEditing ? wform.priority : rews.length }; if (wEditing) await rewrites.update(wEditing, payload); else await rewrites.create(payload); setWEditing(null); setWform(initialWform); setWopen(false); rw() }
+  const wsubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const payload = { ...wform, priority: wEditing ? wform.priority : rews.length }
+    try {
+      if (wEditing) await rewrites.update(wEditing, payload)
+      else await rewrites.create(payload)
+    } catch (err) {
+      setError(getErrorDetail(err, t('pages:redirects.failedToSave')))
+      return
+    }
+    setWEditing(null)
+    setWform(initialWform)
+    setWopen(false)
+    rw()
+  }
 
   const handleDrop = async (type: 'redirect' | 'rewrite', fromId: number, toId: number) => {
     const list = type === 'redirect' ? [...reds] : [...rews]
@@ -89,6 +110,11 @@ export default function Redirects() {
     return r.target
   }
 
+  // Expressions of HAProxy that Angie has nothing for, from before the change to Angie.
+  const renderTargetError = (r: any) => r.target_error && (
+    <span className="flex items-start gap-1 text-xs text-amber-400"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /> {r.target_error}</span>
+  )
+
   const renderRedirectCode = (r: any) => {
     if (r.error_page_id) {
       const ep = errorPageList.find((p: any) => p.id === r.error_page_id)
@@ -102,7 +128,7 @@ export default function Redirects() {
       <div className="flex items-center justify-between"><h2 className="text-2xl font-bold flex items-center gap-2"><ArrowLeftRight className="h-5 w-5 text-primary" /> {t('pages:redirects.redirects')}</h2><button onClick={openAdd} className="btn-primary">{t('pages:redirects.addRedirect')}</button></div>
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
         <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th className="w-6"></th><th>{t('pages:redirects.tableHeaders.name')}</th><th>{t('pages:redirects.tableHeaders.listener')}</th><th>{t('pages:redirects.tableHeaders.source')}</th><th>{t('pages:redirects.tableHeaders.target')}</th><th>{t('pages:redirects.tableHeaders.type')}</th><th>{t('pages:redirects.tableHeaders.code')}</th><th></th></tr></thead>
-          <tbody>{reds.map((r: any) => (<tr key={r.id} draggable onDragStart={(e: any) => { e.dataTransfer.setData('redirect', String(r.id)); e.dataTransfer.effectAllowed = 'move' }} onDragOver={(e: any) => e.preventDefault()} onDrop={(e: any) => { e.preventDefault(); const fromId = Number(e.dataTransfer.getData('redirect')); if (fromId && fromId !== r.id) handleDrop('redirect', fromId, r.id) }} className="border-b border-border last:border-0"><td className="py-2 pe-2 cursor-grab"><GripVertical className="h-4 w-4 text-muted-foreground" /></td><td className="py-2">{r.name}</td><td>{r.listener_ids?.length ? r.listener_ids.map((id: number) => listenerList.find((l: any) => l.id === id)?.name).filter(Boolean).join(', ') : (r.listener_id ? listenerList.find((l: any) => l.id === r.listener_id)?.name : t('pages:redirects.all'))}</td><td>{r.source}</td><td>{renderRedirectTarget(r)}</td><td>{r.type}</td><td>{renderRedirectCode(r)}</td>
+          <tbody>{reds.map((r: any) => (<tr key={r.id} draggable onDragStart={(e: any) => { e.dataTransfer.setData('redirect', String(r.id)); e.dataTransfer.effectAllowed = 'move' }} onDragOver={(e: any) => e.preventDefault()} onDrop={(e: any) => { e.preventDefault(); const fromId = Number(e.dataTransfer.getData('redirect')); if (fromId && fromId !== r.id) handleDrop('redirect', fromId, r.id) }} className="border-b border-border last:border-0"><td className="py-2 pe-2 cursor-grab"><GripVertical className="h-4 w-4 text-muted-foreground" /></td><td className="py-2">{r.name}</td><td>{r.listener_ids?.length ? r.listener_ids.map((id: number) => listenerList.find((l: any) => l.id === id)?.name).filter(Boolean).join(', ') : (r.listener_id ? listenerList.find((l: any) => l.id === r.listener_id)?.name : t('pages:redirects.all'))}</td><td>{r.source}</td><td>{renderRedirectTarget(r)}{renderTargetError(r)}</td><td>{r.type}</td><td>{renderRedirectCode(r)}</td>
             <td>
               <div className="flex gap-1">
                 <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(r)} />
@@ -114,7 +140,7 @@ export default function Redirects() {
       <div className="flex items-center justify-between"><h2 className="text-2xl font-bold flex items-center gap-2"><Pencil className="h-5 w-5 text-primary" /> {t('pages:redirects.rewrites')}</h2><button onClick={openWAdd} className="btn-primary">{t('pages:redirects.addRewrite')}</button></div>
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
         <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th className="w-6"></th><th>{t('pages:redirects.tableHeaders.name')}</th><th>{t('pages:redirects.tableHeaders.listener')}</th><th>{t('pages:redirects.tableHeaders.host')}</th><th>{t('pages:redirects.tableHeaders.regex')}</th><th>{t('pages:redirects.tableHeaders.target')}</th><th>{t('pages:redirects.tableHeaders.type')}</th><th></th></tr></thead>
-          <tbody>{rews.map((r: any) => (<tr key={r.id} draggable onDragStart={(e: any) => { e.dataTransfer.setData('rewrite', String(r.id)); e.dataTransfer.effectAllowed = 'move' }} onDragOver={(e: any) => e.preventDefault()} onDrop={(e: any) => { e.preventDefault(); const fromId = Number(e.dataTransfer.getData('rewrite')); if (fromId && fromId !== r.id) handleDrop('rewrite', fromId, r.id) }} className="border-b border-border last:border-0"><td className="py-2 pe-2 cursor-grab"><GripVertical className="h-4 w-4 text-muted-foreground" /></td><td className="py-2">{r.name}</td><td>{r.listener_ids?.length ? r.listener_ids.map((id: number) => listenerList.find((l: any) => l.id === id)?.name).filter(Boolean).join(', ') : (r.listener_id ? listenerList.find((l: any) => l.id === r.listener_id)?.name : t('pages:redirects.all'))}</td><td>{r.host_match || '-'}</td><td>{r.source_regex}</td><td>{r.target}</td><td>{r.type}</td>
+          <tbody>{rews.map((r: any) => (<tr key={r.id} draggable onDragStart={(e: any) => { e.dataTransfer.setData('rewrite', String(r.id)); e.dataTransfer.effectAllowed = 'move' }} onDragOver={(e: any) => e.preventDefault()} onDrop={(e: any) => { e.preventDefault(); const fromId = Number(e.dataTransfer.getData('rewrite')); if (fromId && fromId !== r.id) handleDrop('rewrite', fromId, r.id) }} className="border-b border-border last:border-0"><td className="py-2 pe-2 cursor-grab"><GripVertical className="h-4 w-4 text-muted-foreground" /></td><td className="py-2">{r.name}</td><td>{r.listener_ids?.length ? r.listener_ids.map((id: number) => listenerList.find((l: any) => l.id === id)?.name).filter(Boolean).join(', ') : (r.listener_id ? listenerList.find((l: any) => l.id === r.listener_id)?.name : t('pages:redirects.all'))}</td><td>{r.host_match || '-'}</td><td>{r.source_regex}</td><td>{r.target}{renderTargetError(r)}</td><td>{r.type}</td>
             <td>
               <div className="flex gap-1">
                 <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openWEdit(r)} />
@@ -167,6 +193,7 @@ export default function Redirects() {
             )}
           </div>
           <div className="grid grid-cols-2 gap-3"><div><LabelWithTooltip tooltip={redirectTooltips.type} className="label">{t('pages:redirects.modal.type')}</LabelWithTooltip><select className="input" value={form.type} onChange={e => setForm({ ...form, type: e.target.value })}><option value="permanent">{t('pages:redirects.modal.typePermanent')}</option><option value="temporary">{t('pages:redirects.modal.typeTemporary')}</option><option value="regex">{t('pages:redirects.modal.typeRegex')}</option></select></div>{!form.error_page_id && <label className="flex items-center gap-2 mt-6"><input type="checkbox" checked={form.preserve_query} onChange={e => setForm({ ...form, preserve_query: e.target.checked })} /><span>{t('pages:redirects.modal.preserveQuery')}</span><InfoTooltip content={redirectTooltips.preserveQuery} /></label>}</div>
+          {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
           <button className="btn-primary w-full">{t('pages:redirects.modal.save')}</button>
         </form>
       </Modal>
@@ -180,6 +207,7 @@ export default function Redirects() {
             <div><LabelWithTooltip tooltip={rewriteTooltips.target} className="label">{t('pages:redirects.modal.target')}</LabelWithTooltip><input className="input" value={wform.target} onChange={e => setWform({ ...wform, target: e.target.value })} /></div>
             <div><LabelWithTooltip tooltip={rewriteTooltips.type} className="label">{t('pages:redirects.modal.type')}</LabelWithTooltip><select className="input" value={wform.type} onChange={e => setWform({ ...wform, type: e.target.value })}><option value="path">{t('pages:redirects.modal.typePath')}</option><option value="query">{t('pages:redirects.modal.typeQuery')}</option><option value="both">{t('pages:redirects.modal.typeBoth')}</option></select></div>
           </div>
+          {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
           <button className="btn-primary w-full">{t('pages:redirects.modal.save')}</button>
         </form>
       </Modal>

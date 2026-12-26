@@ -1,5 +1,6 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, computed_field
 
+from ..services.haproxy_expr import target_error
 from ._base import _optional_update
 
 
@@ -27,6 +28,11 @@ RedirectUpdate = _optional_update(RedirectBase)
 class RedirectResponse(RedirectBase):
     id: int
 
+    @computed_field(description="Why the target does not work; null if it does.")
+    @property
+    def target_error(self) -> str | None:
+        return None if self.error_page_id else target_error(self.target)
+
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -50,6 +56,11 @@ RewriteUpdate = _optional_update(RewriteBase)
 
 class RewriteResponse(RewriteBase):
     id: int
+
+    @computed_field(description="Why the target does not work; null if it does.")
+    @property
+    def target_error(self) -> str | None:
+        return target_error(self.target, self.type)
 
     model_config = ConfigDict(from_attributes=True)
 

@@ -702,6 +702,9 @@ def _determine_phase(node: dict[str, Any]) -> str:
         return _determine_phase(node["child"])
     # Leaf
     field = node.get("field", "")
+    # risk.<slug>.*: _translate_leaf checks that the ruleset exists.
+    if field.startswith("risk."):
+        return "request"
     _, phase, _, _ = _resolve_field(field)
     return phase
 

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Clock, GripVertical, Pencil, Trash2, WandSparkles } from 'lucide-react'
 import { rateLimits, listeners, settings, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
+import ExpressionEditor from '../components/ExpressionEditor'
 import Modal from '../components/Modal'
 import LabelWithTooltip from '../components/LabelWithTooltip'
 import InfoTooltip from '../components/InfoTooltip'
@@ -22,6 +23,7 @@ export default function RateLimits() {
   const [wizardOpen, setWizardOpen] = useState(false)
   const initialForm = { name: '', listener_id: null as number | null, enabled: true, limit_type: 'basic', events: 100, window_seconds: 60, burst: 0, action: 'block', duration_seconds: 300, consistency: 'strict', algorithm: 'sliding', expression: '', response_code: '', match_status_code: 404, url_path: '', user_agent: '', waf_event_threshold: 5, waf_window_seconds: 60, waf_block_duration: 900, rate_key: 'src', rate_header: '', log: true, no_log: false }
   const [form, setForm] = useState<any>(initialForm)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     settings.getGeoipStatus()
@@ -32,13 +34,20 @@ export default function RateLimits() {
       .catch(() => setAsnDbAvailable(false))
   }, [])
 
-  const openAdd = () => { setEditing(null); setForm(initialForm); setOpen(true) }
-  const openEdit = (r: any) => { setEditing(r.id); setForm({ ...r, rate_key: r.rate_key || 'src', rate_header: r.rate_header || '', consistency: r.consistency || 'strict', algorithm: r.algorithm || 'sliding' }); setOpen(true) }
+  const openAdd = () => { setEditing(null); setForm(initialForm); setError(''); setOpen(true) }
+  const openEdit = (r: any) => { setEditing(r.id); setForm({ ...r, rate_key: r.rate_key || 'src', rate_header: r.rate_header || '', consistency: r.consistency || 'strict', algorithm: r.algorithm || 'sliding', expression: r.expression || '', response_code: r.response_code ?? '' }); setError(''); setOpen(true) }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (editing) await rateLimits.update(editing, form)
-    else await rateLimits.create(form)
+    setError('')
+    const data = { ...form, response_code: form.response_code === '' ? null : form.response_code }
+    try {
+      if (editing) await rateLimits.update(editing, data)
+      else await rateLimits.create(data)
+    } catch (err) {
+      setError(getErrorDetail(err))
+      return
+    }
     setForm(initialForm)
     setEditing(null)
     setOpen(false); reload()
@@ -188,10 +197,13 @@ export default function RateLimits() {
           )}
           {form.limit_type === 'advanced' && (
             <>
-              <div>
-                <LabelWithTooltip tooltip={t('pages:rateLimits.tooltips.expression')} className="label">{t('pages:rateLimits.modal.expression')}</LabelWithTooltip>
-                <textarea className="input" rows={2} value={form.expression} onChange={e => setForm({ ...form, expression: e.target.value })} />
-              </div>
+              <ExpressionEditor
+                value={form.expression}
+                onChange={expression => setForm({ ...form, expression })}
+                validate={rateLimits.validate}
+                requestOnly
+                tooltip={t('pages:rateLimits.tooltips.expression')}
+              />
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <LabelWithTooltip tooltip={t('pages:rateLimits.tooltips.advancedResponseCode')} className="label">{t('pages:rateLimits.modal.responseCode')}</LabelWithTooltip>
@@ -242,6 +254,7 @@ export default function RateLimits() {
           {form.algorithm === 'gcra' && (
             <p className="text-xs text-muted-foreground">{t('pages:rateLimits.gcraSemanticNote')}</p>
           )}
+          {error && <div role="alert" className="bg-red-500/10 border border-red-500/30 text-red-400 rounded p-3 text-sm">{error}</div>}
           <button className="btn-primary w-full">{t('pages:rateLimits.modal.save')}</button>
         </form>
       </Modal>

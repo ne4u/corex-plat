@@ -254,8 +254,9 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
 
     ``limit_type`` semantics the agent reproduces (stick-table parity):
       basic         — sliding req-rate window per rate_key
-      advanced      — same, gated on a HAProxy-ACL ``expression`` (plus the
-                      legacy url_path/user_agent scope fields)
+      advanced      — same, gated on an ``expression`` in the syntax of
+                      Security Rules (plus the legacy url_path/user_agent
+                      scope fields)
       waf           — counter of WAF deny events per rate_key
                       (waf_event_threshold/waf_window_seconds)
       response_code — counter of matching-status responses per rate_key
@@ -266,7 +267,7 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
     import logging
 
     from app.models.routing import RateLimit
-    from app.services.haproxy_expr import haproxy_acl_to_ast
+    from app.services.rate_limits import expression_ast
 
     log = logging.getLogger(__name__)
     out: list[dict[str, Any]] = []
@@ -278,16 +279,16 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
     for r in rows:
         if not r.enabled:
             continue
-        # advanced gate: translate the HAProxy ACL expression to the
-        # shared AST; legacy url_path/user_agent scope fields fold in
-        # as extra AND'd conditions (same conditions the emit appended).
+        # advanced gate: the expression as the shared AST; legacy
+        # url_path/user_agent scope fields fold in as extra AND'd
+        # conditions (same conditions the emit appended).
         gate: dict[str, Any] | None = None
         children: list[dict[str, Any]] = []
         if r.limit_type == "advanced" and r.expression:
-            ast = haproxy_acl_to_ast(r.expression)
+            ast = expression_ast(r.expression)
             if ast is None:
                 log.warning(
-                    "rate limit %r: expression %r not translatable — emitting a "
+                    "rate limit %r: expression %r not readable — emitting a "
                     "never-true gate (rule will not fire)", r.name, r.expression,
                 )
                 ast = {"type": "literal", "value": False}

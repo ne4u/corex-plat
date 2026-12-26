@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { tokenize, parseToGroups, serializeCondition, serializeGroups } from '../index'
+import { tokenize, parseToGroups, serializeCondition, serializeGroups, fitsBuilder } from '../index'
 
 describe('expression-parser', () => {
   describe('tokenize', () => {
@@ -230,5 +230,31 @@ describe('expression-parser', () => {
       const serialized = serializeGroups(groups)
       expect(serialized).toBe('http.request.method = "POST" and http.request.uri.path = "/login" or http.request.uri.path = "/admin"')
     })
+  })
+})
+
+describe('fitsBuilder', () => {
+  it.each([
+    '',
+    'http.request.method = "HEAD"',
+    'not http.request.method = "HEAD" and ip.src in ["10.0.0.1", "10.0.0.2"] or http.request.tls',
+    '(http.request.method = "POST" and http.host = "a") or (http.host = "b")',
+    '(http.request.method = "POST" or http.host = "a") or http.host = "b"',
+    'http.request.headers["x-a"] exists and http.request.uri.path ~ "^/\\\\d{2}\\"$"',
+  ])('shows %s', (text) => {
+    expect(fitsBuilder(text)).toBe(true)
+  })
+
+  it.each([
+    'http.request.method = "HEAD" and (http.host = "a" or http.host = "b")',
+    '(http.host = "a" or http.host = "b") and http.request.method = "HEAD"',
+    '((http.host = "a" or http.host = "b")) and http.request.method = "HEAD"',
+    'not (http.host = "a" and http.request.method = "HEAD")',
+    'not not http.host = "a"',
+    'ip.src not in ["10.0.0.1"]',
+    '{ method HEAD }',
+    '{ ssl_fc }',
+  ])('leaves %s to the text editor', (text) => {
+    expect(fitsBuilder(text)).toBe(false)
   })
 })
