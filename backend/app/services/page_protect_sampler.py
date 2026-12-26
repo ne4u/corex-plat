@@ -203,16 +203,24 @@ def _process_entries(db: Session, entries: list[dict]) -> int:
     return stored
 
 
-def _after(entry_id: str | None) -> str:
-    """Start of the range of entries after this one."""
-    if not entry_id:
-        return "-"
-    # IDs are times. One from the future is from a clock that has been set
-    # back since, and new entries would be before it.
-    ms = entry_id.partition("-")[0]
-    if not ms.isdigit() or int(ms) > (time.time() + 300) * 1000:
-        return "-"
-    return f"({entry_id}"
+def _entry_id(text: str) -> tuple[int, int]:
+    ms, _, seq = text.partition("-")
+    return int(ms), int(seq or 0)
+
+
+def _entries_after(client, last_id: str | None) -> list[tuple[str, dict]]:
+    """The next entries after the one with this ID."""
+    if last_id:
+        rows = client.xrange(EVENTS_STREAM, min=f"({last_id}", count=EVENTS_BATCH)
+        if rows or not client.xlen(EVENTS_STREAM):
+            return rows
+        # What is there is not after ours. Either it is stored and could not be
+        # deleted, or Valkey began a new stream and its clock was ahead before.
+        # IDs only rise in a stream, so the highest it ever gave tells.
+        highest = client.xinfo_stream(EVENTS_STREAM)["last-generated-id"]
+        if _entry_id(highest) >= _entry_id(last_id):
+            return []
+    return client.xrange(EVENTS_STREAM, count=EVENTS_BATCH)
 
 
 def _lock_last_id(db: Session) -> Setting:
@@ -240,7 +248,7 @@ def _sample_from_agents(db: Session) -> int:
     try:
         while True:
             last = _lock_last_id(db)
-            rows = client.xrange(EVENTS_STREAM, min=_after(last.value), count=EVENTS_BATCH)
+            rows = _entries_after(client, last.value)
             if not rows:
                 db.commit()
                 return stored

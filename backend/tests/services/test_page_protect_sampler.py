@@ -258,7 +258,12 @@ class FakeStream:
     """The stream commands of a decode_responses=True client."""
 
     def __init__(self):
+        self.start_anew()
+
+    def start_anew(self):
+        """The key expired, or Valkey lost it."""
         self.entries: list[tuple[str, dict]] = []
+        self.last_id = "0-0"
 
     @staticmethod
     def _id(text: str) -> tuple[int, int]:
@@ -266,7 +271,15 @@ class FakeStream:
         return int(ms), int(seq or 0)
 
     def add(self, entry_id: str, **fields):
+        assert self._id(entry_id) > self._id(self.last_id), "Valkey refuses this"
+        self.last_id = entry_id
         self.entries.append((entry_id, fields))
+
+    def xlen(self, key):
+        return len(self.entries)
+
+    def xinfo_stream(self, key):
+        return {"last-generated-id": self.last_id}
 
     def xrange(self, key, min="-", count=None):
         rows = self.entries
@@ -308,16 +321,19 @@ def test_agents_hand_over_the_events_where_there_is_no_log(db, sampler, stream):
     assert stream.entries == []
 
 
-def test_events_are_stored_once_though_valkey_keeps_them(db, sampler, stream, monkeypatch):
-    """The API stops, or loses Valkey, right after it stored them."""
+@pytest.mark.parametrize("ahead", [0, 86_400])
+def test_events_are_stored_once_though_valkey_keeps_them(db, sampler, stream, monkeypatch, ahead):
+    """The API stops, or loses Valkey, right after it stored them. Whatever
+    the clock of Valkey says."""
 
     def gone(*args):
         raise ConnectionError
 
     monkeypatch.setattr(stream, "xdel", gone)
-    stream.add("1000-0", asset_beacon=_beacon("https://cdn.example.com/a.js"))
+    now = int((sampler.time.time() + ahead) * 1000)
+    stream.add(f"{now}-0", asset_beacon=_beacon("https://cdn.example.com/a.js"))
     sampler.sample_csp_reports()
-    stream.add("1000-1", asset_beacon=_beacon("https://cdn.example.com/b.js"))
+    stream.add(f"{now}-1", asset_beacon=_beacon("https://cdn.example.com/b.js"))
     sampler.sample_csp_reports()
     sampler.sample_csp_reports(force_recent=True)
     assert _counts(db) == {"https://cdn.example.com/a.js": 1, "https://cdn.example.com/b.js": 1}
@@ -335,6 +351,7 @@ def test_a_clock_that_was_ahead_does_not_stop_the_events(db, sampler, stream):
     stream.add(f"{ahead}-0", asset_beacon=_beacon("https://cdn.example.com/a.js"))
     sampler.sample_csp_reports()
     # The clock is right again, and Valkey starts a new stream.
+    stream.start_anew()
     stream.add(f"{ahead - 86_400_000}-0", asset_beacon=_beacon("https://cdn.example.com/b.js"))
     sampler.sample_csp_reports()
     assert _counts(db) == {"https://cdn.example.com/a.js": 1, "https://cdn.example.com/b.js": 1}
