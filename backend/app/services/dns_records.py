@@ -209,7 +209,12 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
 def _synthetic_record_id(raw: dict[str, Any]) -> str:
     """Stable path-safe id for providers that do not return a record id."""
     normalized_type = str(raw.get("type") or "").upper()
-    payload = f"{normalized_type}\n{raw.get('name') or ''}\n{raw.get('content') or ''}"
+    priority = raw.get("priority")
+    if priority is None or str(priority) == "":
+        priority = raw.get("mx_priority")
+    if priority is None:
+        priority = ""
+    payload = f"{normalized_type}\n{raw.get('name') or ''}\n{raw.get('content') or ''}\n{priority}"
     return "corex-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
 
 
@@ -302,12 +307,37 @@ def update_record(account: DnsAccount, zone: str, record_id: str, payload: dict[
                 )
             else:
                 # Lexicon update requires an identifier. Replace the record by its current values.
+                current_type = str(current.get("type") or "").upper()
+                replacement_type = str(new_type or "").upper()
+                if current_type in _PROTECTED_DELETE_TYPES or replacement_type in _PROTECTED_DELETE_TYPES:
+                    raise DnsCapabilityError("This provider cannot update NS or SOA records in place")
                 ops.delete_record(
                     rtype=current.get("type"),
                     name=current.get("name"),
                     content=current.get("content"),
                 )
-                ops.create_record(rtype=new_type, name=new_name, content=new_content)
+                try:
+                    ops.create_record(rtype=new_type, name=new_name, content=new_content)
+                except Exception:
+                    try:
+                        original_priority = current.get("priority")
+                        if original_priority is None:
+                            original_priority = current.get("mx_priority")
+                        with _client(
+                            lexicon,
+                            zone,
+                            options,
+                            ttl=current.get("ttl"),
+                            priority=original_priority,
+                        ) as restore:
+                            restore.create_record(
+                                rtype=current.get("type"),
+                                name=current.get("name"),
+                                content=current.get("content"),
+                            )
+                    except Exception:
+                        pass
+                    raise
             listed = ops.list_records()
             refreshed = None
             if provider_id:
@@ -332,7 +362,7 @@ def update_record(account: DnsAccount, zone: str, record_id: str, payload: dict[
             else:
                 merged.pop("id", None)
             return _normalize_record(merged)
-    except DnsRecordNotFound:
+    except (DnsCapabilityError, DnsRecordNotFound):
         raise
     except Exception as exc:
         raise DnsProviderError(_safe_error(exc, creds)) from exc

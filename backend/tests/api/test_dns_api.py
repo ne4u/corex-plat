@@ -205,6 +205,66 @@ def test_records_without_provider_ids_can_be_updated_and_deleted(client):
     assert all(call.kwargs.get("identifier") != "missing" for call in fake.delete_record.call_args_list)
 
 
+def test_idless_ns_update_is_refused_without_deleting(client):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    fake = MagicMock()
+    fake.__enter__.return_value = fake
+    fake.list_records.return_value = [{"type": "NS", "name": "example.com", "content": "ns1.example.com"}]
+    with patch("app.services.dns_records.Client", return_value=fake):
+        listed = client.get(f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records")
+        record_id = listed.json()[0]["id"]
+        updated = client.put(
+            f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/{record_id}",
+            json={"content": "ns2.example.com"},
+        )
+    assert updated.status_code == 400, updated.text
+    fake.delete_record.assert_not_called()
+    fake.create_record.assert_not_called()
+
+
+def test_idless_update_restores_record_when_create_fails(client):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    fake = MagicMock()
+    fake.__enter__.return_value = fake
+    fake.list_records.return_value = [{"type": "A", "name": "www.example.com", "content": "1.2.3.4", "ttl": 120}]
+    fake.create_record.side_effect = [RuntimeError("provider rejected the record"), True]
+    with patch("app.services.dns_records.Client", return_value=fake):
+        listed = client.get(f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records")
+        record_id = listed.json()[0]["id"]
+        updated = client.put(
+            f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/{record_id}",
+            json={"content": "5.6.7.8"},
+        )
+    assert updated.status_code == 502, updated.text
+    fake.delete_record.assert_called_once_with(rtype="A", name="www.example.com", content="1.2.3.4")
+    assert fake.create_record.call_args_list[0].kwargs == {
+        "rtype": "A",
+        "name": "www.example.com",
+        "content": "5.6.7.8",
+    }
+    assert fake.create_record.call_args_list[1].kwargs == {
+        "rtype": "A",
+        "name": "www.example.com",
+        "content": "1.2.3.4",
+    }
+
+
+def test_idless_mx_records_with_different_priority_get_distinct_ids(client):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    fake = MagicMock()
+    fake.__enter__.return_value = fake
+    fake.list_records.return_value = [
+        {"type": "MX", "name": "example.com", "content": "mx.example.com", "priority": 10},
+        {"type": "MX", "name": "example.com", "content": "mx.example.com", "priority": 20},
+    ]
+    with patch("app.services.dns_records.Client", return_value=fake):
+        listed = client.get(f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records")
+    assert listed.status_code == 200, listed.text
+    ids = [item["id"] for item in listed.json()]
+    assert ids[0] != ids[1]
+    assert all(item_id.startswith("corex-") for item_id in ids)
+
+
 def test_list_accounts_includes_certificate_counts(client):
     created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
     cert = client.post(
