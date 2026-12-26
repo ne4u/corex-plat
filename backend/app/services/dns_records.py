@@ -11,7 +11,7 @@ from urllib.parse import quote, unquote
 
 import httpx
 from lexicon.client import Client
-from lexicon.config import ConfigResolver
+from lexicon.config import ConfigResolver, DictConfigSource
 
 from ..models.proxy import DnsAccount
 from .dns_accounts import (
@@ -164,16 +164,22 @@ def _client(
     ttl: Any = None,
     priority: Any = None,
 ) -> Client:
+    domain = zone.strip().rstrip(".")
     payload: dict[str, Any] = {
         "provider_name": lexicon,
-        "domain": zone.rstrip("."),
+        "domain": domain,
         lexicon: options,
     }
     if ttl is not None and str(ttl) != "":
         payload["ttl"] = ttl
     if priority is not None and str(priority) != "":
         payload["priority"] = priority
-    return Client(ConfigResolver().with_dict(payload))
+    config = ConfigResolver().with_dict(payload)
+    client = Client(config)
+    # Client cuts the domain down to its registered part (sub.example.com -> example.com),
+    # which is another zone, or none, at the provider. Put the exact zone back on top.
+    config.add_config_source(DictConfigSource({"domain": domain}), 0)
+    return client
 
 
 def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:

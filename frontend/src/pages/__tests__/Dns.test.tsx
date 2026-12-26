@@ -129,4 +129,31 @@ describe('DNS page', () => {
     expect(window.confirm).toHaveBeenCalled()
     expect(apiMocks.deleteRecord).toHaveBeenCalledWith(1, 'example.com', 'ns1', true)
   })
+
+  it('never asks an account for the zone of the account selected before it', async () => {
+    apiMocks.listAccounts.mockResolvedValue({
+      data: [
+        { id: 1, name: 'nc', provider: 'namecheap', record_management: true, credentials_set: true },
+        { id: 2, name: 'cloudns-prod', provider: 'cloudns', record_management: true, credentials_set: true },
+      ],
+    })
+    apiMocks.listZones.mockImplementation((id: number) => (
+      id === 1
+        ? Promise.resolve({ data: [{ name: 'example.com' }] })
+        : Promise.reject({ response: { data: { detail: 'zone list failed' } } })
+    ))
+    const user = userEvent.setup()
+    render(<DnsPage />)
+    expect(await screen.findByText('1.1.1.1')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /cloudns-prod/ }))
+    expect(await screen.findByText('zone list failed')).toBeInTheDocument()
+    expect(screen.queryByText('1.1.1.1')).not.toBeInTheDocument()
+
+    await user.type(screen.getByLabelText(/add domain/i), 'example.org')
+    await user.click(screen.getByRole('button', { name: /add domain/i }))
+    await waitFor(() => expect(apiMocks.listRecords).toHaveBeenCalledWith(2, 'example.org'))
+    expect(apiMocks.listRecords.mock.calls.filter(([id]) => id === 2)).toEqual([[2, 'example.org']])
+    await waitFor(() => expect(screen.queryByText('zone list failed')).not.toBeInTheDocument())
+  })
 })
