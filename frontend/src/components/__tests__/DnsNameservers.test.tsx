@@ -84,6 +84,13 @@ describe('name servers of a zone', () => {
     expect(screen.getByText(/DNSSEC is on/)).toBeInTheDocument()
   })
 
+  it('warns when it is unknown whether the domain is signed', async () => {
+    api.getNameservers.mockResolvedValue(status({ dnssec: null }))
+    show()
+    expect(await screen.findByText(/Could not check whether DNSSEC is on/)).toBeInTheDocument()
+    expect(screen.queryByText(/DNSSEC is on for this domain\. Turn/)).not.toBeInTheDocument()
+  })
+
   it('explains the way by hand for a registrar without an account here', async () => {
     api.getNameservers.mockResolvedValue(status({ registrar: null, errors: [{ account: 'gd', detail: 'Bad key' }] }))
     show()

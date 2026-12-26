@@ -62,6 +62,10 @@ def _parse_instances(raw: str) -> list[HaproxyInstance]:
     compatibility with the simpler ``name=url,name2=url2`` format) —
     detected when there are no semicolons and every comma-separated chunk
     contains ``=``.
+
+    Skips everything without an http(s) URL. No request could be sent there,
+    and it can be the rest of a password with a separator in it, which must not
+    show up as a name or URL.
     """
     instances: list[HaproxyInstance] = []
     if ";" in raw:
@@ -87,6 +91,8 @@ def _parse_instances(raw: str) -> list[HaproxyInstance]:
         # rest may contain "url,user,password"
         parts = rest.split(",")
         url = parts[0].strip()
+        if not url.lower().startswith(("http://", "https://")):
+            continue
         user = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
         password = parts[2].strip() if len(parts) > 2 and parts[2].strip() else None
         instances.append(HaproxyInstance(name=name, url=url, user=user, password=password))
@@ -104,6 +110,20 @@ def _instances_to_str(instances: list[HaproxyInstance]) -> str:
                 s += f",{inst.password}"
         parts.append(s)
     return ";".join(parts)
+
+
+def _check_instances(instances: list[HaproxyInstance]) -> None:
+    """Raise ValueError for an instance that cannot be read back from the setting. Never quotes a password."""
+    for inst in instances:
+        if not inst.name.strip() or not inst.url.strip():
+            continue  # an unfinished row, which is not saved
+        if any(char in inst.name for char in ";,="):
+            raise ValueError("The name of an instance cannot contain a semicolon, comma or equals sign.")
+        if not inst.url.strip().lower().startswith(("http://", "https://")):
+            raise ValueError(f"The URL of {inst.name} must start with http:// or https://.")
+        for label, value in (("URL", inst.url), ("user", inst.user), ("password", inst.password)):
+            if any(char in (value or "") for char in ";,"):
+                raise ValueError(f"The {label} of {inst.name} cannot contain a semicolon or comma.")
 
 
 def without_passwords(raw: str) -> str:
@@ -604,8 +624,14 @@ def update_ha_config(db: Session, update: dict[str, Any]) -> None:
     """Apply a partial HA config update (admin only).
 
     Writes each provided field to the DB ``Setting`` table. Fields not in the
-    update dict are left unchanged.
+    update dict are left unchanged. Raises ValueError, before anything is
+    written, for an instance that cannot be stored.
     """
+    instances: list[HaproxyInstance] | None = None
+    if update.get("haproxy_instances") is not None:
+        instances = [HaproxyInstance.from_dict(d) if isinstance(d, dict) else d for d in update["haproxy_instances"]]
+        _check_instances(instances)
+
     if "ha_enabled" in update and update["ha_enabled"] is not None:
         set_setting(db, "ha_enabled", str(update["ha_enabled"]).lower())
 
@@ -622,8 +648,7 @@ def update_ha_config(db: Session, update: dict[str, Any]) -> None:
     if agent_replicas is not None:
         set_setting(db, "agent_ha_replicas", str(agent_replicas))
 
-    if "haproxy_instances" in update and update["haproxy_instances"] is not None:
-        instances = [HaproxyInstance.from_dict(d) if isinstance(d, dict) else d for d in update["haproxy_instances"]]
+    if instances is not None:
         keep_saved_passwords(instances, get_haproxy_instances(db))
         set_setting(db, "haproxy_instances", _instances_to_str(instances))
 

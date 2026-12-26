@@ -4846,6 +4846,12 @@ class TestHaInstances:
         assert "ha_instance_passwords" not in _module_tf(zf, "management")
         assert 'haproxy_instances = try(var.ha_config["haproxy_instances"], null)' in _module_tf(zf, "management")
 
+    def test_the_rest_of_a_password_is_left_out(self, db):
+        db.add(Setting(key="haproxy_instances", value="corex=http://angie:9100,admin,one;SECRET-REST=x"))
+        db.commit()
+        zf = _export(db)
+        assert "SECRET-REST" not in "".join(zf.read(n).decode("utf-8", "replace") for n in zf.namelist())
+
     def test_no_password_variable_when_there_is_no_password(self, db):
         db.add(Setting(key="haproxy_instances", value="open=http://angie3:9100"))
         db.commit()

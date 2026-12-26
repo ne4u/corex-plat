@@ -11,7 +11,8 @@ interface NameserverStatus {
   live: string[] | null
   registrar: { account_id: number; account_name: string; provider: string; nameservers: string[] } | null
   previous: string[] | null
-  dnssec: boolean
+  /** null: the lookup failed, so the domain may be signed. */
+  dnssec: boolean | null
   errors: { account: string; detail: string }[]
   supported_registrars: string[]
 }
@@ -147,6 +148,7 @@ export default function DnsNameservers({ accountId, zone, empty }: Props) {
 
       {offerSwitch && empty && <Warning>{t('pages:dns.nameservers.emptyZone')}</Warning>}
       {offerSwitch && status.dnssec && <Warning>{t('pages:dns.nameservers.dnssec')}</Warning>}
+      {offerSwitch && status.dnssec === null && <Warning>{t('pages:dns.nameservers.dnssecUnknown')}</Warning>}
       {offerSwitch && !registrar && (
         <p className="text-sm text-muted-foreground">{t('pages:dns.nameservers.byHand', { registrars: supported.join(', ') })}</p>
       )}

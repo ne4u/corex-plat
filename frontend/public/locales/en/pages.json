@@ -5924,6 +5924,7 @@
       "unknown": "Unknown",
       "emptyZone": "This zone has no records yet. Add the ones for your website and mail first, or both stop working after the switch.",
       "dnssec": "DNSSEC is on for this domain. Turn it off at the registrar and wait a day before you switch, or the domain can stop working.",
+      "dnssecUnknown": "Could not check whether DNSSEC is on for this domain. If it is on at the registrar, turn it off and wait a day before you switch, or the domain can stop working.",
       "byHand": "Set these name servers at your registrar. To switch from here, add your registrar as an account: {{registrars}}.",
       "use": "Switch at {{registrar}}",
       "changing": "Switching...",

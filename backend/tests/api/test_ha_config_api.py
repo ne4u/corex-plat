@@ -51,6 +51,36 @@ def test_a_password_does_not_follow_to_another_url_or_user(client, saved):
     assert now.corex is None and now.corex2 is None
 
 
+@pytest.mark.parametrize("change", [
+    {"password": "new;SECRET"}, {"password": "new,SECRET"}, {"user": "a,b"}, {"name": "a=b"}, {"name": "a;b"},
+    {"url": "http://a:9100,b"}, {"url": "angie:9100"},
+])
+def test_an_instance_that_cannot_be_stored_is_refused(client, saved, change):
+    instances = client.get("/api/v1/ha/config").json()["haproxy_instances"]
+    instances[1].update(change)
+    resp = client.put("/api/v1/ha/config", json={"ha_topology": "changed", "haproxy_instances": instances})
+    assert resp.status_code == 400, resp.text
+    assert "SECRET" not in resp.text
+    now = saved()
+    assert (now.corex, now.corex2) == ("stats-pass", "second-pass")
+    assert client.get("/api/v1/ha/config").json()["ha_topology"] != "changed"
+
+
+def test_an_empty_row_is_not_saved(client, saved):
+    instances = [*client.get("/api/v1/ha/config").json()["haproxy_instances"], {"name": "", "url": ""}]
+    resp = client.put("/api/v1/ha/config", json={"haproxy_instances": instances})
+    assert resp.status_code == 200, resp.text
+    assert [i["name"] for i in resp.json()["haproxy_instances"]] == ["corex", "corex2"]
+
+
+def test_the_rest_of_a_password_is_not_returned(client, db):
+    db.add(Setting(key="haproxy_instances", value="corex=http://angie:9100,admin,one;SECRET=x"))
+    db.commit()
+    resp = client.get("/api/v1/ha/config")
+    assert [i["name"] for i in resp.json()["haproxy_instances"]] == ["corex"]
+    assert "SECRET" not in resp.text
+
+
 def test_passwords_can_be_replaced_and_removed(client, saved):
     instances = client.get("/api/v1/ha/config").json()["haproxy_instances"]
     instances[0]["password"] = "new-pass"

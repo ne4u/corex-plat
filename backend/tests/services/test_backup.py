@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import zipfile
+from datetime import datetime
 
 import pytest
 from app.models.models import Backend, Certificate, ConfigSnapshot, Setting, User
@@ -536,13 +537,84 @@ def test_restore_without_secrets_keeps_what_this_server_has(db, ha_with_snapshot
 
     archive = _export_to_bytes(db, include_secrets=False, include_metrics=False)
     first = next(ha_with_snapshot.iterdir())
-    # Taken after the export, so the restored history does not know it.
-    snapshots.save_config_snapshot(db, {}, comment="second")
-    assert len(list(ha_with_snapshot.iterdir())) == 2
+    # Taken after the export, so the archive does not know it.
+    second = snapshots.save_config_snapshot(db, {}, comment="second").snapshot_path
     restore_export(db, archive, apply_config=False)
     assert _instances(db) == INSTANCES
-    assert list(ha_with_snapshot.iterdir()) == [first]
-    assert [(s.comment, s.snapshot_path) for s in db.query(ConfigSnapshot)] == [("first", str(first))]
+    assert sorted(map(str, ha_with_snapshot.iterdir())) == sorted([str(first), second])
+    history = [(s.comment, s.snapshot_path) for s in db.query(ConfigSnapshot).order_by(ConfigSnapshot.id)]
+    assert history == [("first", str(first)), ("second", second)]
+
+
+@pytest.mark.parametrize("include_secrets", [True, False])
+def test_restore_finds_the_snapshot_files_in_another_folder(db, ha_with_snapshot, include_secrets):
+    snap = db.query(ConfigSnapshot).one()
+    here = snap.snapshot_path
+    snap.snapshot_path = f"/another/install/snapshots/{os.path.basename(here)}"
+    db.commit()
+    archive = _export_to_bytes(db, include_secrets=include_secrets, include_metrics=False)
+    restore_export(db, archive, apply_config=False)
+    assert os.path.exists(here)
+    assert db.query(ConfigSnapshot).one().snapshot_path == here
+
+
+def test_restore_without_secrets_from_another_server_keeps_the_files_here(db, ha_with_snapshot):
+    from app.services import snapshots
+
+    here = db.query(ConfigSnapshot).one().snapshot_path
+    db.query(ConfigSnapshot).delete()
+    db.add(ConfigSnapshot(comment="elsewhere", snapshot_path="/another/install/snapshots/snapshot_1.json"))
+    db.commit()
+    archive = _export_to_bytes(db, include_secrets=False, include_metrics=False)
+    db.query(ConfigSnapshot).delete()
+    db.add(ConfigSnapshot(comment="here", snapshot_path=here))
+    db.commit()
+    restore_export(db, archive, apply_config=False)
+    assert os.path.exists(here)
+    history = {s.comment: s for s in db.query(ConfigSnapshot)}
+    assert {comment: s.snapshot_path for comment, s in history.items()} == {"elsewhere": "", "here": here}
+    # And it still works.
+    db.query(Setting).filter(Setting.key == "haproxy_instances").one().value = "corex=http://changed:9100"
+    db.commit()
+    snapshots.load_config_snapshot(db, history["here"].snapshot_path)
+    assert _instances(db) == INSTANCES
+
+
+@pytest.mark.parametrize("include_secrets", [True, False])
+def test_restore_keeps_the_name_servers_to_switch_back_to(db, include_secrets):
+    from app.models.models import DnsNameserverChange
+    from app.services.dns_registrars import _last_change
+
+    def change(day, previous, nameservers):
+        db.add(DnsNameserverChange(
+            domain="example.com", previous=previous, nameservers=nameservers, created_at=datetime(2026, 12, day)
+        ))
+        db.commit()
+
+    change(1, ["a.example"], ["b.example"])
+    archive = _export_to_bytes(db, include_secrets=include_secrets, include_metrics=False)
+    change(2, ["b.example"], ["c.example"])
+    # The registrar still has the servers of the second change.
+    restore_export(db, archive, apply_config=False)
+    assert db.query(DnsNameserverChange).count() == 2
+    assert _last_change(db, "example.com").previous == ["b.example"]
+
+    # On another server the change from the archive comes after its own, but is older.
+    db.query(DnsNameserverChange).filter(DnsNameserverChange.created_at == datetime(2026, 12, 1)).delete()
+    db.commit()
+    restore_export(db, archive, apply_config=False)
+    assert db.query(DnsNameserverChange).count() == 2
+    assert _last_change(db, "example.com").previous == ["b.example"]
+
+
+@pytest.mark.parametrize("password", ["PART1;PART2", "PART1;PART2=x", "PART1;PART2=x,PART3,PART4", "PART1,PART2", "PART1,PART2=x"])
+def test_export_without_secrets_has_no_rest_of_a_password(db, password):
+    """Saved by an earlier version, which did not refuse the separators of the setting."""
+    db.add(Setting(key="haproxy_instances", value=f"corex=http://angie:9100,admin,{password};b=http://b:9100"))
+    db.commit()
+    archive = _export_to_bytes(db, include_secrets=False, include_metrics=True)
+    assert _files_with(archive, "PART") == []
+    assert _files_with(archive, "corex=http://angie:9100,admin;b=http://b:9100") == ["db.json"]
 
 
 def test_restore_without_secrets_keeps_the_saved_secret_settings(db, ha_with_snapshot):

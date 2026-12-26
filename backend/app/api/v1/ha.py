@@ -4,7 +4,7 @@ Provides endpoints for viewing/updating HA configuration and monitoring
 the health of all HA instances (Angie, Valkey, policy-agent).
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ...core.valkey_client import cache_get, cache_set
@@ -48,7 +48,10 @@ def update_ha_config(
     DB settings table. After updating, regenerates keepalived configs and
     returns the new full config.
     """
-    ha_service.update_ha_config(db, update.model_dump(exclude_unset=True))
+    try:
+        ha_service.update_ha_config(db, update.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Sentinel topology may have changed: the backend Valkey client must
     # reconnect through the same effective topology the agent bundle uses,
     # otherwise CAPTCHA contexts split across two stores.

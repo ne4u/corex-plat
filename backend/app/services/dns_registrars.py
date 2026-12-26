@@ -273,9 +273,23 @@ def _last_change(db: Session, domain: str) -> DnsNameserverChange | None:
     return (
         db.query(DnsNameserverChange)
         .filter(DnsNameserverChange.domain == domain)
-        .order_by(DnsNameserverChange.id.desc())
+        .order_by(DnsNameserverChange.created_at.desc(), DnsNameserverChange.id.desc())
         .first()
     )
+
+
+def restore_changes(db: Session, rows: list[dict[str, Any]]) -> None:
+    """Add the changes of a backup to the saved ones. The caller commits."""
+
+    def key(domain: str, created_at: Any, previous: list[str], nameservers: list[str]) -> tuple:
+        return domain, created_at, tuple(previous), tuple(nameservers)
+
+    saved = {key(c.domain, c.created_at, c.previous, c.nameservers) for c in db.query(DnsNameserverChange)}
+    for row in rows:
+        values = {name: row.get(name) for name in ("domain", "created_at", "previous", "nameservers")}
+        if key(**values) not in saved:
+            db.add(DnsNameserverChange(**values))
+    db.flush()
 
 
 def nameserver_status(db: Session, account: DnsAccount, zone: str) -> dict[str, Any]:
@@ -287,7 +301,7 @@ def nameserver_status(db: Session, account: DnsAccount, zone: str) -> dict[str, 
         "live": None,
         "registrar": None,
         "previous": None,
-        "dnssec": False,
+        "dnssec": None,
         "errors": [],
         "supported_registrars": [_provider_name(provider) for provider in REGISTRARS],
     }
@@ -316,7 +330,8 @@ def nameserver_status(db: Session, account: DnsAccount, zone: str) -> dict[str, 
         status["errors"].append({"account": account.name, "detail": detail})
     live_names = live.result()
     status["live"] = None if live_names is None else _normalize(live_names)
-    status["dnssec"] = bool(signed.result())
+    signatures = signed.result()
+    status["dnssec"] = None if signatures is None else bool(signatures)
     for (account_id, name, provider, creds), read in reads:
         try:
             nameservers = _normalize(read.result())

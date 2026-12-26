@@ -97,7 +97,8 @@ class DnsNameserverStatus(BaseModel):
     # The servers before the last change made here, while that change is in place.
     previous: list[str] | None
     # The domain is signed: other servers break it until DNSSEC is turned off at the registrar.
-    dnssec: bool
+    # None when the lookup failed, so it may be signed.
+    dnssec: bool | None
     errors: list[DnsAccountError]
     supported_registrars: list[str]
 

@@ -16,7 +16,7 @@ import zipfile
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import Integer, Table, func, select, text
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
@@ -231,23 +231,25 @@ def _keep_saved_secrets(db: Session, snapshot: dict[str, list[dict[str, Any]]]) 
             row["value"] = ha._instances_to_str(instances)
 
 
-def _match_snapshot_files(db: Session, directory: str) -> None:
-    """Make the restored history and the snapshot files on disk agree.
+def _match_snapshot_files(db: Session, directory: str, saved: list[dict[str, Any]]) -> None:
+    """Make the restored history point to the snapshot files on this server.
 
-    An entry without its file can no longer be rolled back to, and a file
-    without its entry can no longer be reached.
+    The files are looked up by name: the archive can come from an installation
+    in another folder. An entry without its file can no longer be rolled back
+    to. ``saved`` is the history from before the restore. Its entries are added
+    again if their files are still there, since only they lead to these files.
     """
+    files = {e.name: e.path for e in os.scandir(directory) if e.is_file()} if os.path.isdir(directory) else {}
     known = set()
     for snap in db.query(ConfigSnapshot).filter(ConfigSnapshot.snapshot_path != ""):
-        if snap.snapshot_path and os.path.exists(snap.snapshot_path):
-            known.add(os.path.realpath(snap.snapshot_path))
-        else:
-            snap.snapshot_path = ""
+        name = os.path.basename(snap.snapshot_path)
+        snap.snapshot_path = files.get(name, "")
+        known.add(name)
+    for row in saved:
+        name = os.path.basename(row["snapshot_path"])
+        if name in files and name not in known:
+            db.add(ConfigSnapshot(**{**row, "snapshot_path": files[name]}))
     db.commit()
-    if os.path.isdir(directory):
-        for entry in list(os.scandir(directory)):
-            if entry.is_file() and os.path.realpath(entry.path) not in known:
-                os.remove(entry.path)
 
 
 def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> int:
@@ -257,12 +259,16 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
     inserts rows in dependency order. Returns the number of tables restored.
 
     Revocations are only added: a credential revoked since the backup must not
-    work again.
+    work again. So are changes of name servers, which stay in place at the
+    registrar: the servers from before must stay known.
     """
-    from . import revocations
+    from . import dns_registrars, revocations
 
     slow_start_in_seconds(snapshot)
-    added_only = revocations.CredentialRevocation.__tablename__
+    added_only = {
+        revocations.CredentialRevocation.__tablename__: revocations.restore,
+        dns_registrars.DnsNameserverChange.__tablename__: dns_registrars.restore_changes,
+    }
     sorted_tables = list(Base.metadata.sorted_tables)
     snapshot_names = set(snapshot)
 
@@ -287,7 +293,7 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
 
     # Delete in reverse dependency order.
     for table in reversed(sorted_tables):
-        if table.name == added_only:
+        if table.name in added_only:
             continue
         if table.name in snapshot_names or table.name in stale_dependents:
             db.execute(table.delete())
@@ -305,8 +311,8 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
         for row in rows:
             cleaned = {col.name: _parse_value(row.get(col.name), col) for col in table.columns if col.name in row}
             cleaned_rows.append(cleaned)
-        if table.name == added_only:
-            revocations.restore(db, cleaned_rows)
+        if table.name in added_only:
+            added_only[table.name](db, cleaned_rows)
         elif cleaned_rows:
             db.execute(table.insert(), cleaned_rows)
         count += 1
@@ -317,12 +323,19 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
     return count
 
 
+def _highest_id(db: Session, table: Table) -> int | None:
+    if "id" not in table.c or not isinstance(table.c.id.type, Integer):
+        return None
+    return db.execute(select(func.max(table.c.id))).scalar()
+
+
 def _reset_sequences(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> None:
     """Reset auto-increment sequences after a restore.
 
     On SQLite, updates the sqlite_sequence table so the next insert doesn't
     reuse an ID from the restored rows. On PostgreSQL, uses setval() to
-    advance sequences past the highest restored ID.
+    advance sequences past the highest ID. That can be a row that was kept
+    instead of a restored one.
     """
     if settings.DATABASE_URL.startswith("sqlite"):
         res = db.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"))
@@ -331,26 +344,24 @@ def _reset_sequences(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> 
         for table in Base.metadata.sorted_tables:
             if table.name not in snapshot:
                 continue
-            rows = snapshot[table.name]
-            ids = [r.get("id") for r in rows if r.get("id") is not None]
-            if not ids:
+            highest = _highest_id(db, table)
+            if highest is None:
                 continue
             db.execute(
                 text("INSERT OR REPLACE INTO sqlite_sequence(name, seq) VALUES (:name, :seq)"),
-                {"name": table.name, "seq": max(ids)},
+                {"name": table.name, "seq": highest},
             )
         db.commit()
     else:
         for table in Base.metadata.sorted_tables:
             if table.name not in snapshot:
                 continue
-            rows = snapshot[table.name]
-            ids = [r.get("id") for r in rows if r.get("id") is not None]
-            if not ids:
+            highest = _highest_id(db, table)
+            if highest is None:
                 continue
             seq_result = db.execute(text(f"SELECT pg_get_serial_sequence('{table.name}', 'id')")).scalar()
             if seq_result:
-                db.execute(text(f"SELECT setval('{seq_result}', {max(ids)}, true)"))
+                db.execute(text(f"SELECT setval('{seq_result}', {highest}, true)"))
         db.commit()
 
 
@@ -657,6 +668,22 @@ def restore_export(
     # What Angie runs now. The archive replaces these files and settings.
     before = applied_config(db)
 
+    # An archive without secrets has no snapshot files. Those on this server
+    # stay, with their entries, so its own history can still be rolled back to.
+    has_snapshots = manifest.get("include_secrets", True) or any(
+        name.startswith("data/snapshots/") for name in zf.namelist()
+    )
+    saved_history = [] if has_snapshots else [
+        {
+            "created_at": snap.created_at,
+            "created_by": snap.created_by,
+            "comment": snap.comment,
+            "diff": snap.diff,
+            "snapshot_path": snap.snapshot_path,
+        }
+        for snap in db.query(ConfigSnapshot).filter(ConfigSnapshot.snapshot_path != "").order_by(ConfigSnapshot.id)
+    ]
+
     # Restore DB.
     if not manifest.get("include_secrets", True):
         _keep_saved_secrets(db, db_snapshot)
@@ -690,13 +717,11 @@ def restore_export(
         ("data/crs", settings.CRS_DIR),
         ("data/custom-rules", settings.CUSTOM_RULES_DIR),
     ]
-    # An archive without secrets has no snapshot files. Those on this server
-    # stay, so its own history can still be rolled back to.
-    if manifest.get("include_secrets", True) or any(n.startswith("data/snapshots/") for n in zf.namelist()):
+    if has_snapshots:
         dir_mappings.append(("data/snapshots", _snapshots_dir()))
     for arc_prefix, dest_dir in dir_mappings:
         files_restored += _extract_dir_from_zip(zf, arc_prefix, dest_dir)
-    _match_snapshot_files(db, _snapshots_dir())
+    _match_snapshot_files(db, _snapshots_dir(), saved_history)
 
     # GeoIP databases.
     geoip_files = [

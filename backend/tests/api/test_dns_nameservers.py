@@ -340,6 +340,12 @@ def test_status_warns_about_dnssec_and_a_failed_lookup(client, accounts):
     assert status["dnssec"] is True
 
 
+def test_status_does_not_call_a_domain_unsigned_when_the_lookup_failed(client, accounts):
+    accounts["public"].update(DS=None)
+    with _namecheap_api(OLD_NS).patch():
+        assert _status(client, accounts)["dnssec"] is None
+
+
 def test_credentials_in_urls_stay_out_of_the_log(client, accounts, caplog):
     with caplog.at_level("DEBUG"), _namecheap_api(OLD_NS).patch():
         assert _status(client, accounts)["registrar"]
