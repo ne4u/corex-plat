@@ -200,7 +200,7 @@ def _read_server_health_from_valkey(server_id: int) -> str | None:
         try:
             raw = client.get(f"{prefix}{server_id}")
             if raw:
-                data = json.loads(raw)
+                data = _json.loads(raw)
                 return data.get("status")
         except Exception:
             pass
@@ -2887,7 +2887,7 @@ def server_health(
         try:
             raw = client.get(f"{prefix}{sid}")
             if raw:
-                data = json.loads(raw)
+                data = _json.loads(raw)
                 return ServerHealthResponse(
                     server_id=sid,
                     status=data.get("status", "unknown"),
