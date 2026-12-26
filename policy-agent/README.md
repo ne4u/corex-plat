@@ -219,10 +219,16 @@ don't use JA4. Enable the other captures one at a time and watch proxy
 CPU and latency when you do.
 
 **Bot risk.** The baseline seed adds UA vs pseudo-header-order mismatch
-rules per browser family (Chrome `m,a,s,p`, Firefox `m,p,a,s`, Safari
-`m,s,p,a`, curl `m,p,s,a`, iOS Chrome `m,s,a,p`), "Verified bot" (-60),
+rules per browser family, "Verified bot" (-60),
 "Claimed bot failed verification" (+30) and a disabled "Known automation
 JA4H" rule. They are ordinary risk rules — tune or disable them per ruleset.
+
+| Family | HTTP/2 | HTTP/3 |
+|---|---|---|
+| Chrome, Edge | `m,a,s,p` | `m,a,s,p` |
+| Firefox | `m,p,a,s` | `m,s,a,p` |
+| Safari, iOS Chrome | `m,s,p,a` (Safari 17), `m,s,a,p` (18 and later) | not checked |
+| curl, nghttp | `m,p,s,a`, `m,s,a,p` (current curl) | not checked |
 
 **Invisible PoW.** A `challenge` security rule with `challenge_mode: "pow"`
 ships `mode=pow` in its action params; the agent stores `"m":"pow"` in the
