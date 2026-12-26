@@ -1,8 +1,10 @@
 """Page Protect sampler — stores CSP reports and asset beacons.
 
-Prefer the Vector-filtered ``page_protect_events.jsonl`` sink (WAF-log style
-byte-offset tail). Fall back to Angie container stdout via the runtime
-backend only when that file is absent (legacy / Vector disabled).
+Reads the log lines of Angie's stdout via the runtime backend. With
+``PAGE_PROTECT_EVENTS_VIA_VECTOR`` they are in ``page_protect_events.jsonl``
+instead, which Vector writes (WAF-log style byte-offset tail). Where neither
+can be read, as in Docker Swarm, the policy agents put them into a Valkey
+stream (``share_events`` in their bundle).
 """
 
 import json
@@ -12,15 +14,18 @@ import threading
 import time
 from datetime import UTC, datetime
 
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from ..core import leader
+from ..core import leader, valkey_client
 from ..core.config import get_settings
 from ..core.database import SessionLocal
+from ..models.auth import Setting
 from . import tail_state
 from .page_protect import (
     get_page_protect_settings,
     is_beacon_self_report,
+    is_page_protect_enabled,
     parse_beacon_data,
     parse_csp_report,
     prune_csp_reports,
@@ -28,13 +33,30 @@ from .page_protect import (
     store_beacon_resources,
     store_csp_report,
 )
-from .runtime import get_runtime
+from .runtime import NullRuntime, get_runtime
+from .vector_pipeline import page_protect_events_via_vector
 
 logger = logging.getLogger(__name__)
 
 settings = get_settings()
 
+# Valkey stream of the policy agents (EVENTS_KEY in page_protect.rs). An entry
+# has one field, `csp_report` or `asset_beacon`, with the body as it came in.
+EVENTS_STREAM = "pp:events"
+EVENTS_BATCH = 200
+# Setting with the ID of the last entry that is in the database.
+EVENTS_LAST_ID = "page_protect_events_last_id"
+
 _last_prune_at = 0.0  # throttle DB prune to once per hour
+
+
+def events_via_agent(db: Session) -> bool:
+    """True when the policy agents have to hand over the events, because this
+    process cannot read the proxy's log: Swarm gives it no Docker socket, and
+    its proxies may run on other nodes."""
+    if page_protect_events_via_vector(db):
+        return False
+    return settings.SWARM_MODE or isinstance(get_runtime(), NullRuntime)
 
 
 def _offset_path() -> str:
@@ -124,44 +146,117 @@ def _docker_ts_to_unix(ts_str: str) -> float | None:
         return None
 
 
+def _process_entry(db: Session, entry: dict, beacon_script_path: str) -> int:
+    stored = 0
+    parsed_log = entry["parsed"]
+    client_ip = parsed_log.get("client")
+    backend_name = parsed_log.get("backend")
+    listener_name = parsed_log.get("frontend")
+
+    csp_body = entry.get("csp_report")
+    if csp_body:
+        if isinstance(csp_body, (dict, list)):
+            csp_body = json.dumps(csp_body)
+        report = parse_csp_report(csp_body)
+        if report and not is_beacon_self_report(report, beacon_script_path):
+            store_csp_report(
+                db,
+                report,
+                client_ip=client_ip,
+                backend_name=backend_name,
+                listener_name=listener_name,
+            )
+            stored += 1
+
+    beacon_body = entry.get("asset_beacon")
+    if beacon_body:
+        resources = parse_beacon_data(beacon_body)
+        if resources:
+            beacon_stored = store_beacon_resources(
+                db, resources, backend_name=backend_name, client_ip=client_ip
+            )
+            if beacon_stored:
+                logger.info(
+                    "Stored %d resources from beacon (page=%s)",
+                    beacon_stored,
+                    parsed_log.get("path", "?"),
+                )
+    return stored
+
+
 def _process_entries(db: Session, entries: list[dict]) -> int:
+    """Add the entries to the session; returns the number of CSP reports.
+
+    Anybody can post these. One that the database refuses, e.g. for a NUL
+    character, is left out: it would else come back with every round, and
+    nothing after it would ever be stored."""
     stored = 0
     beacon_script_path = get_page_protect_settings(db).get("beacon_script_path") or ""
     for entry in entries:
-        parsed_log = entry["parsed"]
-        client_ip = parsed_log.get("client")
-        backend_name = parsed_log.get("backend")
-        listener_name = parsed_log.get("frontend")
-
-        csp_body = entry.get("csp_report")
-        if csp_body:
-            if isinstance(csp_body, (dict, list)):
-                csp_body = json.dumps(csp_body)
-            report = parse_csp_report(csp_body)
-            if report and not is_beacon_self_report(report, beacon_script_path):
-                store_csp_report(
-                    db,
-                    report,
-                    client_ip=client_ip,
-                    backend_name=backend_name,
-                    listener_name=listener_name,
-                )
-                stored += 1
-
-        beacon_body = entry.get("asset_beacon")
-        if beacon_body:
-            resources = parse_beacon_data(beacon_body)
-            if resources:
-                beacon_stored = store_beacon_resources(
-                    db, resources, backend_name=backend_name, client_ip=client_ip
-                )
-                if beacon_stored:
-                    logger.info(
-                        "Stored %d resources from beacon (page=%s)",
-                        beacon_stored,
-                        parsed_log.get("path", "?"),
-                    )
+        try:
+            with db.begin_nested():
+                stored += _process_entry(db, entry, beacon_script_path)
+        except OperationalError:
+            raise  # the database, not the entry
+        except Exception as exc:
+            logger.warning("Left out a Page Protect event that cannot be stored: %s", type(exc).__name__)
     return stored
+
+
+def _after(entry_id: str | None) -> str:
+    """Start of the range of entries after this one."""
+    if not entry_id:
+        return "-"
+    # IDs are times. One from the future is from a clock that has been set
+    # back since, and new entries would be before it.
+    ms = entry_id.partition("-")[0]
+    if not ms.isdigit() or int(ms) > (time.time() + 300) * 1000:
+        return "-"
+    return f"({entry_id}"
+
+
+def _lock_last_id(db: Session) -> Setting:
+    """The row with the ID of the last entry, locked: only one at a time reads."""
+    row = db.query(Setting).filter(Setting.key == EVENTS_LAST_ID).populate_existing().with_for_update()
+    if row.first() is None:
+        try:
+            with db.begin_nested():
+                db.add(Setting(key=EVENTS_LAST_ID))
+        except IntegrityError:
+            pass  # another one has just made it
+    return row.one()
+
+
+def _sample_from_agents(db: Session) -> int:
+    """Store what the policy agents put into Valkey; returns the CSP reports.
+
+    The ID of the last entry is committed along with the entries. So each is
+    stored once, also if this stops halfway or runs twice at a time."""
+    client = valkey_client._get_client()
+    if client is None:
+        logger.warning("No Valkey connection; cannot get Page Protect events from the policy agents")
+        return 0
+    stored = 0
+    try:
+        while True:
+            last = _lock_last_id(db)
+            rows = client.xrange(EVENTS_STREAM, min=_after(last.value), count=EVENTS_BATCH)
+            if not rows:
+                db.commit()
+                return stored
+            stored += _process_entries(
+                db,
+                [
+                    {"parsed": {}, "csp_report": body.get("csp_report"), "asset_beacon": body.get("asset_beacon")}
+                    for _, body in rows
+                ],
+            )
+            last.value = rows[-1][0]
+            db.commit()
+            client.xdel(EVENTS_STREAM, *(entry_id for entry_id, _ in rows))
+    except Exception:
+        valkey_client._reset_client()
+        raise
 
 
 def _events_max_bytes() -> int:
@@ -243,8 +338,10 @@ def _sample_from_events_file(
 def sample_csp_reports(force_recent: bool = False) -> int:
     """One sampling cycle: read CSP/beacon events, store them.
 
-    Prefers Vector's dedicated page_protect_events.jsonl sink. Falls back to
-    Docker/Angie stdout only when that file is missing.
+    Reads what the policy agents hand over where they have to. Otherwise
+    reads Vector's page_protect_events.jsonl if there is one, and Angie's
+    stdout unless that file is there and gets the events. A file from before
+    Vector was turned off must not hide what is on stdout since.
 
     If ``force_recent`` is True, ignore the saved offset (file: start of
     file; Docker: last 10 minutes).
@@ -255,18 +352,21 @@ def sample_csp_reports(force_recent: bool = False) -> int:
         pp_settings = get_page_protect_settings(db)
         retention_days = pp_settings.get("report_retention_days", 7)
 
+        via_agent = events_via_agent(db)
+        # First, as it commits, and the offsets of the file are not saved yet.
+        stored = _sample_from_agents(db) if via_agent else 0
         file_stored, pending_offsets = _sample_from_events_file(db, force_recent=force_recent)
-        if file_stored is not None:
-            stored = file_stored
-            max_ts = None
-        else:
-            pending_offsets = None
+        stored += file_stored or 0
+        max_ts: float | None = None
+        runtime = None
+        if not via_agent and (file_stored is None or not page_protect_events_via_vector(db)):
             runtime = get_runtime()
-            if not runtime.is_available():
-                logger.debug(
-                    "Page Protect events file missing and runtime unavailable; skipping"
-                )
+        if runtime is not None and not runtime.is_available():
+            logger.debug("Runtime unavailable; not reading Page Protect events from stdout")
+            if file_stored is None:
                 return 0
+            runtime = None
+        if runtime is not None:
             if force_recent:
                 cutoff = int(time.time()) - 600
                 raw = runtime.dataplane_logs(since=cutoff, timestamps=True)
@@ -281,8 +381,6 @@ def sample_csp_reports(force_recent: bool = False) -> int:
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8", errors="replace")
 
-            stored = 0
-            max_ts: float | None = None
             entries: list[dict] = []
             for line in raw.splitlines():
                 entry = _parse_log_line(line)
@@ -293,15 +391,11 @@ def sample_csp_reports(force_recent: bool = False) -> int:
                     if ts_unix and (max_ts is None or ts_unix > max_ts):
                         max_ts = ts_unix
                 entries.append(entry)
-            stored = _process_entries(db, entries)
+            stored += _process_entries(db, entries)
 
+        db.commit()
         if stored:
-            db.commit()
             logger.info("Stored %d CSP reports from Page Protect events", stored)
-        elif pending_offsets is not None:
-            # Advance the offset even when nothing was stored so we do not
-            # re-scan empty / non-CSP lines forever.
-            db.commit()
 
         # Persist file offsets only after a successful commit so a failed
         # transaction retries the same bytes on the next poll.
@@ -348,6 +442,14 @@ def sample_csp_reports(force_recent: bool = False) -> int:
                 pass
 
 
+def _monitoring_on() -> bool:
+    db = SessionLocal()
+    try:
+        return is_page_protect_enabled(db)
+    finally:
+        db.close()
+
+
 def _sampler_loop() -> None:
     # Stagger: offset 3s within the 10s window so this doesn't fire
     # simultaneously with the WAF metrics sampler or MCP catalog sync.
@@ -356,7 +458,8 @@ def _sampler_loop() -> None:
         try:
             time.sleep(settings.PAGE_PROTECT_SAMPLER_INTERVAL_SECONDS)
             leader.pause_while_lost()
-            sample_csp_reports()
+            if _monitoring_on():
+                sample_csp_reports()
         except Exception as exc:
             logger.exception("Page Protect sampler loop error: %s", exc)
 

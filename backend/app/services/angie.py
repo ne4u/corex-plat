@@ -392,13 +392,12 @@ def _governance_logging(db: Session | None) -> bool:
 def generate_log_formats(db: Session | None = None) -> str:
     fields = _json_log_fields(db)
     body = ", ".join(f'"{k}":"{v}"' for k, v in fields.items())
-    # Only suppress CSP/beacon stdout when Vector's coreX source is active
-    # and will write page_protect_events.jsonl. Without that pipeline the
-    # sampler falls back to dataplane stdout.
+    # Only suppress CSP/beacon stdout when Vector writes them to
+    # page_protect_events.jsonl. Otherwise the sampler reads dataplane stdout.
     try:
-        from app.services.vector_pipeline import corex_source_enabled
+        from app.services.vector_pipeline import page_protect_events_via_vector
 
-        pp_sidechannel = bool(db is not None and corex_source_enabled(db))
+        pp_sidechannel = page_protect_events_via_vector(db)
     except Exception:
         pp_sidechannel = False
     stdout_if = "$cx_log_stdout" if pp_sidechannel else "$cx_log_write"
@@ -5101,13 +5100,13 @@ def generate_http_section(db: Session) -> str:
     ctx.http_maps.append(_block(
         'map "${xngin_log_silent}|${xngin_no_log}" $cx_log_write',
         "default  1;\n~1  0;"))
-    # Page Protect stdout suppression maps are only useful when Vector's
-    # coreX source is writing the dedicated events file; otherwise the
-    # sampler still reads dataplane stdout.
+    # Page Protect stdout suppression maps are only useful when Vector is
+    # writing the dedicated events file; otherwise the sampler still reads
+    # dataplane stdout.
     try:
-        from app.services.vector_pipeline import corex_source_enabled
+        from app.services.vector_pipeline import page_protect_events_via_vector
 
-        emit_pp_stdout_gate = corex_source_enabled(db)
+        emit_pp_stdout_gate = page_protect_events_via_vector(db)
     except Exception:
         emit_pp_stdout_gate = False
     if emit_pp_stdout_gate:

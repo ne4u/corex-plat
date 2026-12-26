@@ -8,7 +8,7 @@ import os
 import docker
 import pytest
 from app.core.config import Settings, get_settings
-from app.services.runtime import _NullRuntime, get_runtime
+from app.services.runtime import NullRuntime, get_runtime
 from app.services.runtime.docker_runtime import DockerRuntime
 from kubernetes import client as k8s_client
 from kubernetes.stream import stream
@@ -16,7 +16,7 @@ from kubernetes.stream import stream
 
 def test_tests_get_no_container_runtime():
     get_runtime.cache_clear()
-    assert isinstance(get_runtime(), _NullRuntime)
+    assert isinstance(get_runtime(), NullRuntime)
 
 
 def test_docker_requests_are_refused(real_container_calls):

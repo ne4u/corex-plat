@@ -178,3 +178,207 @@ def test_sample_csp_reports_no_docker_sdk(db, monkeypatch):
 
     result = sample_csp_reports()
     assert result == 0
+
+
+def _beacon_line(url: str, ts: str = "2026-01-01T00:00:00.000000000Z") -> str:
+    beacon = {
+        "page": "https://example.com/",
+        "resources": [{"url": url, "resource_type": "script", "domain": "cdn.example.com"}],
+    }
+    return f"{ts} {json.dumps({'uri': '/_cx-assets', 'csp_report': '', 'asset_beacon': json.dumps(beacon)})}\n"
+
+
+@pytest.fixture
+def sampler(db, monkeypatch, tmp_path):
+    from app.services import page_protect_sampler as mod
+
+    monkeypatch.setattr(mod, "SessionLocal", lambda: db)
+    monkeypatch.setattr(mod.settings, "PAGE_PROTECT_EVENTS_PATH", str(tmp_path / "events.jsonl"))
+    monkeypatch.setattr(mod.settings, "ANGIE_CONFIG_PATH", str(tmp_path / "angie.conf"))
+    return mod
+
+
+def _urls(db) -> set[str]:
+    return {url for (url,) in db.query(PageProtectScript.url).all()}
+
+
+def test_beacon_on_stdout_gets_into_the_inventory(db, sampler, mock_docker):
+    mock_docker[0].logs.return_value = _beacon_line("https://cdn.example.com/a.js")
+    sampler.sample_csp_reports()
+    assert _urls(db) == {"https://cdn.example.com/a.js"}
+
+
+def test_old_events_file_does_not_hide_stdout(db, sampler, mock_docker, tmp_path):
+    """Vector wrote the file until it was turned off. Since then the events
+    are on stdout again."""
+    (tmp_path / "events.jsonl").write_text(_beacon_line("https://cdn.example.com/file.js").split(" ", 1)[1])
+    mock_docker[0].logs.return_value = _beacon_line("https://cdn.example.com/stdout.js")
+    sampler.sample_csp_reports()
+    assert _urls(db) == {"https://cdn.example.com/file.js", "https://cdn.example.com/stdout.js"}
+
+
+def test_only_the_file_is_read_while_vector_writes_it(db, sampler, mock_docker, tmp_path, monkeypatch):
+    monkeypatch.setattr(sampler, "page_protect_events_via_vector", lambda db: True)
+    (tmp_path / "events.jsonl").write_text(_beacon_line("https://cdn.example.com/file.js").split(" ", 1)[1])
+    mock_docker[0].logs.return_value = _beacon_line("https://cdn.example.com/stdout.js")
+    sampler.sample_csp_reports()
+    assert _urls(db) == {"https://cdn.example.com/file.js"}
+
+
+def test_running_sampler_follows_the_monitoring_setting(db, sampler, monkeypatch):
+    """The thread starts with the API. Turning Page Protect on later has to be
+    enough for it to collect."""
+    from app.services.page_protect import update_page_protect_settings
+
+    class Stop(BaseException):
+        pass
+
+    rounds = iter([False, True, True, False])
+    samples: list[bool] = []
+    current = {"on": None}
+
+    def sleep(seconds):
+        if seconds == sampler.settings.PAGE_PROTECT_SAMPLER_INTERVAL_SECONDS:
+            current["on"] = next(rounds, None)
+            if current["on"] is None:
+                raise Stop
+            update_page_protect_settings(db, {"monitoring_enabled": current["on"]})
+
+    monkeypatch.setattr(sampler.time, "sleep", sleep)
+    monkeypatch.setattr(sampler, "sample_csp_reports", lambda: samples.append(current["on"]))
+    with pytest.raises(Stop):
+        sampler._sampler_loop()
+    assert samples == [True, True]
+
+
+# ── Events that the policy agents hand over (Swarm) ─────────────────────────
+
+
+class FakeStream:
+    """The stream commands of a decode_responses=True client."""
+
+    def __init__(self):
+        self.entries: list[tuple[str, dict]] = []
+
+    @staticmethod
+    def _id(text: str) -> tuple[int, int]:
+        ms, _, seq = text.partition("-")
+        return int(ms), int(seq or 0)
+
+    def add(self, entry_id: str, **fields):
+        self.entries.append((entry_id, fields))
+
+    def xrange(self, key, min="-", count=None):
+        rows = self.entries
+        if min != "-":
+            assert min.startswith("(")
+            rows = [r for r in rows if self._id(r[0]) > self._id(min[1:])]
+        return rows[:count]
+
+    def xdel(self, key, *ids):
+        self.entries = [r for r in self.entries if r[0] not in ids]
+
+
+def _beacon(url: str) -> str:
+    return json.dumps({"resources": [{"url": url, "resource_type": "script"}]})
+
+
+def _csp(uri: str) -> str:
+    return json.dumps({"csp-report": {"document-uri": "https://example.com/", "violated-directive": "script-src", "blocked-uri": uri}})
+
+
+@pytest.fixture
+def stream(sampler, monkeypatch):
+    fake = FakeStream()
+    monkeypatch.setattr(sampler.settings, "SWARM_MODE", True)
+    monkeypatch.setattr(sampler.valkey_client, "_get_client", lambda: fake)
+    return fake
+
+
+def _counts(db) -> dict[str, int]:
+    return dict(db.query(PageProtectScript.url, PageProtectScript.occurrence_count).all())
+
+
+def test_agents_hand_over_the_events_where_there_is_no_log(db, sampler, stream):
+    stream.add("1000-0", asset_beacon=_beacon("https://cdn.example.com/a.js"))
+    stream.add("1000-1", csp_report=_csp("https://evil.example.com/x.js"))
+    assert sampler.sample_csp_reports() == 1
+    assert _counts(db) == {"https://cdn.example.com/a.js": 1, "https://evil.example.com/x.js": 1}
+    assert db.query(CspReport).one().blocked_uri == "https://evil.example.com/x.js"
+    assert stream.entries == []
+
+
+def test_events_are_stored_once_though_valkey_keeps_them(db, sampler, stream, monkeypatch):
+    """The API stops, or loses Valkey, right after it stored them."""
+
+    def gone(*args):
+        raise ConnectionError
+
+    monkeypatch.setattr(stream, "xdel", gone)
+    stream.add("1000-0", asset_beacon=_beacon("https://cdn.example.com/a.js"))
+    sampler.sample_csp_reports()
+    stream.add("1000-1", asset_beacon=_beacon("https://cdn.example.com/b.js"))
+    sampler.sample_csp_reports()
+    sampler.sample_csp_reports(force_recent=True)
+    assert _counts(db) == {"https://cdn.example.com/a.js": 1, "https://cdn.example.com/b.js": 1}
+
+
+def test_more_events_than_one_batch(db, sampler, stream):
+    for n in range(2 * sampler.EVENTS_BATCH + 1):
+        stream.add(f"1000-{n}", asset_beacon=_beacon("https://cdn.example.com/a.js"))
+    sampler.sample_csp_reports()
+    assert _counts(db) == {"https://cdn.example.com/a.js": 2 * sampler.EVENTS_BATCH + 1}
+
+
+def test_a_clock_that_was_ahead_does_not_stop_the_events(db, sampler, stream):
+    ahead = int((sampler.time.time() + 86_400) * 1000)
+    stream.add(f"{ahead}-0", asset_beacon=_beacon("https://cdn.example.com/a.js"))
+    sampler.sample_csp_reports()
+    # The clock is right again, and Valkey starts a new stream.
+    stream.add(f"{ahead - 86_400_000}-0", asset_beacon=_beacon("https://cdn.example.com/b.js"))
+    sampler.sample_csp_reports()
+    assert _counts(db) == {"https://cdn.example.com/a.js": 1, "https://cdn.example.com/b.js": 1}
+
+
+def test_an_event_the_database_refuses_does_not_hold_up_the_others(db, sampler, stream, monkeypatch):
+    store = sampler.store_beacon_resources
+
+    def refuse(session, resources, **kwargs):
+        store(session, resources, **kwargs)
+        if "bad" in resources[0]["url"]:
+            raise ValueError("A string literal cannot contain NUL (0x00) characters.")
+
+    monkeypatch.setattr(sampler, "store_beacon_resources", refuse)
+    for n, name in enumerate(("a", "bad", "b")):
+        stream.add(f"1000-{n}", asset_beacon=_beacon(f"https://cdn.example.com/{name}.js"))
+    stream.add("1000-3", asset_beacon="not JSON")
+    sampler.sample_csp_reports()
+    assert _urls(db) == {"https://cdn.example.com/a.js", "https://cdn.example.com/b.js"}
+    assert stream.entries == []
+
+
+def test_without_valkey_the_sampler_goes_on(db, sampler, stream, monkeypatch):
+    monkeypatch.setattr(sampler.valkey_client, "_get_client", lambda: None)
+    assert sampler.sample_csp_reports() == 0
+
+
+@pytest.mark.parametrize("swarm, runtime, via_vector, expected", [
+    (True, "none", False, True),
+    (False, "none", False, True),
+    # Compose, Kubernetes and bare host go on reading the log.
+    (False, "other", False, False),
+    # A socket does not help if the proxies run elsewhere.
+    (True, "other", False, True),
+    (True, "none", True, False),
+])
+def test_the_bundle_asks_the_agents_only_where_needed(db, sampler, monkeypatch, swarm, runtime, via_vector, expected):
+    from app.services import policy_agent
+    from app.services.page_protect import update_page_protect_settings
+    from app.services.runtime import NullRuntime
+
+    monkeypatch.setattr(sampler.settings, "SWARM_MODE", swarm)
+    monkeypatch.setattr(sampler, "get_runtime", lambda: NullRuntime() if runtime == "none" else MagicMock())
+    monkeypatch.setattr(sampler, "page_protect_events_via_vector", lambda db: via_vector)
+    assert policy_agent._page_protect(db)["share_events"] is False
+    update_page_protect_settings(db, {"monitoring_enabled": True})
+    assert policy_agent._page_protect(db)["share_events"] is expected

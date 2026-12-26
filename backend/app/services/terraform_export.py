@@ -475,6 +475,7 @@ SKIP_SETTING_KEYS: set[str] = {
     "geoip_download_last_run_at",  # runtime state set by geoip download
     "node_reload_wanted",  # runtime state of node_sync
     "node_reload_done",  # runtime state of node_sync
+    "page_protect_events_last_id",  # runtime state of page_protect_sampler
     "rule_set_download_poll_last_run_at",  # runtime state
     "auto_renew_last_run_at",  # runtime state
     "security_list_feeds_poll_last_run_at",  # runtime state

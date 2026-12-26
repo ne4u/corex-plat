@@ -48,6 +48,7 @@ traffic goes on:
 | API Armor profiling log | writer thread | 4,096 samples, 64 MiB | dropped, warned about once |
 | Response taps (leak-watch, PII) | 1 to 8 scan threads, a quarter of the cores | 4,096 taps, 64 MiB | given up, `response_taps.skipped` |
 | CrowdSec CTI scores | background lookups, one per address | 32 at a time | asked for by a later request |
+| CSP reports and asset beacons for the API, where it cannot read the proxy's log (Swarm) | background calls | 200 a second; Valkey keeps the latest 2,000 | dropped, `shared_events.dropped` in `/debug/page_protect` |
 | Counts for `waf`, `response_code` and WAF-profile limits, shared between agents | background calls | 1,024 at a time | counted by this agent only |
 
 On SIGTERM the agent closes its listener and its connections, writes out the

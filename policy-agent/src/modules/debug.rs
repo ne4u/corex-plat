@@ -337,6 +337,7 @@ async fn route(
                     "trusted_ips": trusted.iter()
                         .map(|(ip, t, age)| json!([ip.to_string(), t, age])).collect::<Vec<_>>(),
                     "live_cxids": cxids,
+                    "shared_events": rt.page_protect.shared_events_json(),
                     "shared_state": rt.shared.as_ref().map(|s| s.stats_json()),
                 }),
             )

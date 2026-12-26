@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -29,6 +30,11 @@ try:
     import docker
 except ImportError:  # pragma: no cover
     docker = None  # type: ignore
+
+
+# Docker stores a line in chunks of 16 KB, and with timestamps it puts one
+# before each chunk: also in the middle of a line.
+_CHUNK_TIMESTAMP = re.compile(rb"(?<=[^\n])\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z ")
 
 
 def _angie_container_name() -> str:
@@ -170,9 +176,12 @@ class DockerRuntime(RuntimeBackend):
                 container = client.containers.get(_angie_container_name())
                 raw = container.logs(tail=tail, since=since, timestamps=timestamps)
                 if isinstance(raw, bytes):
+                    if timestamps:
+                        raw = _CHUNK_TIMESTAMP.sub(b"", raw)
                     raw = raw.decode("utf-8", errors="replace")
                 return raw or ""
-        except Exception:
+        except Exception as exc:
+            logger.debug("Could not read the Angie log: %s", exc)
             return ""
 
     # ------------------------------------------------------------------

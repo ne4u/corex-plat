@@ -215,12 +215,6 @@ def resolve_beacon_signing_key(db: Session) -> str:
     return key
 
 
-def is_page_protect_hashing_enabled(db: Session) -> bool:
-    """Check the page_protect_change_detection_enabled setting."""
-    val = get_setting(db, "page_protect_change_detection_enabled", str(_DEFAULTS["change_detection_enabled"]))
-    return str(val).lower() in ("true", "1", "yes")
-
-
 def get_page_protect_settings(db: Session) -> dict[str, Any]:
     """Read all page_protect_* settings from the settings table."""
     result: dict[str, Any] = {}
@@ -631,7 +625,8 @@ def store_beacon_resources(
     backend_name: str | None = None,
     client_ip: str | None = None,
 ) -> int:
-    """Upsert beacon resources into the script inventory with source='beacon'."""
+    """Upsert beacon resources into the script inventory with source='beacon'.
+    The caller commits."""
     count = 0
     for r in resources[:_MAX_BEACON_RESOURCES]:
         row = upsert_script_inventory(
@@ -645,8 +640,6 @@ def store_beacon_resources(
         )
         if row is not None:
             count += 1
-    if count:
-        db.commit()
     return count
 
 

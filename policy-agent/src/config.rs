@@ -1244,6 +1244,9 @@ pub struct PageProtectCfg {
     /// Client-side asset hashing: browsers report SHA-256 hashes and
     /// upload content only for corroborated, unknown hashes.
     pub client_hash: ClientHashCfg,
+    /// Also hand the CSP reports and asset beacons to the API through
+    /// Valkey: it cannot read the proxy's log, as in Docker Swarm.
+    pub share_events: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

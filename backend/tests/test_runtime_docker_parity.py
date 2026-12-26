@@ -248,6 +248,29 @@ class TestDockerRuntimeHealth:
         assert desc["error"] is None
 
 
+class TestDockerRuntimeLogs:
+    def test_long_line_has_only_its_first_timestamp(self, mock_docker_sdk):
+        """Docker puts a timestamp before each 16 KB of a line. In the middle
+        of a JSON log line it breaks what the line carries."""
+        from app.services.runtime.docker_runtime import DockerRuntime
+
+        _, _, container = mock_docker_sdk
+        stamp = b"2026-12-26T06:01:04.354594135Z "
+        line = b'{"asset_beacon":"' + b"x" * 20_000 + b'"}'
+        container.logs.return_value = (
+            stamp + line[:16384] + stamp + line[16384:] + b"\n" + stamp + b"next\n"
+        )
+        assert DockerRuntime().dataplane_logs(timestamps=True).encode() == (
+            stamp + line + b"\n" + stamp + b"next\n"
+        )
+
+    def test_error_gives_no_logs(self, mock_docker_sdk):
+        from app.services.runtime.docker_runtime import DockerRuntime
+
+        mock_docker_sdk[1].containers.get.side_effect = Exception("no such container")
+        assert DockerRuntime().dataplane_logs() == ""
+
+
 class TestRuntimeAutoDetection:
     """Verify the auto-detection logic selects the right runtime."""
 
@@ -284,9 +307,9 @@ class TestNullRuntime:
     """Verify the null runtime gracefully degrades."""
 
     def test_all_operations_return_unavailable(self):
-        from app.services.runtime import _NullRuntime
+        from app.services.runtime import NullRuntime
 
-        rt = _NullRuntime()
+        rt = NullRuntime()
         assert rt.is_available() is False
         assert rt.restart_agent() is False
         assert rt.reload_agent() is False
