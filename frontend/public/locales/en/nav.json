@@ -22,6 +22,7 @@
     "headers": "Headers",
     "responseTransforms": "Response Transforms",
     "certificates": "Certificates",
+    "dns": "DNS",
     "ciphers": "Ciphers",
     "logging": "Logging",
     "metrics": "Metrics",

@@ -24,7 +24,8 @@ from ...services.certificates import (
     validate_acme_settings,
     validate_storage_name,
 )
-from ...services.dns_providers import get_active_acme_client, list_dns_providers, validate_dns_credentials
+from ...services.dns_accounts import bind_certificate_dns, resolve_certificate_dns, validate_account_credentials
+from ...services.dns_providers import get_active_acme_client, list_dns_providers
 from ...services.tasks import cancel_task, queue_task
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
@@ -47,9 +48,10 @@ def _check_cert_settings(
     conflict = certificate_storage_conflict(cert, db)
     if conflict:
         raise HTTPException(status_code=409, detail=conflict)
-    error = validate_acme_settings(cert)
+    error = validate_acme_settings(cert, db=db)
     if not error and dns_credentials_changed and cert.provider == "letsencrypt" and cert.dns_provider:
-        error = validate_dns_credentials(cert.dns_provider, cert.dns_credentials or {})
+        provider, creds = resolve_certificate_dns(cert, db)
+        error = validate_account_credentials(provider or cert.dns_provider, creds or cert.dns_credentials or {})
     if error:
         raise HTTPException(status_code=400, detail=error)
 
@@ -134,10 +136,20 @@ def create_cert(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    cert = Certificate(**cert_in.model_dump(exclude={"fullchain", "key", "chain"}))
+    cert = Certificate(**cert_in.model_dump(exclude={"fullchain", "key", "chain", "dns_credentials"}))
     if cert.provider == "custom" and not cert.domain:
         cert.domain = cert.name
-    _check_cert_settings(cert, db, dns_credentials_changed=bool(cert_in.dns_credentials))
+    bind_error = bind_certificate_dns(
+        cert,
+        db,
+        dns_account_id=cert_in.dns_account_id,
+        dns_provider=cert_in.dns_provider,
+        dns_credentials=cert_in.dns_credentials,
+        account_id_set=cert_in.dns_account_id is not None,
+    )
+    if bind_error:
+        raise HTTPException(status_code=400, detail=bind_error)
+    _check_cert_settings(cert, db, dns_credentials_changed=bool(cert_in.dns_credentials or cert.dns_account_id))
     db.add(cert)
     db.flush()
     db.refresh(cert)
@@ -169,7 +181,7 @@ def issue_cert(
     cert = db.get(Certificate, cert_id)
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
-    error = validate_acme_settings(cert, for_issue=True)
+    error = validate_acme_settings(cert, for_issue=True, db=db)
     if error:
         raise HTTPException(status_code=400, detail=error)
     task_id = queue_task("issue_certificate", {"cert_id": cert_id})
@@ -218,8 +230,19 @@ def update_cert(
     previous_key_type = cert.key_type
     with db.no_autoflush:
         for k, v in data.items():
-            if k not in upload_fields:
+            if k not in upload_fields and k != "dns_credentials":
                 setattr(cert, k, v)
+        bind_error = bind_certificate_dns(
+            cert,
+            db,
+            dns_account_id=c_in.dns_account_id,
+            dns_provider=c_in.dns_provider if "dns_provider" in data else cert.dns_provider,
+            dns_credentials=c_in.dns_credentials,
+            account_id_set="dns_account_id" in data,
+        )
+        if bind_error:
+            db.rollback()
+            raise HTTPException(status_code=400, detail=bind_error)
         if cert.provider == "custom" and not cert.domain:
             cert.domain = cert.name
         try:

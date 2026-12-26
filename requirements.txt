@@ -10,7 +10,9 @@ python-multipart==0.0.37
 bcrypt==5.1.0
 PyJWT==2.15.1  # replaces python-jose; HS256 only, no ecdsa/pyasn1 transitive deps
 httpx[http2]==0.29.0
-cryptography==51.0.1  # Fernet for stored secrets (CrowdSec, MCP, Vector, AI provider keys)
+cryptography==51.0.1  # Fernet for stored secrets (CrowdSec, MCP, Vector, AI provider keys, DNS accounts)
+dns-lexicon==3.28.0  # DNS zone/record management for saved provider accounts
+google-auth==2.47.0  # Google Cloud DNS zone listing and service-account tokens
 certbot==5.12.1
 certbot-dns-cloudflare==5.12.1
 certbot-dns-route53==5.12.1

@@ -147,9 +147,22 @@ _EXTRA_PROVIDER_KEYS: dict[tuple[str, str], set[str]] = {
     ("cloudflare", "certbot"): {"dns_cloudflare_api_key", "dns_cloudflare_email"},
     ("route53", "acme.sh"): {"AWS_SESSION_TOKEN", "AWS_DNS_SLOWRATE"},
     ("route53", "certbot"): {"aws_session_token"},
-    ("azure", "acme.sh"): {"AZUREDNS_MANAGEDIDENTITY", "AZUREDNS_BEARERTOKEN", "AZUREDNS_PRIVATEZONE"},
-    ("google", "acme.sh"): {"GOOGLE_APPLICATION_CREDENTIALS"},
+    ("azure", "acme.sh"): {
+        "AZUREDNS_MANAGEDIDENTITY",
+        "AZUREDNS_BEARERTOKEN",
+        "AZUREDNS_PRIVATEZONE",
+        "AZUREDNS_RESOURCEGROUP",
+    },
+    ("azure", "certbot"): {"dns_azure_resource_group"},
+    ("google", "acme.sh"): {"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_SERVICE_ACCOUNT_JSON"},
+    ("google", "certbot"): {"GOOGLE_SERVICE_ACCOUNT_JSON", "dns_google_credentials"},
+    ("yandex", "acme.sh"): {"YANDEX_PDD_TOKEN"},
+    ("yandex", "certbot"): {"YANDEX_PDD_TOKEN"},
     ("hetzner", "acme.sh"): {"HETZNER_API", "HETZNER_MAX_ATTEMPTS", "HETZNER_TTL"},
+    ("namecheap", "certbot"): {"NAMECHEAP_SOURCEIP"},
+    ("powerdns", "certbot"): {"PDNS_ServerId", "PDNS_Ttl"},
+    ("custom", "acme.sh"): {"_lexicon_provider"},
+    ("custom", "certbot"): {"_lexicon_provider"},
 }
 
 

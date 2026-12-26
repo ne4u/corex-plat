@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Lock, Pencil, Trash2, Upload, FileUp, Ban, Radar, WandSparkles } from 'lucide-react'
-import { certificates, getErrorDetail, getTask } from '../services/api'
+import { certificates, dns, getErrorDetail, getTask } from '../services/api'
+import DnsAccountForm from '../components/DnsAccountForm'
 import useApiList from '../hooks/useApiList'
 import InfoTooltip from '../components/InfoTooltip'
 import LabelWithTooltip from '../components/LabelWithTooltip'
@@ -11,31 +12,9 @@ import { IconButton } from '../components/ui'
 import CertificateWizard from '../components/wizard/CertificateWizard'
 import { useDateTime } from '../contexts/DateTimeContext'
 
-interface DnsProviderField {
-  name: string
-  label: string
-  type: string
-  required?: boolean
-  help?: string
-  options?: string[]
-}
-
-interface DnsProviderClient {
-  code?: string
-  plugin?: string
-  env?: DnsProviderField[]
-  credentials_keys?: DnsProviderField[]
-  custom_code?: boolean
-  custom_env?: boolean
-  custom_plugin?: boolean
-  custom_credentials?: boolean
-}
-
 interface DnsProvider {
   id: string
   name: string
-  acme_sh?: DnsProviderClient
-  certbot?: DnsProviderClient
 }
 
 interface DnsProviderResponse {
@@ -76,6 +55,7 @@ export default function Certificates() {
     acme_challenge: 'http',
     acme_ca: '',
     dns_provider: '',
+    dns_account_id: null as number | null,
     dns_credentials_set: false,
     fullchain: '',
     key: '',
@@ -83,9 +63,8 @@ export default function Certificates() {
   }
   const [form, setForm] = useState<any>(initialForm)
 
-  const [dnsCredentials, setDnsCredentials] = useState<Record<string, string>>({})
-  const [customCode, setCustomCode] = useState('')
-  const [customFields, setCustomFields] = useState<{ key: string; value: string }[]>([{ key: '', value: '' }])
+  const [dnsAccounts, setDnsAccounts] = useState<any[]>([])
+  const [addingAccount, setAddingAccount] = useState(false)
 
   const [uploadOpen, setUploadOpen] = useState<number | null>(null)
   const [upload, setUpload] = useState({ fullchain: '', key: '', chain: '' })
@@ -142,23 +121,16 @@ export default function Certificates() {
       })
       .finally(() => setDnsMetaLoading(false))
 
+    dns.listAccounts()
+      .then((res: any) => setDnsAccounts(res.data || []))
+      .catch(() => setDnsAccounts([]))
+
     certificates.acmeCas()
       .then((res: any) => {
         setAcmeCas(res.data.cas)
       })
       .finally(() => setAcmeCasLoading(false))
   }, [])
-
-  const selectedProvider = useMemo(() => {
-    if (!dnsMeta || !form.dns_provider) return undefined
-    return dnsMeta.providers.find((p) => p.id === form.dns_provider)
-  }, [dnsMeta, form.dns_provider])
-
-  const clientConfig = useMemo<DnsProviderClient | undefined>(() => {
-    if (!selectedProvider || !dnsMeta) return undefined
-    const key = dnsMeta.client === 'acme.sh' ? 'acme_sh' : 'certbot'
-    return selectedProvider[key]
-  }, [selectedProvider, dnsMeta])
 
   const isLetsEncrypt = useMemo(() => {
     if (form.acme_ca === 'letsencrypt') return true
@@ -174,49 +146,18 @@ export default function Certificates() {
     }
   }, [form.key_type, isLetsEncrypt, form.provider])
 
-  const resetCredentials = () => {
-    setDnsCredentials({})
-    setCustomCode('')
-    setCustomFields([{ key: '', value: '' }])
-  }
-
-  const initCredentialsForProvider = (provider: DnsProvider | undefined) => {
-    if (!dnsMeta || !provider) {
-      resetCredentials()
-      return
-    }
-    const key = dnsMeta.client === 'acme.sh' ? 'acme_sh' : 'certbot'
-    const client = provider[key]
-    if (!client) {
-      resetCredentials()
-      return
-    }
-    if (client.custom_code || client.custom_plugin) {
-      setCustomCode('')
-      setCustomFields([{ key: '', value: '' }])
-      setDnsCredentials({})
-    } else {
-      const fields = client.env || client.credentials_keys || []
-      const initial: Record<string, string> = {}
-      for (const f of fields) initial[f.name] = ''
-      setDnsCredentials(initial)
-      setCustomCode('')
-      setCustomFields([{ key: '', value: '' }])
-    }
-  }
-
   const openAdd = () => {
     setEditing(null)
     setForm({ ...initialForm, provider: 'letsencrypt' })
     setCustomCa('')
-    resetCredentials()
+    setAddingAccount(false)
     setOpen(true)
   }
   const openAddCustom = () => {
     setEditing(null)
     setForm({ ...initialForm, provider: 'custom' })
     setCustomCa('')
-    resetCredentials()
+    setAddingAccount(false)
     setOpen(true)
   }
 
@@ -232,22 +173,13 @@ export default function Certificates() {
       chain: ''
     })
     setCustomCa(isCustomCa ? c.acme_ca : '')
-    resetCredentials()
-    if (dnsMeta && c.dns_provider) {
-      const provider = dnsMeta.providers.find((p) => p.id === c.dns_provider)
-      initCredentialsForProvider(provider)
-    }
+    setAddingAccount(false)
     setOpen(true)
   }
 
   const handleProviderChange = (providerId: string) => {
-    setForm({ ...form, dns_provider: providerId, dns_credentials_set: false })
-    if (dnsMeta) {
-      const provider = dnsMeta.providers.find((p) => p.id === providerId)
-      initCredentialsForProvider(provider)
-    } else {
-      resetCredentials()
-    }
+    setForm({ ...form, dns_provider: providerId, dns_account_id: null, dns_credentials_set: false })
+    setAddingAccount(false)
   }
 
   const submit = async (e: React.FormEvent) => {
@@ -258,30 +190,14 @@ export default function Certificates() {
       payload.acme_ca = customCa.trim() || undefined
     }
 
-    if (form.provider === 'letsencrypt' && form.acme_challenge === 'dns' && form.dns_provider && clientConfig) {
-      let creds: Record<string, string> | undefined
-
-      if (clientConfig.custom_code || clientConfig.custom_plugin) {
-        if (customCode.trim()) {
-          creds = {}
-          const reservedKey = clientConfig.custom_code ? '_provider_code' : '_plugin'
-          creds[reservedKey] = customCode.trim()
-          for (const { key, value } of customFields) {
-            if (key.trim() && value.trim()) creds[key.trim()] = value.trim()
-          }
-        }
-      } else {
-        const hasValues = Object.values(dnsCredentials).some((v) => v.trim())
-        if (hasValues) {
-          creds = {}
-          for (const [k, v] of Object.entries(dnsCredentials)) {
-            if (v.trim()) creds[k] = v.trim()
-          }
-        }
+    if (form.provider === 'letsencrypt' && form.acme_challenge === 'dns') {
+      if (!form.dns_account_id && !(editing && form.dns_credentials_set)) {
+        alert(t('pages:certificates.errors.dnsAccountRequired'))
+        return
       }
-
-      if (creds && Object.keys(creds).length) {
-        payload.dns_credentials = creds
+      if (form.dns_account_id) {
+        payload.dns_account_id = form.dns_account_id
+        delete payload.dns_credentials
       }
     }
 
@@ -293,7 +209,7 @@ export default function Certificates() {
       setEditing(null)
       setOpen(false)
       setCustomCa('')
-      resetCredentials()
+      setAddingAccount(false)
       await reload()
       if (shouldPromptIssue) setIssueConfirm(createdId)
     } catch (err) {
@@ -384,122 +300,47 @@ export default function Certificates() {
     poll()
   }
 
-  const addCustomField = () => {
-    setCustomFields([...customFields, { key: '', value: '' }])
-  }
+  const matchingAccounts = dnsAccounts.filter((a) => !form.dns_provider || a.provider === form.dns_provider)
 
-  const removeCustomField = (idx: number) => {
-    setCustomFields(customFields.filter((_, i) => i !== idx))
-  }
-
-  const updateCustomField = (idx: number, field: 'key' | 'value', value: string) => {
-    const next = [...customFields]
-    next[idx][field] = value
-    setCustomFields(next)
-  }
-
-  const renderCredentialFields = () => {
-    if (!clientConfig) return null
-
-    if (clientConfig.custom_code || clientConfig.custom_plugin) {
-      const label = clientConfig.custom_code ? t('pages:certificates.modal.customCodeLabelAcmeSh') : t('pages:certificates.modal.customCodeLabelCertbot')
-      return (
-        <div className="space-y-3">
-          <div>
-            <LabelWithTooltip tooltip={certificateTooltips.customCode}>{label}</LabelWithTooltip>
-            <input
-              className="input"
-              type="text"
-              value={customCode}
-              onChange={(e) => setCustomCode(e.target.value)}
-              placeholder={clientConfig.custom_code ? t('pages:certificates.modal.customCodePlaceholderAcmeSh') : t('pages:certificates.modal.customCodePlaceholderCertbot')}
-            />
-          </div>
-          <div>
-            <LabelWithTooltip tooltip={certificateTooltips.dnsCredentials}>
-              {t('pages:certificates.modal.dnsCredentialsLabel', { status: form.dns_credentials_set ? t('pages:certificates.modal.dnsCredentialsSet') : t('pages:certificates.modal.dnsCredentialsNotSet') })}
-            </LabelWithTooltip>
-            <div className="space-y-2">
-              {customFields.map((f, i) => (
-                <div key={i} className="grid grid-cols-5 gap-2 items-end">
-                  <div className="col-span-2">
-                    <LabelWithTooltip tooltip={certificateTooltips.customCredentialKey}>{t('pages:certificates.modal.envVarKeyName')}</LabelWithTooltip>
-                    <input
-                      className="input"
-                      placeholder={t('pages:certificates.modal.envVarKeyName')}
-                      value={f.key}
-                      onChange={(e) => updateCustomField(i, 'key', e.target.value)}
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <LabelWithTooltip tooltip={certificateTooltips.customCredentialValue}>{t('pages:certificates.modal.value')}</LabelWithTooltip>
-                    <input
-                      className="input"
-                      type="password"
-                      placeholder={t('pages:certificates.modal.value')}
-                      value={f.value}
-                      onChange={(e) => updateCustomField(i, 'value', e.target.value)}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeCustomField(i)}
-                    className="text-red-400 hover:underline"
-                    disabled={customFields.length === 1}
-                  >
-                    {t('common:actions.remove')}
-                  </button>
-                </div>
-              ))}
-              <button type="button" onClick={addCustomField} className="text-primary hover:underline">
-                {t('pages:certificates.modal.addCredential')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )
-    }
-
-    const fields = clientConfig.env || clientConfig.credentials_keys || []
+  const renderAccountPicker = () => {
+    if (!form.dns_provider) return null
     return (
       <div className="space-y-3">
         <LabelWithTooltip tooltip={certificateTooltips.dnsCredentials}>
-          {t('pages:certificates.modal.dnsCredentialsLabel', { status: form.dns_credentials_set ? t('pages:certificates.modal.dnsCredentialsSet') : t('pages:certificates.modal.dnsCredentialsNotSet') })}
+          {t('pages:certificates.modal.dnsAccountLabel')}
         </LabelWithTooltip>
-        {fields.map((field) => (
-          <div key={field.name}>
-            <LabelWithTooltip
-              textClassName="text-sm font-semibold text-muted-foreground"
-              tooltip={field.help || certificateTooltips.dnsCredentialFallback}
-            >
-              {field.label}
-              {field.required && <span className="text-red-400 ms-1">*</span>}
-            </LabelWithTooltip>
-            {field.type === 'select' && field.options ? (
-              <select
-                className="input"
-                value={dnsCredentials[field.name] || ''}
-                onChange={(e) => setDnsCredentials({ ...dnsCredentials, [field.name]: e.target.value })}
-              >
-                <option value="">{t('pages:certificates.modal.selectEllipsis')}</option>
-                {field.options.map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                className="input"
-                type={field.type === 'password' ? 'password' : field.type === 'email' ? 'email' : 'text'}
-                value={dnsCredentials[field.name] || ''}
-                onChange={(e) => setDnsCredentials({ ...dnsCredentials, [field.name]: e.target.value })}
-                placeholder={field.help || field.label}
-              />
-            )}
-            {field.help && field.type !== 'select' && <p className="text-xs text-muted-foreground mt-1">{field.help}</p>}
-          </div>
-        ))}
+        <select
+          className="input"
+          value={form.dns_account_id ?? ''}
+          onChange={(e) => setForm({ ...form, dns_account_id: e.target.value ? Number(e.target.value) : null })}
+        >
+          <option value="">{t('pages:certificates.modal.dnsAccountSelect')}</option>
+          {matchingAccounts.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+        {form.dns_credentials_set && !form.dns_account_id && (
+          <p className="text-xs text-muted-foreground">{t('pages:certificates.modal.dnsCredentialsKeepHint')}</p>
+        )}
+        {!addingAccount ? (
+          <button type="button" className="btn-secondary" onClick={() => setAddingAccount(true)}>
+            {t('pages:certificates.modal.addDnsAccount')}
+          </button>
+        ) : (
+          <DnsAccountForm
+            providers={(dnsMeta?.providers || []) as any}
+            client={dnsMeta?.client || 'acme.sh'}
+            initialProvider={form.dns_provider}
+            onCancel={() => setAddingAccount(false)}
+            onSaved={(account) => {
+              setDnsAccounts((prev) => [...prev.filter((a) => a.id !== account.id), account])
+              setForm((prev: any) => ({ ...prev, dns_account_id: account.id, dns_provider: account.provider }))
+              setAddingAccount(false)
+            }}
+          />
+        )}
       </div>
     )
   }
@@ -795,7 +636,7 @@ export default function Certificates() {
                   <InfoTooltip content={certificateTooltips.autoRenew} />
                 </label>
               </div>
-              {form.acme_challenge === 'dns' && form.dns_provider && clientConfig && renderCredentialFields()}
+              {form.acme_challenge === 'dns' && form.dns_provider && renderAccountPicker()}
             </>
           )}
           {form.provider === 'custom' && (

@@ -19,6 +19,11 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..models.models import Certificate
 from .acme_cas import ACME_CA_MAP, ca_is_insecure, ca_is_zerossl, eab_for_ca, resolve_ca_server, validate_ca_value
+from .dns_accounts import (
+    credentials_for_client,
+    materialize_google_credentials,
+    resolve_certificate_dns,
+)
 from .dns_providers import (
     dns_credential_values,
     get_provider_credentials_config,
@@ -316,7 +321,7 @@ def acme_domains(cert: Certificate) -> list[str]:
     return domains
 
 
-def validate_acme_settings(cert: Certificate, for_issue: bool = False) -> str | None:
+def validate_acme_settings(cert: Certificate, for_issue: bool = False, db: Session | None = None) -> str | None:
     """Return an error message when an ACME certificate's settings can't be issued.
 
     ``for_issue`` adds checks that only matter once issuance is attempted
@@ -347,8 +352,12 @@ def validate_acme_settings(cert: Certificate, for_issue: bool = False) -> str | 
     if ca_error:
         return ca_error
     if for_issue:
-        if cert.acme_challenge == "dns" and not cert.dns_provider:
-            return "Select a DNS provider for the DNS-01 challenge"
+        if cert.acme_challenge == "dns":
+            provider, creds = resolve_certificate_dns(cert, db)
+            if not cert.dns_account_id and not provider:
+                return "Select a DNS provider for the DNS-01 challenge"
+            if not cert.dns_account_id and not creds and not cert.dns_credentials:
+                return "Select a saved DNS account for the DNS-01 challenge"
         ca = _effective_ca(cert)
         if ca_is_zerossl(ca) and not _account_email(cert) and not eab_for_ca(ca) and not _zerossl_account_ready():
             return (
@@ -961,7 +970,7 @@ def _finalize_issued_cert(cert: Certificate, db: Session, message: str) -> dict:
 
 
 def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: str = "issued") -> dict:
-    error = validate_acme_settings(cert, for_issue=True)
+    error = validate_acme_settings(cert, for_issue=True, db=db)
     if error:
         return {"status": "error", "message": error}
     _upgrade_retired_key_type(cert)
@@ -979,14 +988,20 @@ def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: st
         cmd.extend(["--eab-kid", eab[0], "--eab-hmac-key", eab[1]])
 
     dns_env: dict = {}
+    google_tmp = None
     if cert.acme_challenge == "dns":
-        validation = validate_dns_credentials(cert.dns_provider, cert.dns_credentials, "acme.sh")
+        provider, raw_creds = resolve_certificate_dns(cert, db)
+        raw_creds, google_tmp = materialize_google_credentials(raw_creds)
+        creds = credentials_for_client(provider or "", raw_creds, "acme.sh")
+        validation = validate_dns_credentials(provider, creds, "acme.sh")
         if validation:
+            if google_tmp:
+                os.unlink(google_tmp)
             return {"status": "error", "message": validation}
-        config = get_provider_credentials_config(cert.dns_provider, "acme.sh")
+        config = get_provider_credentials_config(provider, "acme.sh")
         code = config.get("code")
         if config.get("custom_code"):
-            code = cert.dns_credentials["_provider_code"]
+            code = creds.get("_provider_code") or raw_creds.get("_provider_code")
         mode = code
         cmd.extend(["--dns", code])
         if settings.ACME_SH_DNS_SLEEP > 0:
@@ -995,7 +1010,7 @@ def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: st
             # replicate slowly and Let's Encrypt secondary validation sees
             # NXDOMAIN while public resolvers already have the record.
             cmd.extend(["--dnssleep", str(settings.ACME_SH_DNS_SLEEP)])
-        dns_env = dns_credential_values(cert.dns_provider, cert.dns_credentials, "acme.sh")
+        dns_env = dns_credential_values(provider, creds, "acme.sh")
     else:
         # Use webroot mode so acme.sh writes challenge files to the shared
         # volume that HAProxy serves directly — no port 80 listener needed in
@@ -1029,6 +1044,12 @@ def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: st
         return {"status": "error", "message": f"acme.sh did not finish within {_acme_timeout()} seconds"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
+    finally:
+        if google_tmp:
+            try:
+                os.unlink(google_tmp)
+            except OSError:
+                pass
 
     if skipped:
         message = "Certificate is not yet due for renewal; reinstalled the existing certificate"
@@ -1038,7 +1059,7 @@ def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: st
 
 
 def _run_certbot(cert: Certificate, db: Session, action: str = "issued") -> dict:
-    error = validate_acme_settings(cert, for_issue=True)
+    error = validate_acme_settings(cert, for_issue=True, db=db)
     if error:
         return {"status": "error", "message": error}
     _upgrade_retired_key_type(cert)
@@ -1100,17 +1121,23 @@ def _run_certbot_in(cert: Certificate, db: Session, work_dir: str, action: str) 
         curve = curve_map.get(key_type.split("-", 1)[1], key_type.split("-", 1)[1])
         cmd.extend(["--key-type", "ecdsa", "--elliptic-curve", curve])
 
+    google_tmp = None
     if cert.acme_challenge == "dns":
-        validation = validate_dns_credentials(cert.dns_provider, cert.dns_credentials, "certbot")
+        provider, raw_creds = resolve_certificate_dns(cert, db)
+        raw_creds, google_tmp = materialize_google_credentials(raw_creds)
+        creds = credentials_for_client(provider or "", raw_creds, "certbot")
+        validation = validate_dns_credentials(provider, creds, "certbot")
         if validation:
+            if google_tmp:
+                os.unlink(google_tmp)
             return {"status": "error", "message": validation}
-        config = get_provider_credentials_config(cert.dns_provider, "certbot")
+        config = get_provider_credentials_config(provider, "certbot")
         plugin = config.get("plugin")
         if config.get("custom_plugin"):
-            plugin = cert.dns_credentials["_plugin"]
+            plugin = creds.get("_plugin") or raw_creds.get("_plugin")
         plugin_flag = plugin.replace("_", "-")
         cmd.append(f"--dns-{plugin_flag}")
-        values = dns_credential_values(cert.dns_provider, cert.dns_credentials, "certbot")
+        values = dns_credential_values(provider, creds, "certbot")
         if values:
             cred_path = os.path.join(work_dir, "credentials.ini")
             fd = os.open(cred_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1169,6 +1196,12 @@ def _run_certbot_in(cert: Certificate, db: Session, work_dir: str, action: str) 
         return {"status": "error", "message": f"certbot did not finish within {_acme_timeout()} seconds"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
+    finally:
+        if google_tmp:
+            try:
+                os.unlink(google_tmp)
+            except OSError:
+                pass
 
     return _finalize_issued_cert(cert, db, f"Certificate {action}")
 

@@ -583,10 +583,11 @@ AWAITING_PROVIDER_SUPPORT_TABLES: dict[str, str] = {
     "agent_budgets": "Agent governance: principal budgets",
     "logic_rules": "Business logic: object-ownership, enumeration, unseen-object and sequence rules",
     "logic_logins": "Business logic: application logins",
+    "dns_accounts": "DNS: reusable provider accounts (encrypted credentials)",
 }
 AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
     "api_armor_auth_policy": {"jwt_cookie"},
-    "certificate": {"extra_domains"},
+    "certificate": {"extra_domains", "dns_account_id"},
     "fcgi_app": {"index_file", "log_stderr_enabled", "log_stderr_target"},
     "backend": {
         "upstream_tls_enabled",
@@ -2034,7 +2035,8 @@ class TerraformExporter:
         # Always declare collection and file content variables so the root module can pass them
         cert_type = self._build_object_type(
             Certificate,
-            skip_fields={"dns_credentials"} if not (self.include_secrets or self.include_certs) else set(),
+            skip_fields=({"dns_credentials"} if not (self.include_secrets or self.include_certs) else set())
+            | {"dns_account_id"},
             type_overrides={"dns_credentials": "map(string)"},
             resource_type="certificate",
         )

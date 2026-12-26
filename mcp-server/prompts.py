@@ -257,7 +257,10 @@ families:
 
 - Certificates: `list_certs`, `create_cert`, `update_cert`, `delete_cert`,
   `issue_cert`, `renew_all`, `upload_cert`, `get_cert_issue_status`.
-- ACME/DNS: `list_acme_cas`, `list_dns_providers`.
+- ACME/DNS: `list_acme_cas`, `list_dns_providers`, `list_dns_accounts`, `create_dns_account`,
+  `list_dns_zones`, `list_dns_records`, `create_dns_record`, `update_dns_record`, `delete_dns_record`.
+  DNS-01 certificates should reuse a saved DNS account (`dns_account_id`) instead of
+  retyping provider secrets. Record edits use the same accounts.
 - SSL Labs: `get_ssllabs_settings`, `update_ssllabs_settings`, `get_ssllabs_hosts`,
   `start_ssllabs_scan`, `list_ssllabs_scans`, `get_ssllabs_scan`, `poll_ssllabs_scan`,
   `delete_ssllabs_scan`.

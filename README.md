@@ -17,7 +17,8 @@ agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 ### Load balancing & TLS
 - **Listeners** with HTTP/2, QUIC, TLS, Proxy Protocol, and per-listener policies
 - **Backends** with load-balancing algorithms (roundrobin, leastconn, source, uri, static-rr), sticky sessions, health checks, and server-side mTLS
-- **Certificate management** — Let's Encrypt (HTTP-01 and DNS challenges for common providers), custom uploads, custom CA bundles, automatic renewal
+- **Certificate management** — Let's Encrypt (HTTP-01 and DNS challenges for common providers), custom uploads, custom CA bundles, automatic renewal. DNS-01 reuses saved DNS accounts instead of retyping provider secrets.
+- **DNS management** — saved provider accounts list zones and edit live records (A, AAAA, CNAME, MX, TXT, and other types the provider supports). Account secrets are encrypted with `DNS_SECRETS_KEY`, or with `SECRET_KEY` when that is unset. Rotating the key that encrypted them makes the accounts unreadable until the credentials are entered again.
 - **Cipher suite baselines** (FIPS, FedRAMP, PCI, Modern, Custom)
 - **Per-site HSTS** on the Headers page, sent only over HTTPS
 

@@ -545,6 +545,7 @@ class Settings(BaseSettings):
 
     # Bring-your-own-key AI (in-UI chat + Page Protect script analysis)
     AI_SECRETS_KEY: str | None = None  # Fernet key material for AI provider keys; falls back to SECRET_KEY
+    DNS_SECRETS_KEY: str | None = None  # Fernet key material for DNS account credentials; falls back to SECRET_KEY
     AI_HTTP_TIMEOUT_SECONDS: int = 120
     AI_CHAT_MAX_TOOL_ROUNDS: int = 8
     AI_CHAT_TOOL_RESULT_MAX_CHARS: int = 16384

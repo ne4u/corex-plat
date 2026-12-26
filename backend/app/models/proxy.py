@@ -27,9 +27,27 @@ class Certificate(Base):
     acme_ca = Column(String, nullable=True)  # letsencrypt, zerossl, buypass, etc.
     dns_provider = Column(String, nullable=True)
     dns_credentials = Column(JSON, nullable=True)
+    dns_account_id = Column(Integer, ForeignKey("dns_accounts.id", ondelete="RESTRICT"), nullable=True, index=True)
     kind = Column(String, default="server")  # server, client, ca
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    dns_account = relationship("DnsAccount", back_populates="certificates")
+
+
+class DnsAccount(Base):
+    """Reusable DNS provider credentials shared by certificates and record management."""
+
+    __tablename__ = "dns_accounts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, unique=True, index=True, nullable=False)
+    provider = Column(String, nullable=False)
+    credentials_enc = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    certificates = relationship("Certificate", back_populates="dns_account")
 
 
 class CipherSuite(Base):
@@ -214,4 +232,4 @@ class BackendRule(Base):
     backend = relationship("Backend")
 
 
-__all__ = ["Backend", "BackendRule", "Certificate", "CipherSuite", "FcgiApp", "Listener", "Server"]
+__all__ = ["Backend", "BackendRule", "Certificate", "CipherSuite", "DnsAccount", "FcgiApp", "Listener", "Server"]

@@ -126,6 +126,26 @@ export const certificates = {
   cancelIssue: (taskId: number) => api.post(`/tasks/${taskId}/cancel`),
 }
 
+export const dns = {
+  publicIp: () => api.get('/dns/public-ip'),
+  listAccounts: (provider?: string) => api.get('/dns/accounts', { params: provider ? { provider } : undefined }),
+  getAccount: (id: number) => api.get(`/dns/accounts/${id}`),
+  createAccount: (data: Record<string, unknown>) => api.post('/dns/accounts', data),
+  updateAccount: (id: number, data: Record<string, unknown>) => api.put(`/dns/accounts/${id}`, data),
+  deleteAccount: (id: number) => api.delete(`/dns/accounts/${id}`),
+  testAccount: (id: number) => api.post(`/dns/accounts/${id}/test`),
+  listZones: (id: number) => api.get(`/dns/accounts/${id}/zones`),
+  listRecords: (id: number, zone: string) => api.get(`/dns/accounts/${id}/zones/${encodeURIComponent(zone)}/records`),
+  createRecord: (id: number, zone: string, data: Record<string, unknown>) =>
+    api.post(`/dns/accounts/${id}/zones/${encodeURIComponent(zone)}/records`, data),
+  updateRecord: (id: number, zone: string, recordId: string, data: Record<string, unknown>) =>
+    api.put(`/dns/accounts/${id}/zones/${encodeURIComponent(zone)}/records/${encodeURIComponent(recordId)}`, data),
+  deleteRecord: (id: number, zone: string, recordId: string, confirm = false) =>
+    api.delete(`/dns/accounts/${id}/zones/${encodeURIComponent(zone)}/records/${encodeURIComponent(recordId)}`, {
+      params: confirm ? { confirm: true } : undefined,
+    }),
+}
+
 export const ssllabs = {
   hosts: (certId: number) => api.get(`/certificates/${certId}/ssllabs/hosts`),
   listScans: (certId: number) => api.get(`/certificates/${certId}/ssllabs/scans`),

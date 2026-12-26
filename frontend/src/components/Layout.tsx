@@ -6,7 +6,7 @@ import {
   Activity, ArrowLeftRight, Clock, AlignJustify, LogOut,
   Menu, X, ClipboardList, Settings as SettingsIcon, AlertTriangle,
   SlidersHorizontal, ListChecks, ScanEye, Database, Wand2,
-  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert, BadgeCheck, Cable, UserCog, Workflow
+  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert, BadgeCheck, Cable, UserCog, Workflow, Globe
 } from 'lucide-react'
 import { logout as logoutApi, getConfigStatus, getConfigDiff, applyConfig, revertConfig, getTask, settings as settingsApi, auth } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
@@ -43,6 +43,7 @@ const navGroups: NavGroup[] = [
     items: [
       { to: '/load-balancing', icon: Network, labelKey: 'nav:items.loadBalancing' },
       { to: '/certificates', icon: Lock, labelKey: 'nav:items.certificates' },
+      { to: '/dns', icon: Globe, labelKey: 'nav:items.dns' },
       { to: '/caching', icon: Database, labelKey: 'nav:items.caching' },
       { to: '/redirects', icon: ArrowLeftRight, labelKey: 'nav:items.redirects' },
       { to: '/headers', icon: AlignJustify, labelKey: 'nav:items.headers' },

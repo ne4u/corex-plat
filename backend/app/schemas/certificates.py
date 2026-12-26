@@ -17,6 +17,7 @@ class CertificateBase(BaseModel):
     acme_challenge: str = "http"
     acme_ca: str | None = None
     dns_provider: str | None = None
+    dns_account_id: int | None = None
 
 
 class CertificateCreate(CertificateBase):
@@ -45,6 +46,7 @@ class CertificateUpdate(BaseModel):
     acme_challenge: str | None = None
     acme_ca: str | None = None
     dns_provider: str | None = None
+    dns_account_id: int | None = None
     dns_credentials: dict[str, Any] | None = None
     fullchain: str | None = None
     key: str | None = None
@@ -61,6 +63,7 @@ class CertificateResponse(CertificateBase):
     subject_cn: str | None = None
     sans: str | None = None
     dns_credentials_set: bool = False
+    dns_account_id: int | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -70,10 +73,10 @@ class CertificateResponse(CertificateBase):
         creds = None
         if isinstance(values, dict):
             creds = values.get("dns_credentials")
-            values["dns_credentials_set"] = bool(creds)
+            values["dns_credentials_set"] = bool(creds) or bool(values.get("dns_account_id"))
         else:
             creds = getattr(values, "dns_credentials", None)
-            setattr(values, "dns_credentials_set", bool(creds))
+            setattr(values, "dns_credentials_set", bool(creds) or bool(getattr(values, "dns_account_id", None)))
         return values
 
     model_config = ConfigDict(from_attributes=True)
@@ -104,6 +107,10 @@ class DnsProvider(BaseModel):
     name: str
     acme_sh: DnsProviderClient | None = None
     certbot: DnsProviderClient | None = None
+    lexicon_provider: str | None = None
+    record_management: bool = False
+    record_fields: list[DnsProviderField] | None = None
+    record_note: str | None = None
 
 
 class DnsProviderResponse(BaseModel):

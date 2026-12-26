@@ -14,6 +14,7 @@ from .certificates import router as certificates_router
 from .ciphers import router as ciphers_router
 from .config import router as config_router
 from .crowdsec import router as crowdsec_router
+from .dns import router as dns_router
 from .error_pages import router as error_pages_router
 from .fcgi import router as fcgi_router
 from .ha import router as ha_router
@@ -52,6 +53,7 @@ def build_v1_router() -> APIRouter:
     router.include_router(backends_router)
     router.include_router(business_logic_router)
     router.include_router(certificates_router)
+    router.include_router(dns_router)
     router.include_router(cache_router)
     router.include_router(captcha_router)
     router.include_router(ciphers_router)

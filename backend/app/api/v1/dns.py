@@ -1,0 +1,279 @@
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from ...models.models import Certificate, DnsAccount
+from ...schemas.dns import (
+    DnsAccountCreate,
+    DnsAccountResponse,
+    DnsAccountTestResult,
+    DnsAccountUpdate,
+    DnsPublicIpResponse,
+    DnsRecord,
+    DnsRecordCreate,
+    DnsRecordUpdate,
+    DnsZone,
+)
+from ...services.dns_accounts import (
+    account_credentials,
+    record_management_available,
+    set_account_credentials,
+    validate_account_credentials,
+)
+from ...services.dns_providers import get_dns_provider
+from ...services.dns_public_ip import lookup_public_ips
+from ...services.dns_records import (
+    DnsCapabilityError,
+    DnsProviderError,
+    create_record,
+    delete_record,
+    list_records,
+    list_zones,
+    test_account,
+    update_record,
+)
+from ..deps import get_current_user, get_db, rate_limit, require_write
+
+router = APIRouter()
+
+
+def _account_response(account: DnsAccount, db: Session) -> DnsAccountResponse:
+    creds = {}
+    try:
+        creds = account_credentials(account)
+    except ValueError:
+        creds = {}
+    ok, error = record_management_available(account.provider, creds)
+    count = db.query(Certificate).filter(Certificate.dns_account_id == account.id).count()
+    return DnsAccountResponse(
+        id=account.id,
+        name=account.name,
+        provider=account.provider,
+        credentials_set=bool(account.credentials_enc),
+        certificate_count=count,
+        record_management=ok,
+        record_management_error=None if ok else error,
+        created_at=account.created_at,
+        updated_at=account.updated_at,
+    )
+
+
+def _get_account(db: Session, account_id: int) -> DnsAccount:
+    account = db.get(DnsAccount, account_id)
+    if not account:
+        raise HTTPException(status_code=404, detail="DNS account not found")
+    return account
+
+
+def _raise_dns(exc: Exception) -> None:
+    if isinstance(exc, DnsCapabilityError):
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if isinstance(exc, DnsProviderError):
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    raise exc
+
+
+@router.get("/dns/public-ip", response_model=DnsPublicIpResponse)
+def get_dns_public_ip(user=Depends(get_current_user), _=Depends(rate_limit)):
+    return DnsPublicIpResponse(**lookup_public_ips())
+
+
+@router.get("/dns/accounts", response_model=list[DnsAccountResponse])
+def list_dns_accounts(
+    provider: str | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    q = db.query(DnsAccount)
+    if provider:
+        q = q.filter(DnsAccount.provider == provider)
+    return [_account_response(account, db) for account in q.order_by(DnsAccount.name).all()]
+
+
+@router.post("/dns/accounts", response_model=DnsAccountResponse)
+def create_dns_account(
+    body: DnsAccountCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    if not get_dns_provider(body.provider):
+        raise HTTPException(status_code=400, detail=f"Unknown DNS provider {body.provider}")
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="DNS account name is required")
+    if db.query(DnsAccount).filter(DnsAccount.name == name).first():
+        raise HTTPException(status_code=409, detail="A DNS account with that name already exists")
+    error = validate_account_credentials(body.provider, body.credentials)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    account = DnsAccount(name=name, provider=body.provider)
+    set_account_credentials(account, body.credentials)
+    db.add(account)
+    db.commit()
+    db.refresh(account)
+    return _account_response(account, db)
+
+
+@router.get("/dns/accounts/{account_id}", response_model=DnsAccountResponse)
+def get_dns_account(
+    account_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    return _account_response(_get_account(db, account_id), db)
+
+
+@router.put("/dns/accounts/{account_id}", response_model=DnsAccountResponse)
+def update_dns_account(
+    account_id: int,
+    body: DnsAccountUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    account = _get_account(db, account_id)
+    data = body.model_dump(exclude_unset=True)
+    new_name = None
+    if "name" in data and data["name"]:
+        new_name = data["name"].strip()
+        if not new_name:
+            raise HTTPException(status_code=400, detail="DNS account name is required")
+        clash = db.query(DnsAccount).filter(DnsAccount.name == new_name, DnsAccount.id != account.id).first()
+        if clash:
+            raise HTTPException(status_code=409, detail="A DNS account with that name already exists")
+    new_provider = account.provider
+    provider_changed = False
+    if "provider" in data and data["provider"]:
+        if not get_dns_provider(data["provider"]):
+            raise HTTPException(status_code=400, detail=f"Unknown DNS provider {data['provider']}")
+        provider_changed = data["provider"] != account.provider
+        if provider_changed and account.certificates:
+            raise HTTPException(status_code=400, detail="Cannot change the provider while certificates use this account")
+        new_provider = data["provider"]
+    if provider_changed and not data.get("credentials"):
+        raise HTTPException(status_code=400, detail="New credentials are required when changing the DNS provider")
+    new_credentials = None
+    if "credentials" in data and data["credentials"] is not None:
+        if provider_changed:
+            merged = {}
+        else:
+            try:
+                merged = account_credentials(account)
+            except ValueError:
+                merged = {}
+        merged.update({k: str(v) for k, v in data["credentials"].items() if v is not None and str(v) != ""})
+        error = validate_account_credentials(new_provider, merged)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        new_credentials = merged
+    if new_name is not None:
+        account.name = new_name
+    account.provider = new_provider
+    if new_credentials is not None:
+        set_account_credentials(account, new_credentials)
+    db.commit()
+    db.refresh(account)
+    return _account_response(account, db)
+
+
+@router.delete("/dns/accounts/{account_id}")
+def delete_dns_account(
+    account_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    account = _get_account(db, account_id)
+    in_use = db.query(Certificate).filter(Certificate.dns_account_id == account.id).count()
+    if in_use:
+        raise HTTPException(status_code=409, detail="DNS account is in use by certificates")
+    db.delete(account)
+    db.commit()
+    return {"status": "ok"}
+
+
+@router.post("/dns/accounts/{account_id}/test", response_model=DnsAccountTestResult)
+def test_dns_account(
+    account_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    return DnsAccountTestResult(**test_account(_get_account(db, account_id)))
+
+
+@router.get("/dns/accounts/{account_id}/zones", response_model=list[DnsZone])
+def list_dns_zones(
+    account_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    try:
+        return list_zones(_get_account(db, account_id))
+    except Exception as exc:
+        _raise_dns(exc)
+
+
+@router.get("/dns/accounts/{account_id}/zones/{zone}/records", response_model=list[DnsRecord])
+def list_dns_records(
+    account_id: int,
+    zone: str,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    try:
+        return list_records(_get_account(db, account_id), zone)
+    except Exception as exc:
+        _raise_dns(exc)
+
+
+@router.post("/dns/accounts/{account_id}/zones/{zone}/records", response_model=DnsRecord)
+def create_dns_record(
+    account_id: int,
+    zone: str,
+    body: DnsRecordCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    try:
+        return create_record(_get_account(db, account_id), zone, body.model_dump())
+    except Exception as exc:
+        _raise_dns(exc)
+
+
+@router.put("/dns/accounts/{account_id}/zones/{zone}/records/{record_id}", response_model=DnsRecord)
+def update_dns_record(
+    account_id: int,
+    zone: str,
+    record_id: str,
+    body: DnsRecordUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    try:
+        return update_record(_get_account(db, account_id), zone, record_id, body.model_dump(exclude_unset=True))
+    except Exception as exc:
+        _raise_dns(exc)
+
+
+@router.delete("/dns/accounts/{account_id}/zones/{zone}/records/{record_id}")
+def delete_dns_record(
+    account_id: int,
+    zone: str,
+    record_id: str,
+    confirm: bool = Query(False),
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    try:
+        delete_record(_get_account(db, account_id), zone, record_id, confirm=confirm)
+    except Exception as exc:
+        _raise_dns(exc)
+    return {"status": "ok"}
