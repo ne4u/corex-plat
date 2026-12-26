@@ -322,397 +322,403 @@ export default function SystemSettings() {
   }
 
   return (
-    <div className="space-y-6">
-      <form onSubmit={save} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Globe className="h-5 w-5 text-primary" /> {t('settings:geoip.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('settings:geoip.description')}
-        </p>
-        <div>
-          <label className="label">{t('settings:geoip.licenseKey')}</label>
-          <input
-            type="password"
-            className="input w-full"
-            value={licenseKey}
-            onChange={(e) => setLicenseKey(e.target.value)}
-            placeholder={t('settings:geoip.licenseKeyPlaceholder')}
-            disabled={loading}
-          />
-        </div>
-        <div className="flex items-center gap-3">
-          <button className="btn-primary" type="submit" disabled={saving}>
-            {saving ? t('common:actions.saving') : t('settings:geoip.saveLicenseKey')}
-          </button>
-          <button
-            className="btn-secondary"
-            type="button"
-            onClick={download}
-            disabled={downloading}
-          >
-            {downloading ? t('settings:geoip.downloading') : t('settings:geoip.downloadNow')}
-          </button>
-        </div>
-        {message && (
-          <p className={`text-sm ${message.startsWith(t('settings:geoip.saveFailed')) || message.startsWith(t('settings:geoip.couldNotLoad')) ? 'text-red-400' : 'text-green-400'}`}>
-            {message}
-          </p>
-        )}
-        {geoipStatus && (
-          <div className="border-t border-border pt-4 space-y-2">
-            <div className="flex items-center gap-2 text-sm text-secondary-foreground">
-              <Clock className="h-4 w-4 text-muted-foreground" />
-              <span>{t('settings:geoip.lastUpdated')} </span>
-              <span className="font-mono text-foreground">
-                {geoipStatus.last_download
-                  ? formatDateTime(geoipStatus.last_download)
-                  : t('settings:geoip.never')}
-              </span>
+    <>
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+        <div className="space-y-6 min-w-0">
+          <form onSubmit={save} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+            <h2 className="text-lg font-semibold flex items-center gap-2"><Globe className="h-5 w-5 text-primary" /> {t('settings:geoip.title')}</h2>
+            <p className="text-sm text-muted-foreground">
+              {t('settings:geoip.description')}
+            </p>
+            <div>
+              <label className="label">{t('settings:geoip.licenseKey')}</label>
+              <input
+                type="password"
+                className="input w-full"
+                value={licenseKey}
+                onChange={(e) => setLicenseKey(e.target.value)}
+                placeholder={t('settings:geoip.licenseKeyPlaceholder')}
+                disabled={loading}
+              />
             </div>
-            {geoipStatus.databases.length > 0 && (
-              <div className="space-y-1">
-                {geoipStatus.databases.map((db) => (
-                  <div key={db.name} className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>{db.name} {t('settings:geoip.dbSuffix')}</span>
-                    <span className={db.exists ? 'text-secondary-foreground' : 'text-red-400'}>
-                      {db.exists
-                        ? `${formatDateTime(db.modified)} (${(db.size_bytes / 1048576).toFixed(1)} MB)`
-                        : t('settings:geoip.missing')}
-                    </span>
+            <div className="flex items-center gap-3">
+              <button className="btn-primary" type="submit" disabled={saving}>
+                {saving ? t('common:actions.saving') : t('settings:geoip.saveLicenseKey')}
+              </button>
+              <button
+                className="btn-secondary"
+                type="button"
+                onClick={download}
+                disabled={downloading}
+              >
+                {downloading ? t('settings:geoip.downloading') : t('settings:geoip.downloadNow')}
+              </button>
+            </div>
+            {message && (
+              <p className={`text-sm ${message.startsWith(t('settings:geoip.saveFailed')) || message.startsWith(t('settings:geoip.couldNotLoad')) ? 'text-red-400' : 'text-green-400'}`}>
+                {message}
+              </p>
+            )}
+            {geoipStatus && (
+              <div className="border-t border-border pt-4 space-y-2">
+                <div className="flex items-center gap-2 text-sm text-secondary-foreground">
+                  <Clock className="h-4 w-4 text-muted-foreground" />
+                  <span>{t('settings:geoip.lastUpdated')} </span>
+                  <span className="font-mono text-foreground">
+                    {geoipStatus.last_download
+                      ? formatDateTime(geoipStatus.last_download)
+                      : t('settings:geoip.never')}
+                  </span>
+                </div>
+                {geoipStatus.databases.length > 0 && (
+                  <div className="space-y-1">
+                    {geoipStatus.databases.map((db) => (
+                      <div key={db.name} className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span>{db.name} {t('settings:geoip.dbSuffix')}</span>
+                        <span className={db.exists ? 'text-secondary-foreground' : 'text-red-400'}>
+                          {db.exists
+                            ? `${formatDateTime(db.modified)} (${(db.size_bytes / 1048576).toFixed(1)} MB)`
+                            : t('settings:geoip.missing')}
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
             )}
-          </div>
-        )}
-      </form>
+          </form>
 
-      <form onSubmit={saveSession} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Clock className="h-5 w-5 text-primary" /> {t('settings:session.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('settings:session.description')}
-        </p>
-        {sessionLoading ? (
-          <p className="text-sm text-muted-foreground">{t('common:actions.loading')}</p>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex items-center gap-4">
-              <label className="label w-52 shrink-0">{t('settings:session.timeoutLabel')}</label>
-              <input
-                type="number"
-                min={5}
-                max={1440}
-                className="input w-32"
-                value={sessionTimeout}
-                onChange={(e) => setSessionTimeout(Number(e.target.value))}
-                disabled={sessionSaving}
-              />
-              <span className="text-xs text-muted-foreground">{t('settings:session.timeoutRange')}</span>
-            </div>
-            <div className="flex items-center gap-4">
-              <label className="label w-52 shrink-0 flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-primary" />
-                {t('settings:session.warningLabel')}
-              </label>
-              <input
-                type="number"
-                min={5}
-                max={120}
-                className="input w-32"
-                value={sessionWarning}
-                onChange={(e) => setSessionWarning(Number(e.target.value))}
-                disabled={sessionSaving}
-              />
-              <span className="text-xs text-muted-foreground">{t('settings:session.warningRange')}</span>
-            </div>
-          </div>
-        )}
-        <button className="btn-primary" type="submit" disabled={sessionSaving || sessionLoading}>
-          {sessionSaving ? t('common:actions.saving') : t('settings:session.save')}
-        </button>
-        {sessionMessage && (
-          <p className={`text-sm ${sessionMessage.startsWith(t('settings:session.saveFailed')) || sessionMessage.startsWith(t('common:errors.loadFailed')) ? 'text-red-400' : 'text-green-400'}`}>
-            {sessionMessage}
-          </p>
-        )}
-      </form>
-
-      <form onSubmit={savePasswordPolicy} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><KeyRound className="h-5 w-5 text-primary" /> {t('settings:passwordPolicy.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('settings:passwordPolicy.description')}
-        </p>
-        {pwLoading ? (
-          <p className="text-sm text-muted-foreground">{t('common:actions.loading')}</p>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex items-center gap-4">
-              <label className="label w-52 shrink-0">{t('settings:passwordPolicy.minLengthLabel')}</label>
-              <input
-                type="number"
-                min={8}
-                max={128}
-                className="input w-32"
-                value={pwMinLength}
-                onChange={(e) => setPwMinLength(Number(e.target.value))}
-                disabled={pwSaving}
-              />
-              <span className="text-xs text-muted-foreground">{t('settings:passwordPolicy.minLengthRange')}</span>
-            </div>
-            <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-              <input
-                type="checkbox"
-                className="rounded border-subtle bg-muted text-primary"
-                checked={pwRequireUpper}
-                onChange={(e) => setPwRequireUpper(e.target.checked)}
-                disabled={pwSaving}
-              />
-              {t('settings:passwordPolicy.requireUppercase')}
-            </label>
-            <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-              <input
-                type="checkbox"
-                className="rounded border-subtle bg-muted text-primary"
-                checked={pwRequireLower}
-                onChange={(e) => setPwRequireLower(e.target.checked)}
-                disabled={pwSaving}
-              />
-              {t('settings:passwordPolicy.requireLowercase')}
-            </label>
-            <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-              <input
-                type="checkbox"
-                className="rounded border-subtle bg-muted text-primary"
-                checked={pwRequireDigit}
-                onChange={(e) => setPwRequireDigit(e.target.checked)}
-                disabled={pwSaving}
-              />
-              {t('settings:passwordPolicy.requireDigit')}
-            </label>
-            <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-              <input
-                type="checkbox"
-                className="rounded border-subtle bg-muted text-primary"
-                checked={pwRequireSymbol}
-                onChange={(e) => setPwRequireSymbol(e.target.checked)}
-                disabled={pwSaving}
-              />
-              {t('settings:passwordPolicy.requireSymbol')}
-            </label>
-            <div className="flex items-center gap-4">
-              <label className="label w-52 shrink-0">{t('settings:passwordPolicy.rotationLabel')}</label>
-              <input
-                type="number"
-                min={0}
-                max={24}
-                className="input w-32"
-                value={pwRotationMonths}
-                onChange={(e) => setPwRotationMonths(Number(e.target.value))}
-                disabled={pwSaving}
-              />
-              <span className="text-xs text-muted-foreground">{t('settings:passwordPolicy.rotationRange')}</span>
-            </div>
-            <p className="text-xs text-muted-foreground">{t('settings:passwordPolicy.rotationHint')}</p>
-          </div>
-        )}
-        <button className="btn-primary" type="submit" disabled={pwSaving || pwLoading}>
-          {pwSaving ? t('common:actions.saving') : t('settings:passwordPolicy.save')}
-        </button>
-        {pwMessage && (
-          <p className={`text-sm ${pwMessage.startsWith(t('settings:passwordPolicy.saveFailed')) || pwMessage.startsWith(t('settings:passwordPolicy.invalidMinLength')) || pwMessage.startsWith(t('settings:passwordPolicy.invalidRotation')) ? 'text-red-400' : 'text-green-400'}`}>
-            {pwMessage}
-          </p>
-        )}
-      </form>
-
-      <form onSubmit={saveSsllabs} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Radar className="h-5 w-5 text-primary" /> {t('settings:ssllabs.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('settings:ssllabs.description')}
-        </p>
-        {ssllabsLoading ? (
-          <p className="text-sm text-muted-foreground">{t('common:actions.loading')}</p>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex items-center gap-4">
-              <label className="label w-52 shrink-0">{t('settings:ssllabs.maxScansLabel')}</label>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                className="input w-32"
-                value={ssllabsMaxScans}
-                onChange={(e) => setSsllabsMaxScans(Number(e.target.value))}
-                disabled={ssllabsSaving}
-              />
-              <span className="text-xs text-muted-foreground">{t('settings:ssllabs.maxScansRange')}</span>
-            </div>
-          </div>
-        )}
-        <button className="btn-primary" type="submit" disabled={ssllabsSaving || ssllabsLoading}>
-          {ssllabsSaving ? t('common:actions.saving') : t('settings:ssllabs.save')}
-        </button>
-        {ssllabsMessage && (
-          <p className={`text-sm ${ssllabsMessage.startsWith(t('settings:ssllabs.saveFailed')) || ssllabsMessage.startsWith(t('settings:ssllabs.invalid')) ? 'text-red-400' : 'text-green-400'}`}>
-            {ssllabsMessage}
-          </p>
-        )}
-      </form>
-
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><FileCode2 className="h-5 w-5 text-primary" /> {t('settings:terraform.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('settings:terraform.description')}
-        </p>
-        <div className="space-y-2">
-          <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-            <input
-              type="checkbox"
-              className="rounded border-subtle bg-muted text-primary"
-              checked={tfIncludeSecrets}
-              onChange={(e) => setTfIncludeSecrets(e.target.checked)}
-              disabled={tfExporting}
-            />
-            {t('settings:terraform.includeSecrets')}
-          </label>
-          <p className="text-xs text-muted-foreground">{t('settings:terraform.includeSecretsHint')}</p>
-        </div>
-        <div className="space-y-2 pt-2 border-t border-border-subtle">
-          <p className="text-sm font-medium text-secondary-foreground">{t('settings:terraform.granularOptions')}</p>
-          <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-            <input
-              type="checkbox"
-              className="rounded border-subtle bg-muted text-primary"
-              checked={tfIncludeCerts}
-              onChange={(e) => setTfIncludeCerts(e.target.checked)}
-              disabled={tfExporting}
-            />
-            {t('settings:terraform.includeCerts')}
-          </label>
-          <p className="text-xs text-muted-foreground">{t('settings:terraform.includeCertsHint')}</p>
-          <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-            <input
-              type="checkbox"
-              className="rounded border-subtle bg-muted text-primary"
-              checked={tfIncludeUsersIdentities}
-              onChange={(e) => setTfIncludeUsersIdentities(e.target.checked)}
-              disabled={tfExporting}
-            />
-            {t('settings:terraform.includeUsersIdentities')}
-          </label>
-          <p className="text-xs text-muted-foreground">{t('settings:terraform.includeUsersIdentitiesHint')}</p>
-          <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-            <input
-              type="checkbox"
-              className="rounded border-subtle bg-muted text-primary"
-              checked={tfIncludeSystemSecrets}
-              onChange={(e) => setTfIncludeSystemSecrets(e.target.checked)}
-              disabled={tfExporting}
-            />
-            {t('settings:terraform.includeSystemSecrets')}
-          </label>
-          <p className="text-xs text-muted-foreground">{t('settings:terraform.includeSystemSecretsHint')}</p>
-        </div>
-        <button className="btn-primary" type="button" onClick={handleTfExport} disabled={tfExporting}>
-          {tfExporting ? t('settings:terraform.exporting') : t('settings:terraform.button')}
-        </button>
-        {tfExportMessage && (
-          <p className={`text-sm ${tfExportMessage.startsWith(t('settings:terraform.failed')) || tfExportMessage.startsWith(t('common:errors.saveFailed')) ? 'text-red-400' : 'text-green-400'}`}>
-            {tfExportMessage}
-          </p>
-        )}
-      </div>
-
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Package className="h-5 w-5 text-primary" /> {t('settings:backup.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('settings:backup.description')}
-        </p>
-
-        <div className="border-t border-border pt-4 space-y-4">
-          <h3 className="text-sm font-semibold flex items-center gap-2"><Download className="h-4 w-4 text-primary" /> {t('settings:backup.export.title')}</h3>
-          <div className="space-y-2">
-            <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-              <input
-                type="checkbox"
-                className="rounded border-subtle bg-muted text-primary"
-                checked={exportSecrets}
-                onChange={(e) => setExportSecrets(e.target.checked)}
-                disabled={exporting}
-              />
-              {t('settings:backup.export.exportSecrets')}
-            </label>
-            <label className="flex items-center gap-2 text-sm text-secondary-foreground">
-              <input
-                type="checkbox"
-                className="rounded border-subtle bg-muted text-primary"
-                checked={exportMetrics}
-                onChange={(e) => setExportMetrics(e.target.checked)}
-                disabled={exporting}
-              />
-              {t('settings:backup.export.exportMetrics')}
-            </label>
-          </div>
-          <div>
-            <label className="label">{t('settings:backup.export.passwordLabel')}</label>
-            <input
-              type="password"
-              className="input w-full"
-              value={exportPassword}
-              onChange={(e) => setExportPassword(e.target.value)}
-              placeholder={t('settings:backup.export.passwordPlaceholder')}
-              disabled={exporting}
-            />
-          </div>
-          <button className="btn-primary" type="button" onClick={handleExport} disabled={exporting}>
-            {exporting ? t('settings:backup.export.exporting') : t('settings:backup.export.button')}
-          </button>
-          {exportMessage && (
-            <p className={`text-sm ${exportMessage.startsWith(t('settings:backup.export.failed')) || exportMessage.startsWith(t('common:errors.saveFailed')) ? 'text-red-400' : 'text-green-400'}`}>
-              {exportMessage}
+          <form onSubmit={saveSession} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+            <h2 className="text-lg font-semibold flex items-center gap-2"><Clock className="h-5 w-5 text-primary" /> {t('settings:session.title')}</h2>
+            <p className="text-sm text-muted-foreground">
+              {t('settings:session.description')}
             </p>
-          )}
+            {sessionLoading ? (
+              <p className="text-sm text-muted-foreground">{t('common:actions.loading')}</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <label className="label w-52 shrink-0">{t('settings:session.timeoutLabel')}</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={1440}
+                    className="input !w-32"
+                    value={sessionTimeout}
+                    onChange={(e) => setSessionTimeout(Number(e.target.value))}
+                    disabled={sessionSaving}
+                  />
+                  <span className="text-xs text-muted-foreground">{t('settings:session.timeoutRange')}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <label className="label w-52 shrink-0 flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-primary" />
+                    {t('settings:session.warningLabel')}
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={120}
+                    className="input !w-32"
+                    value={sessionWarning}
+                    onChange={(e) => setSessionWarning(Number(e.target.value))}
+                    disabled={sessionSaving}
+                  />
+                  <span className="text-xs text-muted-foreground">{t('settings:session.warningRange')}</span>
+                </div>
+              </div>
+            )}
+            <button className="btn-primary" type="submit" disabled={sessionSaving || sessionLoading}>
+              {sessionSaving ? t('common:actions.saving') : t('settings:session.save')}
+            </button>
+            {sessionMessage && (
+              <p className={`text-sm ${sessionMessage.startsWith(t('settings:session.saveFailed')) || sessionMessage.startsWith(t('common:errors.loadFailed')) ? 'text-red-400' : 'text-green-400'}`}>
+                {sessionMessage}
+              </p>
+            )}
+          </form>
+
+          <form onSubmit={savePasswordPolicy} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+            <h2 className="text-lg font-semibold flex items-center gap-2"><KeyRound className="h-5 w-5 text-primary" /> {t('settings:passwordPolicy.title')}</h2>
+            <p className="text-sm text-muted-foreground">
+              {t('settings:passwordPolicy.description')}
+            </p>
+            {pwLoading ? (
+              <p className="text-sm text-muted-foreground">{t('common:actions.loading')}</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <label className="label w-52 shrink-0">{t('settings:passwordPolicy.minLengthLabel')}</label>
+                  <input
+                    type="number"
+                    min={8}
+                    max={128}
+                    className="input !w-32"
+                    value={pwMinLength}
+                    onChange={(e) => setPwMinLength(Number(e.target.value))}
+                    disabled={pwSaving}
+                  />
+                  <span className="text-xs text-muted-foreground">{t('settings:passwordPolicy.minLengthRange')}</span>
+                </div>
+                <label className="flex items-center gap-2 text-sm text-secondary-foreground">
+                  <input
+                    type="checkbox"
+                    className="rounded border-subtle bg-muted text-primary"
+                    checked={pwRequireUpper}
+                    onChange={(e) => setPwRequireUpper(e.target.checked)}
+                    disabled={pwSaving}
+                  />
+                  {t('settings:passwordPolicy.requireUppercase')}
+                </label>
+                <label className="flex items-center gap-2 text-sm text-secondary-foreground">
+                  <input
+                    type="checkbox"
+                    className="rounded border-subtle bg-muted text-primary"
+                    checked={pwRequireLower}
+                    onChange={(e) => setPwRequireLower(e.target.checked)}
+                    disabled={pwSaving}
+                  />
+                  {t('settings:passwordPolicy.requireLowercase')}
+                </label>
+                <label className="flex items-center gap-2 text-sm text-secondary-foreground">
+                  <input
+                    type="checkbox"
+                    className="rounded border-subtle bg-muted text-primary"
+                    checked={pwRequireDigit}
+                    onChange={(e) => setPwRequireDigit(e.target.checked)}
+                    disabled={pwSaving}
+                  />
+                  {t('settings:passwordPolicy.requireDigit')}
+                </label>
+                <label className="flex items-center gap-2 text-sm text-secondary-foreground">
+                  <input
+                    type="checkbox"
+                    className="rounded border-subtle bg-muted text-primary"
+                    checked={pwRequireSymbol}
+                    onChange={(e) => setPwRequireSymbol(e.target.checked)}
+                    disabled={pwSaving}
+                  />
+                  {t('settings:passwordPolicy.requireSymbol')}
+                </label>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <label className="label w-52 shrink-0">{t('settings:passwordPolicy.rotationLabel')}</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={24}
+                    className="input !w-32"
+                    value={pwRotationMonths}
+                    onChange={(e) => setPwRotationMonths(Number(e.target.value))}
+                    disabled={pwSaving}
+                  />
+                  <span className="text-xs text-muted-foreground">{t('settings:passwordPolicy.rotationRange')}</span>
+                </div>
+                <p className="text-xs text-muted-foreground">{t('settings:passwordPolicy.rotationHint')}</p>
+              </div>
+            )}
+            <button className="btn-primary" type="submit" disabled={pwSaving || pwLoading}>
+              {pwSaving ? t('common:actions.saving') : t('settings:passwordPolicy.save')}
+            </button>
+            {pwMessage && (
+              <p className={`text-sm ${pwMessage.startsWith(t('settings:passwordPolicy.saveFailed')) || pwMessage.startsWith(t('settings:passwordPolicy.invalidMinLength')) || pwMessage.startsWith(t('settings:passwordPolicy.invalidRotation')) ? 'text-red-400' : 'text-green-400'}`}>
+                {pwMessage}
+              </p>
+            )}
+          </form>
         </div>
 
-        <div className="border-t border-border pt-4 space-y-4">
-          <h3 className="text-sm font-semibold flex items-center gap-2"><Upload className="h-4 w-4 text-primary" /> {t('settings:backup.restore.title')}</h3>
-          <div>
-            <label className="label">{t('settings:backup.restore.fileLabel')}</label>
-            <div className="flex items-center gap-2">
-              <label className={`btn-secondary cursor-pointer flex items-center gap-2 ${restoring ? 'opacity-50 pointer-events-none' : ''}`}>
-                <FileArchive className="w-4 h-4" />
-                {t('settings:backup.restore.chooseFile')}
+        <div className="space-y-6 min-w-0">
+          <form onSubmit={saveSsllabs} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+            <h2 className="text-lg font-semibold flex items-center gap-2"><Radar className="h-5 w-5 text-primary" /> {t('settings:ssllabs.title')}</h2>
+            <p className="text-sm text-muted-foreground">
+              {t('settings:ssllabs.description')}
+            </p>
+            {ssllabsLoading ? (
+              <p className="text-sm text-muted-foreground">{t('common:actions.loading')}</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <label className="label w-52 shrink-0">{t('settings:ssllabs.maxScansLabel')}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    className="input !w-32"
+                    value={ssllabsMaxScans}
+                    onChange={(e) => setSsllabsMaxScans(Number(e.target.value))}
+                    disabled={ssllabsSaving}
+                  />
+                  <span className="text-xs text-muted-foreground">{t('settings:ssllabs.maxScansRange')}</span>
+                </div>
+              </div>
+            )}
+            <button className="btn-primary" type="submit" disabled={ssllabsSaving || ssllabsLoading}>
+              {ssllabsSaving ? t('common:actions.saving') : t('settings:ssllabs.save')}
+            </button>
+            {ssllabsMessage && (
+              <p className={`text-sm ${ssllabsMessage.startsWith(t('settings:ssllabs.saveFailed')) || ssllabsMessage.startsWith(t('settings:ssllabs.invalid')) ? 'text-red-400' : 'text-green-400'}`}>
+                {ssllabsMessage}
+              </p>
+            )}
+          </form>
+
+          <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+            <h2 className="text-lg font-semibold flex items-center gap-2"><FileCode2 className="h-5 w-5 text-primary" /> {t('settings:terraform.title')}</h2>
+            <p className="text-sm text-muted-foreground">
+              {t('settings:terraform.description')}
+            </p>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm text-secondary-foreground">
                 <input
-                  type="file"
-                  accept=".zip,application/zip,application/octet-stream"
-                  className="hidden"
-                  onChange={(e) => setRestoreFile(e.target.files?.[0] || null)}
+                  type="checkbox"
+                  className="rounded border-subtle bg-muted text-primary"
+                  checked={tfIncludeSecrets}
+                  onChange={(e) => setTfIncludeSecrets(e.target.checked)}
+                  disabled={tfExporting}
+                />
+                {t('settings:terraform.includeSecrets')}
+              </label>
+              <p className="text-xs text-muted-foreground">{t('settings:terraform.includeSecretsHint')}</p>
+            </div>
+            <div className="space-y-2 pt-2 border-t border-border-subtle">
+              <p className="text-sm font-medium text-secondary-foreground">{t('settings:terraform.granularOptions')}</p>
+              <label className="flex items-center gap-2 text-sm text-secondary-foreground">
+                <input
+                  type="checkbox"
+                  className="rounded border-subtle bg-muted text-primary"
+                  checked={tfIncludeCerts}
+                  onChange={(e) => setTfIncludeCerts(e.target.checked)}
+                  disabled={tfExporting}
+                />
+                {t('settings:terraform.includeCerts')}
+              </label>
+              <p className="text-xs text-muted-foreground">{t('settings:terraform.includeCertsHint')}</p>
+              <label className="flex items-center gap-2 text-sm text-secondary-foreground">
+                <input
+                  type="checkbox"
+                  className="rounded border-subtle bg-muted text-primary"
+                  checked={tfIncludeUsersIdentities}
+                  onChange={(e) => setTfIncludeUsersIdentities(e.target.checked)}
+                  disabled={tfExporting}
+                />
+                {t('settings:terraform.includeUsersIdentities')}
+              </label>
+              <p className="text-xs text-muted-foreground">{t('settings:terraform.includeUsersIdentitiesHint')}</p>
+              <label className="flex items-center gap-2 text-sm text-secondary-foreground">
+                <input
+                  type="checkbox"
+                  className="rounded border-subtle bg-muted text-primary"
+                  checked={tfIncludeSystemSecrets}
+                  onChange={(e) => setTfIncludeSystemSecrets(e.target.checked)}
+                  disabled={tfExporting}
+                />
+                {t('settings:terraform.includeSystemSecrets')}
+              </label>
+              <p className="text-xs text-muted-foreground">{t('settings:terraform.includeSystemSecretsHint')}</p>
+            </div>
+            <button className="btn-primary" type="button" onClick={handleTfExport} disabled={tfExporting}>
+              {tfExporting ? t('settings:terraform.exporting') : t('settings:terraform.button')}
+            </button>
+            {tfExportMessage && (
+              <p className={`text-sm ${tfExportMessage.startsWith(t('settings:terraform.failed')) || tfExportMessage.startsWith(t('common:errors.saveFailed')) ? 'text-red-400' : 'text-green-400'}`}>
+                {tfExportMessage}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+            <h2 className="text-lg font-semibold flex items-center gap-2"><Package className="h-5 w-5 text-primary" /> {t('settings:backup.title')}</h2>
+            <p className="text-sm text-muted-foreground">
+              {t('settings:backup.description')}
+            </p>
+
+            <div className="border-t border-border pt-4 space-y-4">
+              <h3 className="text-sm font-semibold flex items-center gap-2"><Download className="h-4 w-4 text-primary" /> {t('settings:backup.export.title')}</h3>
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-sm text-secondary-foreground">
+                  <input
+                    type="checkbox"
+                    className="rounded border-subtle bg-muted text-primary"
+                    checked={exportSecrets}
+                    onChange={(e) => setExportSecrets(e.target.checked)}
+                    disabled={exporting}
+                  />
+                  {t('settings:backup.export.exportSecrets')}
+                </label>
+                <label className="flex items-center gap-2 text-sm text-secondary-foreground">
+                  <input
+                    type="checkbox"
+                    className="rounded border-subtle bg-muted text-primary"
+                    checked={exportMetrics}
+                    onChange={(e) => setExportMetrics(e.target.checked)}
+                    disabled={exporting}
+                  />
+                  {t('settings:backup.export.exportMetrics')}
+                </label>
+              </div>
+              <div>
+                <label className="label">{t('settings:backup.export.passwordLabel')}</label>
+                <input
+                  type="password"
+                  className="input w-full"
+                  value={exportPassword}
+                  onChange={(e) => setExportPassword(e.target.value)}
+                  placeholder={t('settings:backup.export.passwordPlaceholder')}
+                  disabled={exporting}
+                />
+              </div>
+              <button className="btn-primary" type="button" onClick={handleExport} disabled={exporting}>
+                {exporting ? t('settings:backup.export.exporting') : t('settings:backup.export.button')}
+              </button>
+              {exportMessage && (
+                <p className={`text-sm ${exportMessage.startsWith(t('settings:backup.export.failed')) || exportMessage.startsWith(t('common:errors.saveFailed')) ? 'text-red-400' : 'text-green-400'}`}>
+                  {exportMessage}
+                </p>
+              )}
+            </div>
+
+            <div className="border-t border-border pt-4 space-y-4">
+              <h3 className="text-sm font-semibold flex items-center gap-2"><Upload className="h-4 w-4 text-primary" /> {t('settings:backup.restore.title')}</h3>
+              <div>
+                <label className="label">{t('settings:backup.restore.fileLabel')}</label>
+                <div className="flex items-center gap-2">
+                  <label className={`btn-secondary cursor-pointer flex items-center gap-2 ${restoring ? 'opacity-50 pointer-events-none' : ''}`}>
+                    <FileArchive className="w-4 h-4" />
+                    {t('settings:backup.restore.chooseFile')}
+                    <input
+                      type="file"
+                      accept=".zip,application/zip,application/octet-stream"
+                      className="hidden"
+                      onChange={(e) => setRestoreFile(e.target.files?.[0] || null)}
+                      disabled={restoring}
+                    />
+                  </label>
+                  {restoreFile && (
+                    <span className="text-sm text-muted-foreground truncate max-w-xs">{restoreFile.name}</span>
+                  )}
+                </div>
+              </div>
+              <div>
+                <label className="label">{t('settings:backup.restore.passwordLabel')}</label>
+                <input
+                  type="password"
+                  className="input w-full"
+                  value={restorePassword}
+                  onChange={(e) => setRestorePassword(e.target.value)}
+                  placeholder={t('settings:backup.restore.passwordPlaceholder')}
                   disabled={restoring}
                 />
-              </label>
-              {restoreFile && (
-                <span className="text-sm text-muted-foreground truncate max-w-xs">{restoreFile.name}</span>
+              </div>
+              <button className="btn-secondary" type="button" onClick={handleRestoreClick} disabled={restoring || !restoreFile}>
+                {restoring ? t('settings:backup.restore.restoring') : t('settings:backup.restore.button')}
+              </button>
+              {restoreMessage && (
+                <p className={`text-sm ${restoreMessage.startsWith(t('settings:backup.restore.failed')) || restoreMessage.startsWith(t('common:errors.saveFailed')) ? 'text-red-400' : 'text-green-400'}`}>
+                  {restoreMessage}
+                </p>
               )}
             </div>
           </div>
-          <div>
-            <label className="label">{t('settings:backup.restore.passwordLabel')}</label>
-            <input
-              type="password"
-              className="input w-full"
-              value={restorePassword}
-              onChange={(e) => setRestorePassword(e.target.value)}
-              placeholder={t('settings:backup.restore.passwordPlaceholder')}
-              disabled={restoring}
-            />
-          </div>
-          <button className="btn-secondary" type="button" onClick={handleRestoreClick} disabled={restoring || !restoreFile}>
-            {restoring ? t('settings:backup.restore.restoring') : t('settings:backup.restore.button')}
-          </button>
-          {restoreMessage && (
-            <p className={`text-sm ${restoreMessage.startsWith(t('settings:backup.restore.failed')) || restoreMessage.startsWith(t('common:errors.saveFailed')) ? 'text-red-400' : 'text-green-400'}`}>
-              {restoreMessage}
-            </p>
-          )}
         </div>
       </div>
 
@@ -747,6 +753,6 @@ export default function SystemSettings() {
           </div>
         </div>
       </Modal>
-    </div>
+    </>
   )
 }
