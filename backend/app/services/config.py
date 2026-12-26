@@ -490,6 +490,21 @@ def has_unapplied_changes(db: Session) -> bool:
     return _config_status_data(db)[0]
 
 
+def flag_outdated_config(db: Session) -> None:
+    """When the API starts: show the live angie.conf as unapplied if this
+    version generates another one.
+
+    Only an Apply writes it, so after an upgrade the proxy keeps what the
+    version before generated, and the counters do not know that it is outdated.
+    """
+    path = get_settings().ANGIE_CONFIG_PATH
+    if not os.path.exists(path) or get_config_status(db):
+        return
+    if _artifact_texts_differ("angie.conf", _read_current_config(path), generate_config(db)):
+        logger.warning("The live Angie config is from another version of coreX; apply the configuration to update it")
+        invalidate_config_status()
+
+
 def apply_unless_pending(
     db: Session, pending: bool, undo: Callable[[], None], *, created_by: str | None, comment: str,
 ) -> tuple[bool, str | None]:

@@ -55,3 +55,36 @@ def test_generation_survives_process_style_reread(db):
     assert config_service.get_config_status(db) is False
     config_service.invalidate_config_status()
     assert config_service.get_config_status(db) is True
+
+
+@pytest.fixture
+def live_config(monkeypatch, tmp_path):
+    path = tmp_path / "angie.conf"
+    monkeypatch.setattr(config_service.get_settings(), "ANGIE_CONFIG_PATH", str(path))
+    return path
+
+
+def test_an_upgrade_that_changes_the_config_shows_it_as_unapplied(db, live_config):
+    """Before, coreX kept Page Protect events off Angie's stdout if there was a
+    log sink. The proxy did so until the next Apply, and nobody was told."""
+    live_config.write_text(config_service.generate_config(db).replace("if=$cx_log_write;", "if=$cx_log_stdout;"))
+    config_service.flag_outdated_config(db)
+    assert config_service.get_config_status(db) is True
+
+
+def test_a_restart_without_an_upgrade_leaves_the_config_applied(db, live_config):
+    live_config.write_text(config_service.generate_config(db))
+    config_service.flag_outdated_config(db)
+    assert config_service.get_config_status(db) is False
+
+
+def test_a_new_install_has_no_outdated_config(db, live_config):
+    config_service.flag_outdated_config(db)
+    assert config_service.get_config_status(db) is False
+
+
+def test_an_outdated_config_is_not_marked_again_while_changes_are_pending(db, live_config):
+    live_config.write_text("from an older version")
+    config_service.invalidate_config_status()
+    config_service.flag_outdated_config(db)
+    assert config_service._read_generation() == 1

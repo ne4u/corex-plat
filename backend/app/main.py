@@ -237,6 +237,13 @@ async def lifespan(app: FastAPI):
             write_vector_config(db, restart=False, only_if_missing=True)
         except Exception as _v_exc:
             logging.getLogger(__name__).warning("vector.toml startup write failed: %s", _v_exc)
+        try:
+            from .services.config import flag_outdated_config
+
+            flag_outdated_config(db)
+        except Exception as _c_exc:
+            db.rollback()
+            logging.getLogger(__name__).warning("Could not compare the live Angie config: %s", _c_exc)
         migrate_cert_bundles(db)
         # proxy_cache zones live inside angie.conf — no separate disk-cache
         # artifact to seed (the Varnish VCL path this replaces required a
