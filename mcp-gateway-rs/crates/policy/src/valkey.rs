@@ -505,6 +505,7 @@ mod tests {
     use crate::sessions::SessionStore;
     use std::collections::HashMap;
     use std::sync::Arc;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Minimal RESP server: parses command arrays, answers from an in-memory
@@ -518,6 +519,8 @@ mod tests {
         zsets: FakeZsets,
         scripts_loaded: Arc<parking_lot::Mutex<bool>>,
         log: Arc<parking_lot::Mutex<Vec<Vec<String>>>>,
+        /// How long every answer takes.
+        delay: Arc<parking_lot::Mutex<Duration>>,
     }
 
     async fn spawn_fake() -> (ValkeyClient, Fake) {
@@ -528,11 +531,13 @@ mod tests {
             zsets: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             scripts_loaded: Arc::new(parking_lot::Mutex::new(false)),
             log: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            delay: Arc::default(),
         };
         let store = fake.store.clone();
         let zsets = fake.zsets.clone();
         let scripts_loaded = fake.scripts_loaded.clone();
         let log = fake.log.clone();
+        let delay = fake.delay.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
@@ -542,6 +547,7 @@ mod tests {
                 let zsets = zsets.clone();
                 let scripts_loaded = scripts_loaded.clone();
                 let log = log.clone();
+                let delay = delay.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut tmp = [0u8; 16384];
@@ -555,6 +561,8 @@ mod tests {
                             buf.drain(..used);
                             log.lock().push(cmd.clone());
                             let resp = respond(&cmd, &store, &zsets, &scripts_loaded);
+                            let wait = *delay.lock();
+                            tokio::time::sleep(wait).await;
                             if socket.write_all(&resp).await.is_err() {
                                 return;
                             }
@@ -777,6 +785,17 @@ mod tests {
                 m.insert(arg(1).to_string(), next.to_string());
                 format!(":{next}\r\n").into_bytes()
             }
+            // One batch with every match of a `prefix*` pattern.
+            "SCAN" => {
+                let prefix = arg(3).trim_end_matches('*');
+                let keys: Vec<String> = store
+                    .lock()
+                    .keys()
+                    .filter(|k| k.starts_with(prefix))
+                    .cloned()
+                    .collect();
+                [b"*2\r\n$1\r\n0\r\n".to_vec(), resp_bulk_array(&keys)].concat()
+            }
             "EXPIRE" => b":1\r\n".to_vec(),
             "DEL" => {
                 let n = if store.lock().remove(arg(1)).is_some() {
@@ -803,6 +822,33 @@ mod tests {
             score,
             member,
         );
+    }
+
+    /// `/status` asks for the count: were it to wait, the gateway would look
+    /// down whenever Valkey is slow.
+    #[tokio::test]
+    async fn a_slow_valkey_does_not_hold_up_the_session_count() {
+        let (client, fake) = spawn_fake().await;
+        seed(&fake, "sess:a", "{}");
+        seed(&fake, "sess:b", "{}");
+        client.fixed_window("connect", 1, 60).await.unwrap();
+        *fake.delay.lock() = Duration::from_millis(1500);
+        let store = SessionStore::new(Some(client));
+
+        let first = tokio::time::timeout(Duration::from_secs(1), store.active_count()).await;
+        assert_eq!(first, Ok(0), "nothing was counted yet");
+
+        // The count went on without its caller.
+        let counted = async {
+            while store.active_count().await != 2 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), counted)
+            .await
+            .expect("the count finishes");
+        let scans = fake.log.lock().iter().filter(|c| c[0] == "SCAN").count();
+        assert_eq!(scans, 1, "only one count runs at a time");
     }
 
     #[tokio::test]
