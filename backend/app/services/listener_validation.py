@@ -216,6 +216,11 @@ def _reserved_ports(db: Session) -> dict[int, str]:
             ports[int(port)] = "the receiver for configuration updates"
     if get_multi_replica_servers(db):
         ports[settings.MCP_UPSTREAM_PORT] = "MCP servers with replicas"
+    # Without containers, the other services share the network with Angie.
+    for entry in settings.COREX_HOST_PORTS.split(","):
+        port, _, name = entry.strip().partition("=")
+        if port.isdigit():
+            ports[int(port)] = f"coreX ({name or 'another service'})"
     return ports
 
 

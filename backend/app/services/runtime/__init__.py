@@ -10,6 +10,7 @@ Selects the appropriate ``RuntimeBackend`` implementation based on the
     3. Else → ``none`` (graceful degradation).
 - ``docker``: use the Docker SDK.
 - ``kubernetes``: use the Kubernetes API.
+- ``host``: ask ``bare-host/corex-host.py`` (services without containers).
 - ``none``: no runtime (all operations return unavailable; callers fall
   back to local binaries where applicable).
 
@@ -106,6 +107,10 @@ def get_runtime() -> RuntimeBackend:
         from .kubernetes_runtime import KubernetesRuntime
 
         return KubernetesRuntime()
+    elif mode == "host":
+        from .host_runtime import HostRuntime
+
+        return HostRuntime()
     else:
         logger.info("Using null runtime backend (no container management)")
         return _NullRuntime()

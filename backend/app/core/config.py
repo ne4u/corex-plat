@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # /etc/angie/.htpasswd when both are set).
     ANGIE_STATS_USER: str = ""
     ANGIE_STATS_PASS: str = ""
+    # `listen` address of Angie's status server. Containers only publish it on
+    # request; without a container network it must be 127.0.0.1:8404.
+    ANGIE_STATS_LISTEN: str = "8404"
 
     # Unified policy agent (replaces coraza-spoa)
     POLICY_AGENT_CONFIG_PATH: str = "data/policy-agent.json"
@@ -442,6 +445,7 @@ class Settings(BaseSettings):
     # Vector log pipeline (managed vector.dev sidecar/service)
     VECTOR_CONFIG_PATH: str = "data/vector/vector.toml"  # generated config on the shared haproxy data volume
     VECTOR_SYSLOG_TARGET: str = "vector:601"  # Angie `access_log syslog:server=<target>` host:port. Helm overrides to 127.0.0.1:601 (same-pod sidecar). nginx-family syslog is UDP; Vector's corex_syslog source listens on UDP to match.
+    VECTOR_SYSLOG_LISTEN: str = "0.0.0.0:601"  # where Vector's corex_syslog source listens; 127.0.0.1:601 without a container network
     VECTOR_SECRETS_KEY: str | None = None  # Fernet key material for vector sink secrets; falls back to SECRET_KEY
     VECTOR_CONTAINER_NAME: str = "vector"  # container name/compose service for the vector sidecar
     VECTOR_CONTAINER_CONFIG_PATH: str = (
@@ -454,8 +458,13 @@ class Settings(BaseSettings):
     #   auto       → detect at startup (K8s SA token → kubernetes, docker.sock → docker, else none)
     #   docker     → use the Docker SDK (docker.from_env) — the traditional compose path
     #   kubernetes → use the Kubernetes API (in-cluster config) — the Helm chart path
+    #   host       → ask bare-host/corex-host.py, which runs the services without containers
     #   none       → graceful degradation (no exec/logs/restart; falls back to local haproxy -c)
     COREX_RUNTIME: str = "auto"
+    # Host runtime only: the control socket, and the ports that other coreX
+    # services use on the network they share with Angie ("3000=web UI,...").
+    COREX_HOST_SOCKET: str = "/run/corex/control.sock"
+    COREX_HOST_PORTS: str = ""
     # Kubernetes-only settings (read only when COREX_RUNTIME=kubernetes).
     # Set via the downward API in the Helm chart Pod spec.
     COREX_POD_NAME: str = ""

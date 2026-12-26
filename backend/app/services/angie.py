@@ -184,6 +184,12 @@ def _syslog_target() -> str:
     return target or "vector:601"
 
 
+def _status_listen() -> str:
+    """`ANGIE_STATS_LISTEN` for the status server, without anything that could
+    end the directive."""
+    return re.sub(r"[^A-Za-z0-9_.\-:\[\]]", "", str(settings.ANGIE_STATS_LISTEN or "")) or "8404"
+
+
 def _is_ip_literal(address: str) -> bool:
     try:
         ipaddress.ip_address(str(address).strip("[]"))
@@ -4726,7 +4732,7 @@ def generate_status_server(ctx: _GenCtx, db: Session) -> str:
     # would otherwise inherit the http-level access_log and flood Live Logs.
     # Purge locations keep logging: they are rare, operator-initiated writes.
     return _block("server", "\n".join([
-        "listen  8404;",
+        f"listen  {_status_listen()};",
         "server_name  _;",
         "status_zone  corex_status;",
         _block("location /status/", "\n".join(["access_log  off;", *auth, "api /status/;"])),
@@ -5468,7 +5474,8 @@ def preflight_quic_bpf() -> None:
     from .runtime import get_runtime
 
     hint = ("Grant them to the Angie container (`cap_add: [NET_ADMIN, PERFMON, BPF]` in "
-            "docker-compose, or SYS_ADMIN where the seccomp profile requires it) or turn off "
+            "docker-compose, or SYS_ADMIN where the seccomp profile requires it; without "
+            "containers, ANGIE_EXTRA_CAPS=NET_ADMIN,PERFMON,BPF in .env) or turn off "
             "QUIC connection steering (angie_quic_bpf).")
     ec, out = get_runtime().dataplane_exec(["cat", "/proc/1/status"])
     if ec != 0:

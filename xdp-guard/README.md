@@ -129,6 +129,19 @@ docker compose stop xdp-guard
 docker compose run --rm xdp-guard detach --purge
 ```
 
+With Podman, run this while the container is running:
+
+```bash
+podman exec xdp-guard xdp-guard detach --purge
+```
+
+On a bare host (`install.sh --target bare`), `uninstall` does it for you. To
+remove only the program:
+
+```bash
+/opt/corex_manager/corex-host exec xdp-guard -- xdp-guard detach --purge
+```
+
 Without `--purge` the maps and their entries are kept. A reboot also removes
 everything. Then take the settings out of `.env`, so that it is not started
 again.

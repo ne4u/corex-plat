@@ -82,9 +82,9 @@ sudo ./corex-install.sh
 ```
 
 To remove an installation, run `uninstall` against the same installation root.
-This is destructive: after confirmation it removes the Compose or Swarm
-deployment, named volumes, `.env`, secrets, backups, certificates, persistent data, and the
-installation root. Docker images and operating-system packages are left intact.
+This is destructive: after confirmation it removes the deployment, named volumes,
+`.env`, secrets, backups, certificates, persistent data, and the installation
+root. Docker images and operating-system packages are left intact.
 
 ```bash
 sudo ./corex-install.sh uninstall
@@ -102,6 +102,19 @@ Log in with username `admin`. If you did not provide `ADMIN_PASSWORD` before
 the first install, the installer writes a generated password to the root-only
 `/opt/corex_manager/initial-admin-password` file. Change it after first login
 and remove that file.
+
+### Without Docker
+
+The installer also supports Podman, and Linux hosts without a container engine
+(Ubuntu, Debian, Fedora, Oracle Linux, SUSE and Alpine):
+
+```bash
+sudo ./corex-install.sh install --target podman
+sudo ./corex-install.sh install --target bare
+```
+
+See [Podman](deploy.md#podman-behavior) and [bare host](deploy.md#bare-host-behavior)
+for what each one needs.
 
 ## Development Setup
 
@@ -159,8 +172,10 @@ cd frontend && npm test        # frontend
 ├── mcp-server/         # MCP server for AI-driven management
 ├── mcp-gateway-rs/     # multi-tenant MCP gateway (Rust)
 ├── shared/             # code shared between backend and gateway
+├── bare-host/          # runs the images as host services (install.sh --target bare)
 ├── deploy.py           # selective-rebuild deploy script (see deploy.md)
 ├── docker-compose.yml
+├── docker-compose.podman.yml  # additions for Podman
 └── k8s/                # Helm chart for Kubernetes deployment (see k8s/README.md)
 ```
 
