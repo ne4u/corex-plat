@@ -74,6 +74,10 @@ and run:
 sudo ./corex-install.sh update
 ```
 
+The installer warns you if it differs from the one in the version it installs.
+Each install and update also puts the matching installer at
+`/opt/corex_manager/corex-install.sh`.
+
 `upgrade` is an alias for `update`. If you omit the command entirely, the
 installer detects whether `/opt/corex_manager` already contains an installation
 and chooses install or update automatically:

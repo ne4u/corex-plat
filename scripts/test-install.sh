@@ -651,6 +651,63 @@ test_prebuilt_pulls_instead_of_building() {
     fi
 }
 
+# Every other test passes the commit. Here the installer asks GitHub, which
+# answers with the whole diff of a commit unless only its ID is requested.
+test_resolves_the_commit_of_a_ref() {
+    local install_dir="$TMP_ROOT/install-resolve" shim_dir="$TMP_ROOT/shim-resolve" \
+        run_log="$TMP_ROOT/resolve.log" real_curl rc
+
+    real_curl=$(command -v curl) || fail "curl is required for this test"
+    mkdir -p "$shim_dir"
+    cat >"$shim_dir/curl" <<'SHIM'
+#!/usr/bin/env bash
+case " $* " in
+    *" https://api.github.com/repos/ne4u/corex-plat/commits/feature%2Flarge "*) ;;
+    *" https://api.github.com/"*) exit 22 ;;
+    *) exec "$TEST_REAL_CURL" "$@" ;;
+esac
+if [ -n "${TEST_ANSWER:-}" ]; then
+    printf '%s\n' "$TEST_ANSWER"
+elif [[ "$*" == *"application/vnd.github.sha"* ]]; then
+    printf '%s' "$TEST_SHA"
+else
+    printf '{\n  "sha": "%s",\n  "patch": "%01000000d"\n}\n' "$TEST_SHA" 0
+fi
+SHIM
+    chmod +x "$shim_dir/curl"
+
+    # Runs the installer with a ref (and the answer of GitHub) in place of a commit.
+    install_ref() {
+        env -u COREX_COMMIT PATH="$shim_dir:$PATH" TEST_REAL_CURL="$real_curl" TEST_SHA="$TEST_COMMIT" \
+            TEST_ANSWER="${2:-}" COREX_REF="$1" COREX_ARCHIVE_URL="file://$ARCHIVE" \
+            "$REPO_ROOT/install.sh" install --path "$install_dir" --no-deploy >"$run_log" 2>&1 && rc=0 || rc=$?
+    }
+
+    install_ref feature/large
+    [ "$rc" -eq 0 ] || {
+        cat "$run_log" >&2
+        fail "install of a ref with a large commit stopped with exit code $rc"
+    }
+    assert_env_value COMMIT "$TEST_COMMIT" "$install_dir/.corex-install-state"
+    assert_env_value REF feature/large "$install_dir/.corex-install-state"
+
+    rm -rf "$install_dir"
+    install_ref missing
+    if [ "$rc" -ne 1 ] || ! grep -q "^Error: unable to resolve ref 'missing'" "$run_log"; then
+        cat "$run_log" >&2
+        fail "no error for a ref that does not exist"
+    fi
+
+    # For example the sign-in page of a proxy.
+    install_ref feature/large "<html>$(printf '%0500d' 0)"
+    if [ "$rc" -ne 1 ] || ! grep -q "^Error: resolved commit is invalid: '<html>0*'$" "$run_log"; then
+        cat "$run_log" >&2
+        fail "no error for an answer that is not a commit"
+    fi
+    [ "$(wc -c <"$run_log")" -lt 300 ] || fail "the error repeats the whole answer"
+    [ ! -e "$install_dir/.env" ] || fail "an installation was created without a commit"
+}
+
 # A slow step must not look hung to a person, and must not fill a log file with
 # control characters.
 test_slow_steps_show_a_spinner() {
@@ -1638,6 +1695,44 @@ test_podman_and_bare_check_the_host() {
     [ ! -e "$install_dir" ] || fail "a rejected install left files at the installation root"
 }
 
+# The installer says so if it is not the one that belongs to the source it installs.
+test_outdated_installer_is_reported() {
+    local install_dir="$TMP_ROOT/install-outdated" run_log="$TMP_ROOT/outdated.log" old="$TMP_ROOT/old-install.sh"
+    local warning='^Warning: this installer may be out of date: it differs from the one in main\.'
+    local next="^  Installer:    use $install_dir/corex-install.sh from now on"
+
+    { cat "$REPO_ROOT/install.sh"; printf '# an older version\n'; } >"$old"
+    chmod +x "$old"
+    run_old() {
+        COREX_COMMIT="$TEST_COMMIT" COREX_ARCHIVE_URL="file://$ARCHIVE" \
+            "$@" --path "$install_dir" --no-deploy >"$run_log" 2>&1 || {
+            cat "$run_log" >&2
+            fail "an outdated installer did not finish: $*"
+        }
+    }
+
+    # A downloaded copy stays as it is, so point to the one that is kept up to date.
+    run_old "$old" install
+    grep -q "$warning The install continues\." "$run_log" || fail "no warning about an outdated installer"
+    grep -Fxq "  curl -fsSL https://raw.githubusercontent.com/ne4u/corex-plat/$TEST_COMMIT/install.sh -o corex-install.sh" \
+        "$run_log" || fail "no command to download the current installer"
+    grep -q "$next" "$run_log" || fail "no hint to use the installed copy"
+    cmp -s "$install_dir/corex-install.sh" "$REPO_ROOT/install.sh" || fail "the installed copy is not the current one"
+
+    # The installed copy replaces itself.
+    cp "$old" "$install_dir/corex-install.sh"
+    run_old "$install_dir/corex-install.sh" update
+    grep -q "$warning The update continues\." "$run_log" || fail "no warning about an outdated installed copy"
+    ! grep -q "$next" "$run_log" || fail "the hint names the copy that was running"
+
+    run_old "$install_dir/corex-install.sh" update
+    ! grep -q 'out of date' "$run_log" || fail "a warning about the current installer"
+    # Without a file there is nothing to compare.
+    # shellcheck disable=SC2016
+    run_old bash -c 'bash -s -- "$@" <"$0"' "$old" update
+    ! grep -q 'out of date' "$run_log" || fail "a warning about an installer without a file"
+}
+
 # An update replaces the copy at the installation root, also while that copy runs.
 test_update_from_the_installed_copy() {
     local install_dir="$TMP_ROOT/install-own-copy" run_log="$TMP_ROOT/own-copy.log" copy
@@ -1685,6 +1780,7 @@ test_target_changes_are_refused() {
 make_archive
 test_postgres_image_matches_compose_files
 test_fresh_install
+test_resolves_the_commit_of_a_ref
 test_data_dir_fresh_install
 test_data_dir_must_work_for_containers
 test_summary_shows_host_address
@@ -1707,6 +1803,7 @@ test_enable_xdp_install
 test_staged_xdp_warns_on_unsupported_docker
 test_enable_xdp_update_keeps_settings
 test_enable_xdp_rejects_unsupported_hosts
+test_outdated_installer_is_reported
 test_update_from_the_installed_copy
 test_podman_lifecycle
 test_bare_lifecycle
