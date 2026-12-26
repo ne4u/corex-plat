@@ -171,7 +171,7 @@ rule in the UI, decides what becomes of it:
 | `allow` | gets through, logged as `pass` | the same |
 | `log` | as `allow`, and counts towards `waf` and profile rate limits | as `allow` |
 | `redirect` | 302 to `redirect_url`; without one, denied | the same |
-| `challenge` | challenge page; once solved, as `log` | denied |
+| `challenge` | challenge page; once solved, as `allow` | denied |
 
 The profile's `status` (400 to 599) replaces the 403 of what a rule denies. A
 rule that names another status keeps its own.

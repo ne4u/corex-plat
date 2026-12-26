@@ -2512,11 +2512,14 @@ impl PolicyAgent {
                 Err(unchecked) => return attach_risk(*unchecked),
             };
             if v.action != "allow" {
-                if *rt.waf.on_match(req) != OnMatch::Allow {
+                v = self.waf_denied(rt, req, v).await;
+                let stopped = v.action != "allow";
+                // Not for who solved the challenge: the limit would refuse
+                // what the challenge just let through.
+                if stopped || *rt.waf.on_match(req) == OnMatch::Log {
                     self.count_waf_deny(req, rt, listener, armor_data.as_ref(), &rate_who);
                 }
-                v = self.waf_denied(rt, req, v).await;
-                if v.action != "allow" {
+                if stopped {
                     return attach_risk(v);
                 }
             }
@@ -2546,7 +2549,8 @@ impl PolicyAgent {
         attach_risk(v)
     }
     /// Feed `waf`-type rate-limit and per-profile WafRule-rate counters
-    /// on a WAF deny (sc-inc-gpc0/gpc1 `if coraza.action=deny` parity).
+    /// on a WAF deny (sc-inc-gpc0/gpc1 `if coraza.action=deny` parity), and
+    /// on what the `log` action lets through.
     fn count_waf_deny(
         &self,
         req: &Request,
@@ -4939,7 +4943,8 @@ mod tests {
                 "redirect_nowhere_429": profile("redirect", json!({"status": 429})),
                 "challenge_429": profile("challenge", json!({"status": 429})),
                 "allow_limited": profile("allow", limit.clone()),
-                "log_limited": profile("log", limit),
+                "log_limited": profile("log", limit.clone()),
+                "challenge_limited": profile("challenge", limit),
             },
         }))
         .unwrap();
@@ -5147,28 +5152,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_log_action_counts_towards_rate_limits() {
+    async fn what_the_waf_stops_or_only_logs_counts_towards_rate_limits() {
         let path = events_path();
-        let agent = waf_actions_agent(None, &path);
-        for (profile, limited) in [("allow_limited", false), ("log_limited", true)] {
+        let agent = waf_actions_agent(Some(valkey_with_a_solved_challenge().await), &path);
+        for (profile, cookie, limited) in [
+            ("allow_limited", "", false),
+            ("log_limited", "", true),
+            // The visitor solved it: every further match gets through, too.
+            ("challenge_limited", "_cv=solved", false),
+            ("challenge_limited", "", true),
+        ] {
+            let request = |uri: &str| {
+                let mut req = waf_req(http_request(), profile, uri);
+                req.headers.insert("cookie".into(), vec![cookie.to_string().into()]);
+                req
+            };
             for _ in 0..4 {
-                agent.handle(&waf_req(http_request(), profile, "/?q=evil")).await;
+                agent.handle(&request("/?q=evil")).await;
             }
-            let v = agent.handle(&waf_req(http_request(), profile, "/")).await;
-            assert_eq!(v.status, limited.then_some(429), "{profile}: {v:?}");
+            let v = agent.handle(&request("/")).await;
+            assert_eq!(v.status, limited.then_some(429), "{profile} {cookie}: {v:?}");
         }
         std::fs::remove_file(&path).ok();
     }
 
-    /// A Valkey that knows one solved challenge.
-    async fn valkey_with_a_solved_challenge(token: &str, binding: String) -> String {
+    /// A Valkey that knows one solved challenge: the cookie `_cv=solved` of
+    /// [`http_request`]'s visitor.
+    async fn valkey_with_a_solved_challenge() -> String {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        let key = format!("cap:_cv:{token}");
+        let key = "cap:_cv:solved";
+        let binding: String = <sha2::Sha256 as sha2::Digest>::digest(b"192.0.2.1\n\n")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .take(16)
+            .collect();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("redis://{}/0", listener.local_addr().unwrap());
         tokio::spawn(async move {
             while let Ok((conn, _)) = listener.accept().await {
-                let (key, binding) = (key.clone(), binding.clone());
+                let binding = binding.clone();
                 tokio::spawn(async move {
                     let (read, mut write) = conn.into_split();
                     let mut lines = BufReader::new(read).lines();
@@ -5198,13 +5220,7 @@ mod tests {
     #[tokio::test]
     async fn who_solved_the_challenge_of_a_waf_rule_gets_through() {
         let path = events_path();
-        let binding: String = <sha2::Sha256 as sha2::Digest>::digest(b"192.0.2.1\n\n")
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .take(16)
-            .collect();
-        let valkey = valkey_with_a_solved_challenge("solved", binding).await;
-        let agent = waf_actions_agent(Some(valkey), &path);
+        let agent = waf_actions_agent(Some(valkey_with_a_solved_challenge().await), &path);
         let with = |cookie: &str| {
             let mut req = waf_req(http_request(), "challenge", "/?q=evil");
             req.headers.insert("cookie".into(), vec![format!("_cv={cookie}").into()]);
