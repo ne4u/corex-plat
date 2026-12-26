@@ -119,6 +119,40 @@ def test_hits_24h_counts_metrics(client, db):
     assert packs[pack.id]["hits_24h"] == 2
 
 
+def test_hits_24h_counts_requests_not_rules(client, db):
+    """Nothing stops a request at the first rule of a pack that only detects."""
+    pack = next(p for p in vpatch.load_packs() if len(p.rule_ids) > 1)
+    other = next(p for p in vpatch.load_packs() if p.id != pack.id)
+    first, second = (str(rid) for rid in pack.rule_ids[:2])
+    db.add_all(
+        [
+            WafMetric(action="pass", rule_id=first, unique_id="a"),
+            WafMetric(action="pass", rule_id=second, unique_id="a"),
+            WafMetric(action="pass", rule_id=second, unique_id="b"),
+            WafMetric(action="deny", rule_id=str(other.rule_ids[0]), unique_id="b"),
+        ]
+    )
+    db.commit()
+    hits = {p["id"]: p["hits_24h"] for p in client.get(BASE).json()["packs"] if p["hits_24h"]}
+    assert hits == {pack.id: 2, other.id: 1}
+    assert client.get(f"{BASE}/{pack.id}").json()["hits_24h"] == 2
+
+
+def test_the_policy_agent_knows_which_rules_only_detect(client, db):
+    from app.services import policy_agent
+
+    backend = make_backend(db)
+    here = make_listener(db, backend=backend, name="here", bind_port=80)
+    excluded = make_listener(db, backend=backend, name="excluded", bind_port=81)
+    make_waf_rule(db, listener_id=None)
+    detects, blocks = vpatch.load_packs()[:2]
+    client.put(f"{BASE}/{detects.id}", json={"enabled": True, "mode": "detect", "excluded_listener_ids": [excluded.id]})
+    client.put(f"{BASE}/{blocks.id}", json={"enabled": True, "mode": "block"})
+    profiles = policy_agent._waf_profiles(db)["profiles"]
+    assert profiles[f"listener_{here.id}"]["detect_rules"] == list(detects.rule_ids)
+    assert "detect_rules" not in profiles[f"listener_{excluded.id}"]
+
+
 def test_listeners_without_waf_reported(client, db):
     backend = make_backend(db)
     covered = make_listener(db, backend=backend, name="covered", bind_port=80)

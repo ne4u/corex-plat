@@ -500,6 +500,9 @@ pub struct WafProfile {
     /// Where `redirect` sends the visitor, or the page of a `challenge` if it
     /// is not the usual one.
     pub redirect_url: Option<String>,
+    /// Rules that let through but whose matches belong in the event log: the
+    /// virtual patches that only detect. They have to `log`.
+    pub detect_rules: Vec<u64>,
     /// The WAF rule behind `action`, which the log of a `challenge` names.
     pub rule_id: i64,
     pub rule_name: String,

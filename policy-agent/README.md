@@ -84,7 +84,9 @@ of its own.
 These do hold up the request that needs them:
 
 - The WAF, also with `SecRuleEngine DetectionOnly`: its matches go into the
-  access log with the verdict. `SecRuleEngine Off` costs nothing.
+  access log with the verdict, and what it would have denied into the event
+  log, as do those of virtual patches that only detect. `SecRuleEngine Off`
+  costs nothing.
 - Strict `basic` and `advanced` rate limits: one Valkey call each, for at most
   25ms, also when the connection has to be opened first. Without an answer by
   then the agent's own count decides, and at once while Valkey is away.

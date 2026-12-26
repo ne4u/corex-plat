@@ -885,7 +885,7 @@ def list_vpatches(db: Session = Depends(get_db), user=Depends(get_current_user),
 def get_vpatch(pack_id: str, db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
     pack = _vpatch_or_404(pack_id)
     state = vpatch.load_states(db).get(pack.id)
-    return vpatch.pack_view(pack, state, vpatch.hits_by_rule(db), include_rules=True)
+    return vpatch.pack_view(pack, state, vpatch.hits_by_pack(db), include_rules=True)
 
 
 @router.put("/waf/vpatches/{pack_id}")
@@ -902,7 +902,7 @@ def update_vpatch(
     )
     db.commit()
     db.refresh(state)
-    return vpatch.pack_view(pack, state, vpatch.hits_by_rule(db))
+    return vpatch.pack_view(pack, state, vpatch.hits_by_pack(db))
 
 
 def _select_vpatches(pack_ids: list[str] | None, severities: list[str] | None = None) -> list[vpatch.VpatchPack]:
