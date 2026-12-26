@@ -651,6 +651,63 @@ test_prebuilt_pulls_instead_of_building() {
     fi
 }
 
+# Every other test passes the commit. Here the installer asks GitHub, which
+# answers with the whole diff of a commit unless only its ID is requested.
+test_resolves_the_commit_of_a_ref() {
+    local install_dir="$TMP_ROOT/install-resolve" shim_dir="$TMP_ROOT/shim-resolve" \
+        run_log="$TMP_ROOT/resolve.log" real_curl rc
+
+    real_curl=$(command -v curl) || fail "curl is required for this test"
+    mkdir -p "$shim_dir"
+    cat >"$shim_dir/curl" <<'SHIM'
+#!/usr/bin/env bash
+case " $* " in
+    *" https://api.github.com/repos/ne4u/corex-plat/commits/feature%2Flarge "*) ;;
+    *" https://api.github.com/"*) exit 22 ;;
+    *) exec "$TEST_REAL_CURL" "$@" ;;
+esac
+if [ -n "${TEST_ANSWER:-}" ]; then
+    printf '%s\n' "$TEST_ANSWER"
+elif [[ "$*" == *"application/vnd.github.sha"* ]]; then
+    printf '%s' "$TEST_SHA"
+else
+    printf '{\n  "sha": "%s",\n  "patch": "%01000000d"\n}\n' "$TEST_SHA" 0
+fi
+SHIM
+    chmod +x "$shim_dir/curl"
+
+    # Runs the installer with a ref (and the answer of GitHub) in place of a commit.
+    install_ref() {
+        env -u COREX_COMMIT PATH="$shim_dir:$PATH" TEST_REAL_CURL="$real_curl" TEST_SHA="$TEST_COMMIT" \
+            TEST_ANSWER="${2:-}" COREX_REF="$1" COREX_ARCHIVE_URL="file://$ARCHIVE" \
+            "$REPO_ROOT/install.sh" install --path "$install_dir" --no-deploy >"$run_log" 2>&1 && rc=0 || rc=$?
+    }
+
+    install_ref feature/large
+    [ "$rc" -eq 0 ] || {
+        cat "$run_log" >&2
+        fail "install of a ref with a large commit stopped with exit code $rc"
+    }
+    assert_env_value COMMIT "$TEST_COMMIT" "$install_dir/.corex-install-state"
+    assert_env_value REF feature/large "$install_dir/.corex-install-state"
+
+    rm -rf "$install_dir"
+    install_ref missing
+    if [ "$rc" -ne 1 ] || ! grep -q "^Error: unable to resolve ref 'missing'" "$run_log"; then
+        cat "$run_log" >&2
+        fail "no error for a ref that does not exist"
+    fi
+
+    # For example the sign-in page of a proxy.
+    install_ref feature/large "<html>$(printf '%0500d' 0)"
+    if [ "$rc" -ne 1 ] || ! grep -q "^Error: resolved commit is invalid: '<html>0*'$" "$run_log"; then
+        cat "$run_log" >&2
+        fail "no error for an answer that is not a commit"
+    fi
+    [ "$(wc -c <"$run_log")" -lt 300 ] || fail "the error repeats the whole answer"
+    [ ! -e "$install_dir/.env" ] || fail "an installation was created without a commit"
+}
+
 # A slow step must not look hung to a person, and must not fill a log file with
 # control characters.
 test_slow_steps_show_a_spinner() {
@@ -1685,6 +1742,7 @@ test_target_changes_are_refused() {
 make_archive
 test_postgres_image_matches_compose_files
 test_fresh_install
+test_resolves_the_commit_of_a_ref
 test_data_dir_fresh_install
 test_data_dir_must_work_for_containers
 test_summary_shows_host_address

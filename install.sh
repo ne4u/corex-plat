@@ -767,7 +767,7 @@ url_encode() {
 
 # Sets COMMIT.
 resolve_commit() {
-    local encoded api response sha
+    local encoded api sha
     if [ -n "${COREX_COMMIT:-}" ]; then
         sha="$COREX_COMMIT"
     elif [[ "$REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
@@ -776,12 +776,12 @@ resolve_commit() {
         log_busy "Resolving $REF..."
         encoded=$(url_encode "$REF")
         api="https://api.github.com/repos/${REPO}/commits/${encoded}"
-        response=$(curl -fsSL --retry 3 --retry-delay 2 -H 'Accept: application/vnd.github+json' "$api") \
+        # Only the commit ID. The JSON answer has the whole diff in it, however large.
+        sha=$(curl -fsSL --retry 3 --retry-delay 2 -H 'Accept: application/vnd.github.sha' "$api") \
             || die "unable to resolve ref '$REF' from $REPO"
-        sha=$(printf '%s\n' "$response" | awk -F'"' '/"sha"/ { print $4; exit }')
     fi
 
-    [[ "$sha" =~ ^[0-9a-fA-F]{40}$ ]] || die "resolved commit is invalid: '$sha'"
+    [[ "$sha" =~ ^[0-9a-fA-F]{40}$ ]] || die "resolved commit is invalid: '${sha:0:80}'"
     COMMIT=$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')
 }
 
