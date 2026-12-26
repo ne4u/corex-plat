@@ -176,6 +176,10 @@ rule in the UI, decides what becomes of it:
 | `redirect` | 302 to `redirect_url`; without one, denied | the same |
 | `challenge` | challenge page; once solved, as `allow` | denied |
 
+The access log shows what the WAF said of the request, and of the response only
+if it refused that. The verdict on such a response names its vars `res_waf_*`,
+as Angie keeps the first of two vars with the same name.
+
 The profile's `status` (400 to 599) replaces the 403 of what a rule denies. A
 rule that names another status keeps its own.
 
@@ -197,6 +201,12 @@ request body. The proxy also denies JA4 bans by itself, and with XDP enforcement
 the kernel drops JA4T bans; without it, they need `ja4t_enabled`, as the agent
 only knows the JA4T that the proxy sends. Page Protect reports, beacons and the
 hasher get through a fingerprint ban, but not through an IP ban.
+
+**Beacon script.** A request for Page Protect's beacon script gets a risk score,
+bot fields and `req_fp` in the access log, but no rule, rate limit or WAF check
+applies to it, and Angie serves the script if the agent does not answer within
+50 ms (asked twice). Reports and beacons are not scored: what the log keeps of
+their body fills the verdict's frame.
 
 **Fingerprint fields.** `http.request.ja4h`, `http.request.ja4t`,
 `http.request.h2fp` and `http.request.h3fp` read the xngin NOTIFY keys

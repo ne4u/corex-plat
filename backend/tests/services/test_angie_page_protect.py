@@ -148,16 +148,29 @@ def test_no_beacon_script_when_monitoring_off(db):
 
 
 def test_no_policy_answers_for_the_beacon_script(db):
-    """Not the rules, and not the WAF or a response rule, which look at the
-    response of a request that the rules let through."""
+    """The agent scores the request for the log, but neither it nor its absence
+    can refuse the script, and nothing looks at the response."""
     listener = _listener(db)
     make_waf_rule(db, listener_id=listener.id)
     _enable(db)
     cfg = angie.generate_config(db)
-    assert "xngin_enable  off;" in _location(cfg, "/_cx-assets.js")
-    # The agent reads what is sent there.
-    assert "xngin_enable" not in _location(cfg, "/_cx-assets")
-    assert cfg.count("xngin_enable  off;") == 1
+    script = _location(cfg, "/_cx-assets.js")
+    for line in (
+        "xngin_fail  open;",
+        # Not the 6s of a listener whose bodies or responses are checked.
+        "xngin_timeout  50ms;",
+        # A rate limit's cached deny is for the client's address.
+        'xngin_cache_key  "";',
+        "xngin_head_uninspectable  pass;",
+        "xngin_body_inspect  off;",
+        "xngin_response  off;",
+    ):
+        assert line in script, line
+    # An own list would replace the listener's, which has its ID and name.
+    assert "xngin_var" not in script
+    assert "xngin_enable  off;" not in cfg
+    # What is sent there is checked as before.
+    assert "xngin_fail" not in _location(cfg, "/_cx-assets")
 
 
 @pytest.mark.parametrize("change", [
