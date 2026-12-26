@@ -1809,7 +1809,7 @@
       "paranoiaLevel": "CRS偏执级别（1-4）；更高级别更激进。",
       "inboundAnomalyThreshold": "触发配置操作的入站异常分数。",
       "outboundAnomalyThreshold": "触发操作的出站（响应）异常分数。",
-      "action": "触发规则的默认操作：block、allow、log、redirect、challenge。",
+      "action": "WAF 本应拦截的请求如何处理。block：拒绝请求。allow：放行，仅记录日志。log：与 allow 相同，但会计入速率限制。redirect：将访问者重定向到重定向 URL；如果没有该 URL，则拒绝请求。challenge：访问者必须先通过质询。如果一个监听器有多条 WAF 规则，以第一条为准。",
       "redirectUrl": "当操作为redirect或challenge时将客户端重定向到的URL。",
       "captchaValidSeconds": "挑战会话保持有效的时间。",
       "statusCode": "规则触发且操作使用它时返回的HTTP状态。",

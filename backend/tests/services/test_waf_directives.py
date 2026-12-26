@@ -131,6 +131,34 @@ def test_listeners_without_waf_rules_have_a_profile_too(db):
     assert waf["default_profile"] == "default"
 
 
+def test_the_action_of_a_rule_goes_to_the_policy_agent(db):
+    """It was saved and shown, but nothing sent it: every action blocked."""
+    from app.services import policy_agent
+
+    backend = make_backend(db)
+    listener = make_listener(db, backend=backend)
+    make_server(db, backend.id)
+    rule = make_waf_rule(db, name="shop", listener_id=listener.id, redirect_url="https://example.test/sorry")
+    # The first rule that covers a listener decides, as for its other settings.
+    make_waf_rule(db, name="everywhere", action="redirect")
+
+    def sent(action):
+        rule.action = action
+        db.flush()
+        profile = policy_agent._waf_profiles(db)["profiles"][f"listener_{listener.id}"]
+        assert "SecRuleEngine On" in profile.pop("directives")
+        return profile
+
+    named = {"rule_id": rule.id, "rule_name": "shop"}
+    page = {"redirect_url": "https://example.test/sorry"}
+    # Without an action it blocks, also in an agent that does not know this yet.
+    assert sent("block") == sent(None) == {}
+    assert sent("allow") == {"action": "allow", **named}
+    assert sent("log") == {"action": "log", **named}
+    assert sent("redirect") == {"action": "redirect", **named, **page}
+    assert sent("challenge") == {"action": "challenge", **named, **page}
+
+
 def test_per_listener_directives_no_rules(db):
     assert waf_directives.per_listener_directives(db) == []
 

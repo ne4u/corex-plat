@@ -106,7 +106,7 @@ use crate::modules::risk::CompiledRisk;
 use crate::modules::rules::{src_ip, PreparedAst, RuleEngine, RuleHit, Rules};
 use crate::modules::state::{SharedState, StateEvent};
 use crate::modules::transforms::{self, Transforms};
-use crate::modules::waf::Waf;
+use crate::modules::waf::{self, OnMatch, Waf};
 
 /// HAProxy `http-request tarpit` held the request for `timeout tarpit`
 /// (falling back to the generated 5s `timeout connect`) before denying.
@@ -1598,22 +1598,7 @@ impl PolicyAgent {
             && (!req.body.is_empty() || req.body_truncated || req.headers_truncated)
         {
             if let Some(v) = rt.waf.early(req) {
-                let rules = v
-                    .vars
-                    .iter()
-                    .find(|(k, _)| k == "waf_rules")
-                    .map(|(_, r)| r.clone())
-                    .unwrap_or_default();
-                self.events.record(
-                    req,
-                    "waf",
-                    EvAction::Deny(v.status.unwrap_or(403) as u16),
-                    json!({
-                        "msg": v.reason.clone().unwrap_or_else(|| "waf intervention".into()),
-                        "rule_id": rules.split(',').next().unwrap_or(""),
-                        "matched_rules": rules.as_str(),
-                    }),
-                );
+                self.record_waf(req, EvAction::Deny(v.status.unwrap_or(403) as u16), &v);
                 return Some(finalize(v));
             }
         }
@@ -2522,27 +2507,18 @@ impl PolicyAgent {
         //    feed the `waf`-type rate-limit and profile rate counters
         //    (sc-inc-gpc0/gpc1-on-coraza.action=deny parity).
         if !skip_waf {
-            let v = match self.waf_verdict(rt, req).await {
+            let mut v = match self.waf_verdict(rt, req).await {
                 Ok(v) => v,
                 Err(unchecked) => return attach_risk(*unchecked),
             };
             if v.action != "allow" {
-                let rules = v
-                    .vars
-                    .iter()
-                    .find(|(k, _)| k == "waf_rules")
-                    .map(|(_, r)| r.clone())
-                    .unwrap_or_default();
-                self.events.record(
-                    req,
-                    "waf",
-                    EvAction::Deny(v.status.unwrap_or(403) as u16),
-                    json!({"msg": v.reason.clone().unwrap_or_else(|| "waf intervention".into()),
-                           "rule_id": rules.split(',').next().unwrap_or(""),
-                           "matched_rules": rules.as_str()}),
-                );
-                self.count_waf_deny(req, rt, listener, armor_data.as_ref(), &rate_who);
-                return attach_risk(v);
+                if *rt.waf.on_match(req) != OnMatch::Allow {
+                    self.count_waf_deny(req, rt, listener, armor_data.as_ref(), &rate_who);
+                }
+                v = self.waf_denied(rt, req, v).await;
+                if v.action != "allow" {
+                    return attach_risk(v);
+                }
             }
             // WAF allowed — but a waf-type rate limit may still deny
             // (its counter only trips on past denies).
@@ -2775,6 +2751,89 @@ impl PolicyAgent {
         None
     }
 
+    /// Log what the WAF said about a request or a held response.
+    fn record_waf(&self, req: &Request, action: EvAction, v: &Verdict) {
+        let rules = v
+            .vars
+            .iter()
+            .find(|(k, _)| k == "waf_rules")
+            .map_or("", |(_, rules)| rules.as_str());
+        let unnamed = match req.msg == "http-response" {
+            true => "waf response intervention",
+            false => "waf intervention",
+        };
+        self.events.record(
+            req,
+            "waf",
+            action,
+            json!({
+                "msg": v.reason.as_deref().unwrap_or(unnamed),
+                "rule_id": rules.split(',').next().unwrap_or(""),
+                "matched_rules": rules,
+            }),
+        );
+    }
+
+    /// What becomes of a request or a held response that the WAF denies with
+    /// `v`: the action of its WAF rule decides. After an allow, the checks
+    /// that follow the WAF still run. Boxed, as few requests get here and the
+    /// others should not carry the state for it.
+    fn waf_denied<'a>(
+        &'a self,
+        rt: &'a RuntimeBundle,
+        req: &'a Request,
+        mut v: Verdict,
+    ) -> Answer<'a, Verdict> {
+        Box::pin(async move {
+            // And not the WAF itself, as it failed or did not see all of it.
+            let by_a_rule = v.action == "deny" && v.vars.iter().any(|(k, _)| k == "waf_rules");
+            match rt.waf.on_match(req) {
+                OnMatch::Allow | OnMatch::Log => {
+                    self.record_waf(req, EvAction::Allow, &v);
+                    waf::let_through(v)
+                }
+                OnMatch::Redirect(url) if by_a_rule => {
+                    self.record_waf(req, EvAction::Redirect, &v);
+                    waf::set_waf_action(&mut v, "redirect");
+                    Verdict {
+                        action: "redirect".into(),
+                        status: Some(302),
+                        location: Some(url.clone()),
+                        ..v
+                    }
+                }
+                // Not for a page that gives something away: that the visitor is
+                // no robot does not make it any better.
+                OnMatch::Challenge { rule_id, rule_name, url }
+                    if by_a_rule && req.msg != "http-response" =>
+                {
+                    match rt
+                        .captcha
+                        .challenge_verdict(req, *rule_id, "waf", rule_name, url.as_deref())
+                        .await
+                    {
+                        Challenge::Solved => {
+                            self.record_waf(req, EvAction::Allow, &v);
+                            waf::let_through(v)
+                        }
+                        Challenge::Verdict(mut page) => {
+                            self.record_waf(req, EvAction::Challenge, &v);
+                            waf::set_waf_action(&mut v, "challenge");
+                            page.reason = v.reason;
+                            page.score = v.score;
+                            page.vars.append(&mut v.vars);
+                            *page
+                        }
+                    }
+                }
+                _ => {
+                    self.record_waf(req, EvAction::Deny(v.status.unwrap_or(403) as u16), &v);
+                    v
+                }
+            }
+        })
+    }
+
     /// The WAF's answer, once it has a place for a large body. `Err` is the
     /// answer when it had none in time and rules could have denied the request.
     async fn waf_verdict(&self, rt: &RuntimeBundle, req: &Request) -> Result<Verdict, Box<Verdict>> {
@@ -2937,21 +2996,10 @@ impl PolicyAgent {
             Err(unchecked) => return *unchecked,
         };
         if v.action != "allow" {
-            let rules = v
-                .vars
-                .iter()
-                .find(|(k, _)| k == "waf_rules")
-                .map(|(_, r)| r.clone())
-                .unwrap_or_default();
-            self.events.record(
-                req,
-                "waf",
-                EvAction::Deny(v.status.unwrap_or(403) as u16),
-                json!({"msg": v.reason.clone().unwrap_or_else(|| "waf response intervention".into()),
-                       "rule_id": rules.split(',').next().unwrap_or(""),
-                       "matched_rules": rules.as_str()}),
-            );
-            return v;
+            v = self.waf_denied(rt, req, v).await;
+            if v.action != "allow" {
+                return v;
+            }
         }
         if let Some(deny) = beside(req.body.len(), || self.leak_watch_held(rt, req, listener)) {
             return deny;
@@ -4806,6 +4854,7 @@ mod tests {
                 "default": {"directives": "SecRuleEngine Off"},
                 "on": profile("On"),
                 "detect": profile("DetectionOnly"),
+                "allow": {"directives": format!("{rules}\nSecRuleEngine On"), "action": "allow"},
                 // such a rule makes others deny
                 "detect_some": {"directives": format!("{rules}\n\
                     SecRule REQUEST_URI \"@beginsWith /admin\" \"id:2,phase:1,pass,nolog,ctl:ruleEngine=On\"\n\
@@ -4836,6 +4885,7 @@ mod tests {
             ("large", upload("on", 64 * 1024), Some(503), 5),
             ("detection only", upload("detect", 64 * 1024), None, 1),
             ("detection only, but some", upload("detect_some", 64 * 1024), Some(503), 5),
+            ("nothing is blocked", upload("allow", 64 * 1024), None, 1),
             ("a page that rules read", page("text/html"), Some(503), 5),
             ("an image", page("image/png"), None, 0),
         ] {
@@ -4852,6 +4902,224 @@ mod tests {
             let v = agent.handle(&upload(profile, 64 * 1024)).await;
             assert_eq!((v.status, v.reason, t.elapsed().as_secs()), (None, None, 0), "{profile}");
         }
+    }
+
+    const WAF_PAGE: &str = "https://example.test/sorry";
+
+    /// A WAF profile per action of a WAF rule, all with the same rules.
+    fn waf_actions_agent(valkey: Option<String>, events: &std::path::Path) -> PolicyAgent {
+        let profile = |action: &str, more: serde_json::Value| {
+            let mut p = json!({"action": action, "rule_id": 7, "rule_name": "shop", "directives":
+                "SecRequestBodyAccess On\nSecResponseBodyAccess On\nSecResponseBodyMimeType text/html\n\
+                 SecRule REQUEST_HEADERS:x-tool \"@contains evil\" \"id:1,phase:1,deny,status:403,msg:'tool'\"\n\
+                 SecRule ARGS \"@contains evil\" \"id:2,phase:2,deny,status:403,msg:'args'\"\n\
+                 SecRule RESPONSE_BODY \"@contains secret\" \"id:3,phase:4,deny,status:403,msg:'leak'\"\n\
+                 SecRuleEngine On"});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            p
+        };
+        let limit = json!({"rate_limit": {"events": 2, "window_secs": 60, "key": "src", "action": "block"}});
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "captcha": {"challenge_path": "/captcha", "valkey_url": valkey},
+            "waf_default_profile": "none",
+            "waf_profiles": {
+                "none": {"directives": "SecRuleEngine Off"},
+                "block": profile("block", json!({})),
+                "unknown": profile("explode", json!({})),
+                "allow": profile("allow", json!({})),
+                "log": profile("log", json!({})),
+                "redirect": profile("redirect", json!({"redirect_url": WAF_PAGE})),
+                "redirect_nowhere": profile("redirect", json!({})),
+                "challenge": profile("challenge", json!({})),
+                "allow_limited": profile("allow", limit.clone()),
+                "log_limited": profile("log", limit),
+            },
+        }))
+        .unwrap();
+        PolicyAgent::new(bundle, events.to_str()).unwrap()
+    }
+
+    fn waf_req(mut req: Request, profile: &str, uri: &str) -> Request {
+        let vars = vec![("waf_profile".into(), Value::Str(profile.to_string().into()))];
+        req.fields.insert("vars".into(), Value::Kvl(vars));
+        req.fields.insert("uri".into(), Value::Str(uri.to_string().into()));
+        req
+    }
+
+    fn events_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("pa-waf-{}.log", rand::random::<u64>()))
+    }
+
+    /// The action of a WAF rule never came to the agent, and every one blocked.
+    #[tokio::test]
+    async fn a_waf_rule_does_what_its_action_says() {
+        let path = events_path();
+        let agent = waf_actions_agent(None, &path);
+        let var = |v: &Verdict, name: &str| {
+            let of: Vec<_> = v.vars.iter().filter(|(k, _)| k == name).map(|(_, v)| v.to_string()).collect();
+            assert!(of.len() < 2, "{name} twice: {of:?}");
+            of.first().cloned().unwrap_or_default()
+        };
+        let cases = [
+            ("block", "deny", Some(403), None, "deny", "deny"),
+            ("unknown", "deny", Some(403), None, "deny", "deny"),
+            ("allow", "allow", None, None, "pass", "pass"),
+            ("log", "allow", None, None, "pass", "pass"),
+            ("redirect", "redirect", Some(302), Some(WAF_PAGE), "redirect", "redirect"),
+            ("redirect_nowhere", "deny", Some(403), None, "deny", "deny"),
+            ("challenge", "redirect", Some(302), Some("/captcha?cid="), "challenge", "challenge"),
+        ];
+        for (profile, action, status, location, waf_action, _) in cases {
+            let v = agent.handle(&waf_req(http_request(), profile, "/?q=evil")).await;
+            let said = (v.action.as_str(), v.status, v.location.as_deref());
+            assert_eq!(said, (action, status, location), "{profile}");
+            assert_eq!(var(&v, "waf_action"), waf_action, "{profile}");
+            assert_eq!(var(&v, "waf_rules"), "2", "{profile}");
+            assert_eq!(v.reason.as_deref(), Some("args"), "{profile}");
+            let harmless = agent.handle(&waf_req(http_request(), profile, "/?q=good")).await;
+            assert_eq!((harmless.action.as_str(), harmless.reason), ("allow", None), "{profile}");
+
+            // An upload is refused before it is here, but only to block it.
+            let mut upload = waf_req(http_request(), profile, "/");
+            upload.fields.insert("method".into(), Value::Str("POST".into()));
+            upload.headers.insert("x-tool".into(), vec!["evil".into()]);
+            upload.body = b"a=b".to_vec();
+            let early = agent.early_verdict(&upload).await;
+            assert_eq!(early.is_some(), action == "deny", "{profile}: {early:?}");
+            if early.is_none() {
+                assert_eq!(agent.handle(&upload).await.action, action, "{profile}");
+            }
+
+            // Not a rule but the WAF itself, as it did not see all of it: nobody
+            // gets around that with a challenge.
+            let mut cut = waf_req(http_request(), profile, "/");
+            cut.body = b"a=b".to_vec();
+            cut.body_truncated = true;
+            let v = agent.handle(&cut).await;
+            let passes = ["allow", "log"].contains(&profile);
+            assert_eq!(v.action, if passes { "allow" } else { "deny" }, "{profile}: {v:?}");
+        }
+        let logged: Vec<_> = events_of("waf", &path, 3 * cases.len())
+            .await
+            .iter()
+            .map(|e| [&e["action"], &e["rule_id"]].map(|v| v.as_str().unwrap().to_string()))
+            .collect();
+        let expected: Vec<_> = cases
+            .iter()
+            .flat_map(|(.., event)| {
+                let cut = if *event == "pass" { "pass" } else { "deny" };
+                [[event, "2"], [event, "1"], [cut, ""]].map(|e| e.map(String::from))
+            })
+            .collect();
+        assert_eq!(logged, expected);
+    }
+
+    /// The check of a response runs the request's rules again: the page of a
+    /// request that got through must not be stopped for it.
+    #[tokio::test]
+    async fn the_action_of_a_waf_rule_covers_responses() {
+        let path = events_path();
+        let agent = waf_actions_agent(None, &path);
+        let page = |profile: &str, uri: &str, body: &str| {
+            let mut req = waf_req(http_response(200), profile, uri);
+            req.headers.insert("content-type".into(), vec!["text/html".into()]);
+            req.body = body.as_bytes().to_vec();
+            req
+        };
+        for (profile, of_a_match, leak) in [
+            ("block", "deny", "deny"),
+            ("allow", "allow", "allow"),
+            ("log", "allow", "allow"),
+            ("redirect", "redirect", "redirect"),
+            ("challenge", "allow", "deny"),
+        ] {
+            assert_eq!(agent.handle(&page(profile, "/", "hello")).await.action, "allow", "{profile}");
+            let v = agent.handle(&page(profile, "/?q=evil", "hello")).await;
+            assert_eq!(v.action, of_a_match, "{profile}: {v:?}");
+            let v = agent.handle(&page(profile, "/", "a secret")).await;
+            assert_eq!((v.action.as_str(), v.res_body.is_some()), (leak, false), "{profile}: {v:?}");
+        }
+        let logged: Vec<_> = events_of("waf", &path, 7)
+            .await
+            .iter()
+            .map(|e| format!("{} {}", e["action"].as_str().unwrap(), e["rule_id"].as_str().unwrap()))
+            .collect();
+        // What a request was let through with is in the log since then.
+        assert_eq!(logged, ["deny 2", "deny 3", "pass 3", "pass 3", "redirect 2", "redirect 3", "deny 3"]);
+    }
+
+    #[tokio::test]
+    async fn only_the_log_action_counts_towards_rate_limits() {
+        let path = events_path();
+        let agent = waf_actions_agent(None, &path);
+        for (profile, limited) in [("allow_limited", false), ("log_limited", true)] {
+            for _ in 0..4 {
+                agent.handle(&waf_req(http_request(), profile, "/?q=evil")).await;
+            }
+            let v = agent.handle(&waf_req(http_request(), profile, "/")).await;
+            assert_eq!(v.status, limited.then_some(429), "{profile}: {v:?}");
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// A Valkey that knows one solved challenge.
+    async fn valkey_with_a_solved_challenge(token: &str, binding: String) -> String {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let key = format!("cap:_cv:{token}");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}/0", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((conn, _)) = listener.accept().await {
+                let (key, binding) = (key.clone(), binding.clone());
+                tokio::spawn(async move {
+                    let (read, mut write) = conn.into_split();
+                    let mut lines = BufReader::new(read).lines();
+                    while let Ok(Some(head)) = lines.next_line().await {
+                        let mut words = Vec::new();
+                        for _ in 0..head.trim_start_matches('*').parse().unwrap_or(0) {
+                            let _length = lines.next_line().await;
+                            words.push(lines.next_line().await.ok().flatten().unwrap_or_default());
+                        }
+                        let answer = match words.as_slice() {
+                            [get, asked] if get == "GET" && *asked == key => {
+                                format!("${}\r\n{binding}\r\n", binding.len())
+                            }
+                            [get, _] if get == "GET" => "$-1\r\n".into(),
+                            _ => "+OK\r\n".into(),
+                        };
+                        if write.write_all(answer.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn who_solved_the_challenge_of_a_waf_rule_gets_through() {
+        let path = events_path();
+        let binding: String = <sha2::Sha256 as sha2::Digest>::digest(b"192.0.2.1\n\n")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .take(16)
+            .collect();
+        let valkey = valkey_with_a_solved_challenge("solved", binding).await;
+        let agent = waf_actions_agent(Some(valkey), &path);
+        let with = |cookie: &str| {
+            let mut req = waf_req(http_request(), "challenge", "/?q=evil");
+            req.headers.insert("cookie".into(), vec![format!("_cv={cookie}").into()]);
+            req
+        };
+        let v = agent.handle(&with("made-up")).await;
+        assert_eq!(v.action, "redirect");
+        let cid = v.location.unwrap();
+        assert!(cid.strip_prefix("/captcha?cid=").is_some_and(|cid| !cid.is_empty()), "{cid}");
+        let v = agent.handle(&with("solved")).await;
+        assert_eq!((v.action.as_str(), v.location), ("allow", None));
+        let logged = events_of("waf", &path, 2).await;
+        assert_eq!(logged.iter().map(|e| &e["action"]).collect::<Vec<_>>(), ["challenge", "pass"]);
     }
 
     fn governed_bundle() -> (PolicyBundle, String) {

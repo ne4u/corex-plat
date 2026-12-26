@@ -1809,7 +1809,7 @@
       "paranoiaLevel": "Niveau de paranoïa CRS (1-4) ; les niveaux supérieurs sont plus agressifs.",
       "inboundAnomalyThreshold": "Score d'anomalie entrante qui déclenche l'action configurée.",
       "outboundAnomalyThreshold": "Score d'anomalie sortante (réponse) qui déclenche l'action.",
-      "action": "Action par défaut pour les règles déclenchées : bloquer, autoriser, journaliser, rediriger, défi.",
+      "action": "Ce que devient une requête que le WAF bloquerait. block : elle est refusée. allow : elle passe et est seulement journalisée. log : comme allow, mais elle compte pour les limites de débit. redirect : le visiteur est envoyé vers l'URL de redirection ; sans URL, la requête est refusée. challenge : le visiteur doit d'abord réussir un défi. Si plusieurs règles WAF couvrent un listener, la première décide.",
       "redirectUrl": "URL vers laquelle rediriger le client lorsque l'action est rediriger ou défi.",
       "captchaValidSeconds": "Combien de temps une session de défi reste valide.",
       "statusCode": "Statut HTTP renvoyé lorsqu'une règle se déclenche et que l'action l'utilise.",

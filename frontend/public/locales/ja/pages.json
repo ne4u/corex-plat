@@ -1809,7 +1809,7 @@
       "paranoiaLevel": "CRSパラノイアレベル (1-4); レベルが高いほどより積極的です。",
       "inboundAnomalyThreshold": "設定されたアクションをトリガーするインバウンド異常スコア。",
       "outboundAnomalyThreshold": "アクションをトリガーするアウトバウンド (レスポンス) 異常スコア。",
-      "action": "トリガーされたルールのデフォルトアクション: block、allow、log、redirect、challenge。",
+      "action": "WAFがブロックするはずのリクエストの扱い。block: 拒否します。allow: 通過させ、ログに記録するだけです。log: allowと同じですが、レート制限のカウントに含まれます。redirect: 訪問者をリダイレクトURLに送ります。URLがない場合は拒否します。challenge: 訪問者は先にチャレンジを通過する必要があります。1つのリスナーに複数のWAFルールが該当する場合は、最初のルールで決まります。",
       "redirectUrl": "アクションがredirectまたはchallengeの場合にクライアントをリダイレクトするURL。",
       "captchaValidSeconds": "チャレンジセッションが有効な期間。",
       "statusCode": "ルールがトリガーされアクションがそれを使用する場合に返されるHTTPステータス。",

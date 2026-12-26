@@ -162,6 +162,22 @@ comes from the response NOTIFY, and the agent's own fail-closed 403s
 `SecRuleEngine` is `On`. A response body phase 4 does not inspect is
 not decoded.
 
+The rules only say what they would deny. The profile's `action`, from the WAF
+rule in the UI, decides what becomes of it:
+
+| `action` | Request | Held response |
+|---|---|---|
+| `block`, none or unknown | denied | denied |
+| `allow` | gets through, logged as `pass` | the same |
+| `log` | as `allow`, and counts towards `waf` and profile rate limits | as `allow` |
+| `redirect` | 302 to `redirect_url`; without one, denied | the same |
+| `challenge` | challenge page; once solved, as `log` | denied |
+
+With `allow` and `log` the WAF stops nothing, also when it fails, is too busy or
+did not see all of a request. Other checks still do: the agent denies a request
+whose head or body was cut short, and the proxy refuses bodies over 1 MB unless
+the WAF rule allows large bodies.
+
 ## Bot management
 
 **Request NOTIFY.** `host` is nginx `$host` (the name the request was

@@ -1809,7 +1809,7 @@
       "paranoiaLevel": "CRS 패러노이아 레벨 (1-4); 레벨이 높을수록 더 공격적입니다.",
       "inboundAnomalyThreshold": "구성된 작업을 트리거하는 인바운드 이상 점수입니다.",
       "outboundAnomalyThreshold": "작업을 트리거하는 아웃바운드 (응답) 이상 점수입니다.",
-      "action": "트리거된 규칙의 기본 작업: block, allow, log, redirect, challenge.",
+      "action": "WAF가 차단할 요청을 어떻게 처리할지 정합니다. block: 거부합니다. allow: 통과시키고 로그에만 남깁니다. log: allow와 같지만 속도 제한 횟수에 포함됩니다. redirect: 방문자를 리디렉션 URL로 보냅니다. URL이 없으면 거부합니다. challenge: 방문자가 먼저 챌린지를 통과해야 합니다. 하나의 리스너에 여러 WAF 규칙이 적용되면 첫 번째 규칙이 결정합니다.",
       "redirectUrl": "작업이 redirect 또는 challenge일 때 클라이언트를 리디렉션할 URL입니다.",
       "captchaValidSeconds": "챌린지 세션이 유효한 기간입니다.",
       "statusCode": "규칙이 트리거되고 작업이 이를 사용할 때 반환되는 HTTP 상태입니다.",

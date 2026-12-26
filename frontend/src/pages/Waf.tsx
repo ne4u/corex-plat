@@ -733,7 +733,7 @@ export default function Waf() {
               setForm({ ...form, action: next, rate_enabled: RATE_ENABLED_ACTIONS.includes(next) ? form.rate_enabled : false })
             }}>{actionOptions.map(a => <option key={a} value={a}>{a}</option>)}</select></div>
           </div>
-          {form.action === 'redirect' && (
+          {(form.action === 'redirect' || form.action === 'challenge') && (
             <div><LabelWithTooltip tooltip={t(wafRuleTooltips.redirectUrl)} className="label">{t('waf.rules.fields.redirectUrl')}</LabelWithTooltip><input className="input" value={form.redirect_url || ''} onChange={e => setForm({ ...form, redirect_url: e.target.value })} /></div>
           )}
           {form.action === 'challenge' && (

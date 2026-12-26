@@ -311,10 +311,10 @@ def _app_directives(
     # If multiple rules are bound to the same listener, their custom rules and
     # exceptions are merged, but the tuning parameters come from the first.
     primary = rules[0]
-    # The WAF engine mode is independent of the HAProxy response action.
-    # Even "log" rules need the engine to interrupt with a deny verdict so that
-    # HAProxy can count the event for rate limiting; the response action just
-    # decides what HAProxy does with that verdict.
+    # The engine mode is independent of the rule's action. Even with "allow" or
+    # "log" the engine has to deny, or nobody knows what would have been
+    # blocked; the policy agent gets the action beside these directives and
+    # decides with it what becomes of the request.
     engine = _safe_token(primary.engine) or "On"
     paranoia = max(1, min(4, int(primary.paranoia_level or 1)))
     inbound = int(primary.inbound_anomaly_threshold or 5)

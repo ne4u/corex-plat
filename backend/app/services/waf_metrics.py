@@ -587,8 +587,9 @@ def get_waf_metrics(
 # ---------------------------------------------------------------------------
 
 # Disruptive actions: the request did not reach the origin as sent.
-_BLOCKING_ACTIONS = ("deny", "drop", "redirect")
-# Rule matches that let the request through: Coraza "Warning" and "Access allowed".
+_BLOCKING_ACTIONS = ("deny", "drop", "redirect", "challenge")
+# Rule matches that let the request through: Coraza "Warning" and "Access
+# allowed", and what a WAF rule with the action "allow" or "log" let pass.
 _DETECTED_ACTIONS = ("pass", "allow")
 
 # OWASP CRS rule-file prefixes (first three digits of the six-digit rule ID).

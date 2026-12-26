@@ -2217,7 +2217,7 @@
       "paranoiaLevel": "CRS paranoia level (1-4); higher levels are more aggressive.",
       "inboundAnomalyThreshold": "Inbound anomaly score that triggers the configured action.",
       "outboundAnomalyThreshold": "Outbound (response) anomaly score that triggers the action.",
-      "action": "Default action for triggered rules: block, allow, log, redirect, challenge.",
+      "action": "What happens to a request that the WAF would block. block: it is refused. allow: it gets through and is only logged. log: like allow, and it counts towards rate limits. redirect: the visitor is sent to the redirect URL; without one, the request is refused. challenge: the visitor has to pass a challenge first. If several WAF rules cover a listener, the first one decides.",
       "redirectUrl": "URL to redirect the client to when the action is redirect or challenge.",
       "captchaValidSeconds": "How long a challenge session remains valid.",
       "statusCode": "HTTP status returned when a rule triggers and the action uses it.",

@@ -489,6 +489,16 @@ pub struct WafProfile {
     /// Let a request through whose body is longer than Angie sends it, once
     /// this many bytes of the body were checked. Unset, it is refused.
     pub body_prefix: Option<usize>,
+    /// What becomes of a request that the rules deny: `block`, `allow`,
+    /// `log`, `redirect` or `challenge`. Anything else blocks it, and so
+    /// does `redirect` without a `redirect_url`.
+    pub action: String,
+    /// Where `redirect` sends the visitor, or the page of a `challenge` if it
+    /// is not the usual one.
+    pub redirect_url: Option<String>,
+    /// The WAF rule behind `action`, which the log of a `challenge` names.
+    pub rule_id: i64,
+    pub rule_name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
