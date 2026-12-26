@@ -25,6 +25,7 @@ __all__ = [
     "CacheRule",
     "Certificate",
     "DnsAccount",
+    "DnsNameserverChange",
     "CipherSuite",
     "ChallengeEvent",
     "ConfigSnapshot",

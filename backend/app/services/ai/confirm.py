@@ -23,7 +23,7 @@ _MESSAGES = {
     "invalid": "Invalid confirmation token",
     "rejected": "Confirmation token belongs to a different user",
     "expired": "Confirmation token expired",
-    "used": "Confirmation token already used",
+    "used": "This approval was already used, so the action may have run. Check the current state before you ask for it again.",
     "unrecorded": "Could not record the confirmation; please try again",
 }
 

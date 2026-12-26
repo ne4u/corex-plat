@@ -152,6 +152,12 @@ describe('ChatDrawer', () => {
     expect((streamChat.mock.calls[1][0] as ChatTurnRequest).confirmation).toEqual({ token: 'tok', approved: false })
   })
 
+  it('says so when the connection ends before the answer', async () => {
+    streamChat.mockImplementationOnce(scripted([{ type: 'text', delta: 'I will' }]))
+    await openAndSend('add these networks')
+    expect(await screen.findByRole('alert')).toHaveTextContent('The connection ended before the answer was complete')
+  })
+
   it('keeps the approval card when the request never reaches the server', async () => {
     streamChat.mockImplementationOnce(
       scripted([
@@ -167,6 +173,94 @@ describe('ChatDrawer', () => {
     await user.click(screen.getByRole('button', { name: /Approve/ }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch')
     expect(screen.getByText('The assistant wants to make a change')).toBeInTheDocument()
+  })
+
+  async function approveThenStop(onStop?: (user: ReturnType<typeof userEvent.setup>) => Promise<void>) {
+    const call = { id: 'w1', name: 'call_tool', arguments: { name: 'create_backend', arguments: {} } }
+    streamChat.mockImplementationOnce(
+      scripted([
+        { type: 'message', message: { role: 'assistant', content: '', tool_calls: [call] } },
+        { type: 'confirm_required', token: 'tok', call_id: 'w1', tool: 'create_backend', arguments: {}, destructive: false, description: '' },
+        { type: 'done', status: 'awaiting_confirmation' },
+      ]),
+    )
+    const user = await openAndSend('add a backend')
+    await screen.findByText('The assistant wants to make a change')
+    streamChat.mockImplementationOnce(
+      (_body: ChatTurnRequest, onEvent: (ev: ChatEvent) => void, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          onEvent({ type: 'tool_call', id: 'w1', tool: 'create_backend', arguments: {} })
+          signal.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError')))
+        }),
+    )
+    await user.click(screen.getByRole('button', { name: /Approve/ }))
+    if (onStop) await onStop(user)
+    else await user.click(await screen.findByRole('button', { name: 'Stop' }))
+    return user
+  }
+
+  it('does not offer an approved action again when it was stopped while running', async () => {
+    const user = await approveThenStop()
+    expect(await screen.findByRole('alert')).toHaveTextContent('create_backend was already running')
+    expect(screen.queryByText('The assistant wants to make a change')).not.toBeInTheDocument()
+
+    // The model must not be told that nothing ran.
+    streamChat.mockImplementationOnce(scripted([{ type: 'done', status: 'complete' }]))
+    await user.type(screen.getByPlaceholderText(/Ask the assistant/), 'did it work?')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    const sent = (streamChat.mock.lastCall![0] as ChatTurnRequest).messages
+    expect(sent[2]).toMatchObject({ role: 'tool', tool_call_id: 'w1', name: 'call_tool', is_error: true })
+    expect(sent[2].content).toContain('may or may not have been carried out')
+  })
+
+  it('stays empty when New chat interrupts a running action', async () => {
+    await approveThenStop((user) => user.click(screen.getByRole('button', { name: 'New chat' })))
+    expect(await screen.findByText(/Ask about your proxies/)).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText('The assistant wants to make a change')).not.toBeInTheDocument()
+  })
+
+  it('sends only the newest turns of a long chat, and never part of one', async () => {
+    const turn = (n: number) => [
+      { role: 'user', content: `question ${n}` },
+      { role: 'assistant', content: `answer ${n}` },
+    ]
+    const old = Array.from({ length: 400 }, (_, n) => turn(n)).flat()
+    sessionStorage.setItem('corex-ai-chat-history:alice', JSON.stringify(old))
+    streamChat.mockImplementation(scripted([{ type: 'done', status: 'complete' }]))
+    const user = await openAndSend('next')
+    const sent = (streamChat.mock.lastCall![0] as ChatTurnRequest).messages
+    expect(sent.length).toBeLessThanOrEqual(300)
+    expect(sent[0]).toEqual({ role: 'user', content: 'question 251' })
+    expect(sent[sent.length - 1]).toEqual({ role: 'user', content: 'next' })
+    expect(screen.getByText('question 0')).toBeInTheDocument()
+
+    // One request with more steps than the limit is sent whole.
+    await user.click(screen.getByRole('button', { name: 'New chat' }))
+    const steps = Array.from({ length: 350 }, (_, n) => ({ role: 'assistant' as const, content: `step ${n}` }))
+    streamChat.mockImplementationOnce(scripted(steps.map((message) => ({ type: 'message', message }))))
+    await user.type(screen.getByPlaceholderText(/Ask the assistant/), 'a long job')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await user.type(screen.getByPlaceholderText(/Ask the assistant/), 'continue')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    const whole = (streamChat.mock.lastCall![0] as ChatTurnRequest).messages
+    expect(whole).toHaveLength(352)
+    expect(whole[0]).toEqual({ role: 'user', content: 'a long job' })
+  })
+
+  it('keeps working when the browser refuses to store a long chat', async () => {
+    const original = Storage.prototype.setItem
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (value.length > 5000) throw new DOMException('full', 'QuotaExceededError')
+      original.call(this, key, value)
+    })
+    streamChat.mockImplementationOnce(
+      scripted([{ type: 'message', message: { role: 'assistant', content: 'long '.repeat(2000) } }, { type: 'done', status: 'complete' }]),
+    )
+    await openAndSend('tell me everything')
+    expect(await screen.findByText(/long long/)).toBeInTheDocument()
+    expect(sessionStorage.getItem('corex-ai-chat-history:alice')).toBeNull()
+    setItem.mockRestore()
   })
 
   it('scopes the transcript to the signed-in user and clears it on logout', async () => {

@@ -72,6 +72,7 @@ from ..models.security import (
 from ..models.waf import WafException, WafRule
 from ..services.page_protect import get_page_protect_settings
 from ..services.settings import get_maxmind_license_key, get_setting
+from .ha import _parse_instances
 from .provider_schema import get_computed_fields, get_provider_field_names
 from .secret_settings import INSTANCE_SECRET_SETTING_KEYS, SECRET_SETTING_KEYS, is_secret_setting
 
@@ -431,8 +432,9 @@ KEEPALIVED_KEYS: list[str] = [
     "keepalived_preempt",
     "keepalived_track_script",
 ]
-# keepalived secrets travel in the ha_config_secrets map (dev.secrets.tfvars,
-# commented-out placeholders), never inside ha_config (dev.tfvars).
+# keepalived secrets travel in the ha_config_secrets map and instance passwords in
+# ha_instance_passwords (dev.secrets.tfvars, commented-out placeholders), never
+# inside ha_config (dev.tfvars).
 KEEPALIVED_SECRET_KEYS: list[str] = [k for k in KEEPALIVED_KEYS if k in SECRET_SETTING_KEYS]
 API_ARMOR_SETTING_KEYS: list[str] = [
     "api_armor_enabled",
@@ -566,6 +568,8 @@ EXCLUDED_TABLES: set[str] = {
     "credential_revocations",
     # Business-logic rule hits
     "logic_events",
+    # Log of name server changes at registrars
+    "dns_nameserver_changes",
 }
 
 # Configuration the provider cannot express yet. Listed explicitly (instead of
@@ -3232,8 +3236,23 @@ class TerraformExporter:
             if v is None and k == "agent_ha_replicas":
                 # Pre-migration DBs may still store it under the old key.
                 v = get_setting(db, "coraza_ha_replicas")
-            if v is not None:
+            if v is not None and k != "haproxy_instances":
                 ha[k] = _coerce_setting_value(k, v)
+        instances = _parse_instances(get_setting(db, "haproxy_instances") or "")
+        if instances:
+            # The provider takes a list of objects, not the string that is stored.
+            ha["haproxy_instances"] = [
+                {
+                    "name": i.name,
+                    "url": i.url,
+                    **({"user": i.user} if i.user else {}),
+                    **({"password": i.password} if i.password and inline else {}),
+                }
+                for i in instances
+            ]
+        instance_names = [i.name for i in instances if i.password]
+        if instance_names and not inline:
+            self._singleton_secret_keys["ha_instance_passwords"] = instance_names
         keepalived: dict[str, Any] = {}
         ha_secrets: list[str] = []
         for k in KEEPALIVED_KEYS:
@@ -3324,9 +3343,13 @@ class TerraformExporter:
             mod.blocks.append('resource "corex_maxmind_license_key" "this" {\n  value = var.maxmind_license_key\n}')
 
         # HA config — singleton with flat attributes + nested keepalived object.
-        # keepalived secrets come from ha_config_secrets (dev.secrets.tfvars).
+        # keepalived secrets come from ha_config_secrets and instance passwords
+        # from ha_instance_passwords (dev.secrets.tfvars).
         ha = data.get("ha_config", {})
         has_ha_secrets = "ha_config_secrets" in self._singleton_secret_keys
+        has_instance_passwords = "ha_instance_passwords" in self._singleton_secret_keys
+        if has_instance_passwords:
+            self._add_singleton_secret_var(mod, "ha_instance_passwords", "HA instance passwords, by instance name")
         if has_ha_secrets:
             self._add_singleton_secret_var(mod, "ha_config_secrets", "HA secrets (keepalived_auth_password)")
         if ha or has_ha_secrets:
@@ -3340,6 +3363,11 @@ class TerraformExporter:
                     # the legacy coraza_ha_replicas key — read it as fallback.
                     ha_lines.append(
                         '  agent_ha_replicas = try(var.ha_config["agent_ha_replicas"], var.ha_config["coraza_ha_replicas"], null)'
+                    )
+                elif k == "haproxy_instances" and has_instance_passwords:
+                    ha_lines.append(
+                        '  haproxy_instances = try([for i in var.ha_config["haproxy_instances"] : '
+                        "merge(i, { password = lookup(var.ha_instance_passwords, i.name, null) })], null)"
                     )
                 else:
                     ha_lines.append(f'  {k} = try(var.ha_config["{k}"], null)')
@@ -3827,8 +3855,9 @@ commented-out placeholders. Uncomment and fill in only the ones you need:
 - `api_key_list_entries` — API keys are stored hashed. Supply raw keys for lists
   Terraform creates; after creation Terraform leaves entries alone.
 - `settings_secrets` — secret settings such as CrowdSec API keys.
-- `captcha_secrets`, `ha_config_secrets` — CAPTCHA secrets and the keepalived
-  password. Left unset, coreX keeps its current values.
+- `captcha_secrets`, `ha_config_secrets`, `ha_instance_passwords` — CAPTCHA
+  secrets, the keepalived password and the passwords of the HA instances. Left
+  unset, coreX keeps its current values.
 
 Per-instance secrets (Policy Agent debug token, Beacon Trust signing key, cookie
 secrets) are generated by each coreX instance and are never exported.

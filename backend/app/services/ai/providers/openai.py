@@ -8,6 +8,8 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
+import httpx
+
 from .base import (
     Event,
     Message,
@@ -22,6 +24,15 @@ from .base import (
 
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 AZURE_API_VERSION = "2024-10-21"
+
+
+async def _payloads(resp: httpx.Response) -> AsyncIterator[str]:
+    """The events of a stream, or the whole body of a provider that answered with plain JSON."""
+    if "application/json" in resp.headers.get("content-type", ""):
+        yield (await resp.aread()).decode("utf-8", errors="replace")
+        return
+    async for data in iter_sse_data(resp):
+        yield data
 
 
 class OpenAIAdapter(ProviderAdapter):
@@ -96,37 +107,46 @@ class OpenAIAdapter(ProviderAdapter):
         body: dict[str, Any] = {"model": model, "messages": self._messages(messages), "stream": True}
         if tools:
             body["tools"] = self._tools(tools)
-        pending: dict[int, dict[str, Any]] = {}
+        calls: list[dict[str, Any]] = []
+        by_index: dict[int | None, dict[str, Any]] = {}
         stop_reason = None
         async with http_client() as client:
             async with client.stream(
                 "POST", self._url("/chat/completions"), headers=self._headers(), params=self._params(), json=body
             ) as resp:
                 await raise_for_status(resp)
-                async for data in iter_sse_data(resp):
+                async for data in _payloads(resp):
                     if data == "[DONE]":
                         break
                     try:
                         chunk = json.loads(data)
                     except json.JSONDecodeError:
                         continue
+                    error = chunk.get("error")
+                    if error:
+                        detail = error.get("message") or json.dumps(error) if isinstance(error, dict) else str(error)
+                        raise ProviderError(f"Provider error: {detail[:500]}")
                     for choice in chunk.get("choices") or []:
-                        delta = choice.get("delta") or {}
+                        delta = choice.get("delta") or choice.get("message") or {}
                         if delta.get("content"):
                             yield {"type": "text", "delta": delta["content"]}
                         for tc in delta.get("tool_calls") or []:
-                            slot = pending.setdefault(tc.get("index", 0), {"id": None, "name": "", "args": ""})
+                            fn = tc.get("function") or {}
+                            slot = by_index.get(tc.get("index"))
+                            # Some compatible providers send no index, or 0 for every call. A new id with a
+                            # function name is a new call then.
+                            if slot is None or (fn.get("name") and tc.get("id") and slot["id"] not in (None, tc["id"])):
+                                slot = by_index[tc.get("index")] = {"id": None, "name": "", "args": ""}
+                                calls.append(slot)
                             if tc.get("id"):
                                 slot["id"] = tc["id"]
-                            fn = tc.get("function") or {}
                             if fn.get("name"):
                                 slot["name"] += fn["name"]
                             if fn.get("arguments"):
                                 slot["args"] += fn["arguments"]
                         if choice.get("finish_reason"):
                             stop_reason = choice["finish_reason"]
-        for idx in sorted(pending):
-            slot = pending[idx]
+        for slot in calls:
             yield {
                 "type": "tool_call",
                 "id": slot["id"] or f"call_{uuid4().hex[:16]}",

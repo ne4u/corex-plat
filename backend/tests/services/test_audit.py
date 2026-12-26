@@ -594,3 +594,124 @@ class TestOldAuditQueue:
         monkeypatch.setattr(audit.time, "sleep", sleep)
         with pytest.raises(Stop):
             audit._drain_loop()
+
+
+# ---------------------------------------------------------------------------
+# mask_payload_secrets
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "masked"),
+    [
+        (
+            "/api/v1/ha/config",
+            {"keepalived": {"vip": "10.0.0.1", "auth_password": "s"}, "haproxy_instances": [{"name": "a", "password": "s"}]},
+            {"keepalived": {"vip": "10.0.0.1", "auth_password": "***"}, "haproxy_instances": [{"name": "a", "password": "***"}]},
+        ),
+        ("/api/v1/users", {"username": "bob", "password": "s"}, {"username": "bob", "password": "***"}),
+        ("/api/v1/captcha/settings", {"turnstile_secret": "s", "cap_secret": ""}, {"turnstile_secret": "***", "cap_secret": ""}),
+        ("/api/v1/crowdsec/settings", {"api_key": "s", "cti_api_key": None}, {"api_key": "***", "cti_api_key": None}),
+        ("/api/v1/settings/maxmind/license-key", {"value": "s"}, {"value": "***"}),
+        ("/api/v1/settings/haproxy_instances", {"value": "a=http://a,u,s"}, {"value": "***"}),
+        ("/api/v1/settings/max_snapshots", {"value": "10"}, {"value": "10"}),
+        ("/api/v1/api-armor/api-key-lists/1/entries", {"value": "s", "note": "n"}, {"value": "***", "note": "n"}),
+        ("/api/v1/certificates/1", {"key": "-----BEGIN PRIVATE KEY-----\ns", "domain": "d"}, {"key": "***", "domain": "d"}),
+        ("/api/v1/rate-limits", {"key": "src", "token_mode": "x"}, {"key": "src", "token_mode": "x"}),
+        (
+            "/api/v1/api-armor/auth-policies",
+            {"jwt_secret_env": "JWT", "api_key_header": "X-Key", "api_key_list_id": 3},
+            {"jwt_secret_env": "JWT", "api_key_header": "X-Key", "api_key_list_id": 3},
+        ),
+        ("/api/v1/users", {"_truncated": True, "_preview": '{"password": "s'}, {"_truncated": True, "_preview": "***"}),
+        ("/api/v1/backends", {"_truncated": True, "_preview": '{"name": "a'}, {"_truncated": True, "_preview": '{"name": "a'}),
+        ("/api/v1/security-rules/reorder", {"_list": [1, 2]}, {"_list": [1, 2]}),
+        ("/api/v1/users", {"_list": [{"password": "s"}]}, {"_list": [{"password": "***"}]}),
+        ("/api/v1/certificates/1/upload", {"key": "not-pem"}, {"key": "***"}),
+        ("/api/v1/mcp/servers/3", {"env_vars": {"DB_DSN": "s", "EMPTY": ""}}, {"env_vars": {"DB_DSN": "***", "EMPTY": ""}}),
+        ("/api/v1/mcp/servers/3", {"_truncated": True, "_preview": '{"env_vars": {"A": "s'}, {"_truncated": True, "_preview": "***"}),
+        ("/api/v1/request-headers", {"header": "X-Api-Key", "value": "s"}, {"header": "X-Api-Key", "value": "***"}),
+        ("/api/v1/request-headers", {"header": "Authorization", "value": "s"}, {"header": "Authorization", "value": "***"}),
+        ("/api/v1/request-headers", {"header": "X-Real-IP", "value": "src"}, {"header": "X-Real-IP", "value": "src"}),
+        ("/api/v1/fcgi-apps", {"params": [{"name": "DB_PASSWORD", "value": "s"}]}, {"params": [{"name": "DB_PASSWORD", "value": "***"}]}),
+        (
+            "/api/v1/backend-rules",
+            {"name": "block leaked credentials", "enabled": True, "value": "/.env"},
+            {"name": "block leaked credentials", "enabled": True, "value": "/.env"},
+        ),
+        # Sent to an address that does not exist, but still written to the log.
+        ("/api/v1/settings", {"key": "turnstile_secret", "value": "s"}, {"key": "turnstile_secret", "value": "***"}),
+        # Switches and references are not secrets.
+        (
+            "/api/v1/response-headers",
+            {"allow_credentials": True, "credential_id": 4, "credentials_ids": [1]},
+            {"allow_credentials": True, "credential_id": 4, "credentials_ids": [1]},
+        ),
+        ("/api/v1/backends", None, None),
+    ],
+)
+def test_mask_payload_secrets(path, payload, masked):
+    from app.services.audit import mask_payload_secrets
+
+    before = json.dumps(payload)
+    assert mask_payload_secrets(path, payload) == masked
+    assert json.dumps(payload) == before
+    # Masking what is already masked changes nothing.
+    assert mask_payload_secrets(path, masked) == masked
+
+
+def test_mask_payload_secrets_keeps_nothing_of_a_body_nested_too_deeply():
+    from app.services.audit import mask_payload_secrets
+
+    node = {"password": "s"}
+    for _ in range(5000):
+        node = [node]
+    assert mask_payload_secrets("/api/v1/users", {"_list": node}) == {"_raw": "***"}
+
+
+def test_requests_are_masked_before_they_are_saved(client, db):
+    from app.models.models import AuditEvent
+
+    client.post("/api/v1/users", json={"username": "zed", "password": "LEAK-user", "role": "viewer"})
+    client.put("/api/v1/captcha/settings", json={"turnstile_secret": "LEAK-captcha"})
+    client.put("/api/v1/settings/maxmind/license-key", json={"value": "LEAK-maxmind"})
+    # Longer than what the log keeps, so it is stored as cut-off text.
+    client.put("/api/v1/captcha/settings", json={"turnstile_secret": "LEAK-long", "cap_site_key": "x" * 20000})
+    db.expire_all()
+    events = db.query(AuditEvent).order_by(AuditEvent.id).all()
+    assert len(events) == 4
+    assert "LEAK" not in json.dumps([e.payload for e in events])
+    assert events[0].payload == {"username": "zed", "password": "***", "role": "viewer"}
+    assert events[3].payload["_truncated"] is True
+
+
+def test_migration_masks_the_saved_entries(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from app.models.models import AuditEvent
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    path = Path(__file__).resolve().parents[2] / "app" / "db" / "versions" / "m1a2s3k4a5u6_mask_audit_secrets.py"
+    spec = importlib.util.spec_from_file_location("mask_audit_secrets", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    monkeypatch.setattr(migration, "_BATCH", 2)
+
+    engine = create_engine(f"sqlite:///{tmp_path}/audit.db")
+    AuditEvent.__table__.create(engine)
+    payloads = [{"username": "a", "password": "s"}, None, {"name": "web"}, {"password": "s"}, {"_list": [1]}]
+    with Session(engine) as session:
+        for payload in payloads:
+            session.add(AuditEvent(action="create_user", method="POST", path="/api/v1/users", payload=payload))
+        session.commit()
+
+    for _ in range(2):
+        with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+            migration.upgrade()
+        with Session(engine) as session:
+            saved = [e.payload for e in session.query(AuditEvent).order_by(AuditEvent.id)]
+        assert saved == [{"username": "a", "password": "***"}, None, {"name": "web"}, {"password": "***"}, {"_list": [1]}]

@@ -39,7 +39,8 @@ class HaproxyInstance:
         self.password = password
 
     def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "url": self.url, "user": self.user, "password": self.password}
+        """What the API returns: whether there is a password, never the password."""
+        return {"name": self.name, "url": self.url, "user": self.user, "password_set": bool(self.password)}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> HaproxyInstance:
@@ -103,6 +104,24 @@ def _instances_to_str(instances: list[HaproxyInstance]) -> str:
                 s += f",{inst.password}"
         parts.append(s)
     return ";".join(parts)
+
+
+def without_passwords(raw: str) -> str:
+    """The ``haproxy_instances`` setting without the passwords in it."""
+    return _instances_to_str([HaproxyInstance(i.name, i.url, i.user) for i in _parse_instances(raw)])
+
+
+def keep_saved_passwords(instances: list[HaproxyInstance], saved: list[HaproxyInstance]) -> None:
+    """Fill in the passwords that ``instances`` lacks, in-place.
+
+    The API and exports without secrets never carry a password, so one that is
+    missing means "unchanged". It only stays with the same URL and user, so
+    that it is never sent to another host.
+    """
+    passwords = {(i.url, i.user or None): i.password for i in saved}
+    for inst in instances:
+        if inst.password is None:
+            inst.password = passwords.get((inst.url, inst.user or None))
 
 
 def get_haproxy_instances(db: Session | None = None) -> list[HaproxyInstance]:
@@ -528,8 +547,8 @@ def get_ha_config(db: Session) -> dict[str, Any]:
         ),
         "priority": int(_get_keepalived_setting(db, "keepalived_priority", str(settings.KEEPALIVED_PRIORITY))),
         "interface": _get_keepalived_setting(db, "keepalived_interface", settings.KEEPALIVED_INTERFACE),
-        "auth_password": _get_keepalived_setting(
-            db, "keepalived_auth_password", settings.KEEPALIVED_AUTH_PASSWORD or ""
+        "auth_password_set": bool(
+            _get_keepalived_setting(db, "keepalived_auth_password", settings.KEEPALIVED_AUTH_PASSWORD or "")
         ),
         "peer_addresses": [
             p.strip()
@@ -605,6 +624,7 @@ def update_ha_config(db: Session, update: dict[str, Any]) -> None:
 
     if "haproxy_instances" in update and update["haproxy_instances"] is not None:
         instances = [HaproxyInstance.from_dict(d) if isinstance(d, dict) else d for d in update["haproxy_instances"]]
+        keep_saved_passwords(instances, get_haproxy_instances(db))
         set_setting(db, "haproxy_instances", _instances_to_str(instances))
 
     if "haproxy_peer_port" in update and update["haproxy_peer_port"] is not None:

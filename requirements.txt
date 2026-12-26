@@ -12,6 +12,8 @@ PyJWT==2.15.1  # replaces python-jose; HS256 only, no ecdsa/pyasn1 transitive de
 httpx[http2]==0.29.0
 cryptography==51.0.1  # Fernet for stored secrets (CrowdSec, MCP, Vector, AI provider keys, DNS accounts)
 dns-lexicon==3.28.0  # DNS zone/record management for saved provider accounts
+dnspython==2.9.2  # name server lookups for DNS zones (also used by dns-lexicon)
+tldextract==5.4.0  # registered part of a domain (also used by dns-lexicon)
 google-auth==2.47.0  # Google Cloud DNS zone listing and service-account tokens
 certbot==5.12.1
 certbot-dns-cloudflare==5.12.1

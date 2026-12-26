@@ -6,6 +6,8 @@ import base64
 import hashlib
 import json
 import re
+from collections import Counter
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -20,9 +22,13 @@ from .dns_accounts import (
     materialize_google_credentials,
     record_management_available,
 )
+from .dns_providers import get_dns_provider
 
 _TIMEOUT = 20.0
 _PROTECTED_DELETE_TYPES = {"NS", "SOA"}
+_SHARED_ID_LEXICONS = {"gandi", "nsone"}
+# ClouDNS's answer for a zone that the account does not have.
+_CLOUDNS_NO_ZONE = "Missing domain-name"
 
 
 class DnsCapabilityError(ValueError):
@@ -144,10 +150,11 @@ def lexicon_options(provider: str, lexicon: str, credentials: dict[str, str]) ->
         options["auth_token"] = c.get("HETZNER_TOKEN", "")
     elif lexicon == "cloudns":
         options["auth_password"] = c.get("CLOUDNS_AUTH_PASSWORD", "")
-        if c.get("CLOUDNS_AUTH_ID"):
-            options["auth_id"] = c["CLOUDNS_AUTH_ID"]
+        # One of the two, like _cloudns_auth: with both set Lexicon would take the regular user.
         if c.get("CLOUDNS_SUB_AUTH_ID"):
             options["auth_subid"] = c["CLOUDNS_SUB_AUTH_ID"]
+        elif c.get("CLOUDNS_AUTH_ID"):
+            options["auth_id"] = c["CLOUDNS_AUTH_ID"]
     else:
         # Custom lexicon provider: pass through remaining keys as lexicon options.
         for key, value in c.items():
@@ -182,9 +189,40 @@ def _client(
     return client
 
 
+def _own_ids(lexicon: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The provider's records, with an ``id`` only where it means that one record.
+
+    Gandi uses the host as the id of all its records, and NS1 the host and type.
+    Acting on such an id would change or delete every record that shares it.
+    Without an id a record is addressed by its type, name and content instead.
+    """
+    if lexicon not in _SHARED_ID_LEXICONS:
+        return records
+    sets = Counter((r.get("type"), r.get("name")) for r in records)
+    return [
+        r
+        if lexicon == "nsone" and sets[(r.get("type"), r.get("name"))] == 1
+        else {k: v for k, v in r.items() if k != "id"}
+        for r in records
+    ]
+
+
+def _require_single_answer(lexicon: str, record: dict[str, Any]) -> None:
+    """NS1 keeps the parts of an MX or SRV answer apart, so Lexicon does not find it by its content.
+    It would then report success without changing anything."""
+    if lexicon != "nsone" or _provider_record_id(record):
+        return
+    rtype = str(record.get("type") or "").upper()
+    if rtype not in ("TXT", "SPF") and " " in str(record.get("content") or ""):
+        raise DnsCapabilityError(
+            f"NS1 keeps all {rtype} records of this name together, and coreX cannot change one of them. Change it at NS1."
+        )
+
+
 def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
     record_id = raw.get("id")
-    if record_id is None or str(record_id) == "":
+    # PowerDNS and NS1 ids contain slashes, which do not fit in the path of a request.
+    if record_id is None or str(record_id) == "" or "/" in str(record_id):
         record_id = _synthetic_record_id(raw)
     ttl = raw.get("ttl")
     try:
@@ -205,7 +243,8 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": str(record_id),
         "type": str(raw.get("type") or "").upper(),
-        "name": str(raw.get("name") or ""),
+        # Lexicon puts a dot before the zone when a provider leaves the host of the zone itself empty.
+        "name": str(raw.get("name") or "").lstrip("."),
         "content": str(content),
         "ttl": ttl,
         "priority": priority,
@@ -261,13 +300,32 @@ def list_zones(account: DnsAccount) -> list[dict[str, str]]:
     return out
 
 
+def zone_creation_available(provider: str) -> bool:
+    return provider in _ZONE_CREATORS
+
+
+def create_zone(account: DnsAccount, name: str) -> dict[str, Any]:
+    """Create the zone at the provider. A zone the account already holds is left as it is."""
+    _, creds = _require_records(account)
+    creator = _ZONE_CREATORS.get(account.provider)
+    if not creator:
+        meta = get_dns_provider(account.provider) or {}
+        raise DnsCapabilityError(f"Zones cannot be created at {meta.get('name') or account.provider} from here.")
+    try:
+        return {"name": name, "created": creator(creds, name)}
+    except Exception as exc:
+        raise DnsProviderError(_safe_error(exc, creds)) from exc
+
+
 def list_records(account: DnsAccount, zone: str) -> list[dict[str, Any]]:
     lexicon, creds = _require_records(account)
     options = lexicon_options(account.provider, lexicon, creds)
     try:
         with _client(lexicon, zone, options) as ops:
-            return [_normalize_record(r) for r in ops.list_records()]
+            return [_normalize_record(r) for r in _own_ids(lexicon, ops.list_records())]
     except Exception as exc:
+        if lexicon == "cloudns" and _CLOUDNS_NO_ZONE in str(exc):
+            raise DnsProviderError(f"This ClouDNS account has no zone {zone}. Add the zone first.") from exc
         raise DnsProviderError(_safe_error(exc, creds)) from exc
 
 
@@ -283,7 +341,7 @@ def create_record(account: DnsAccount, zone: str, payload: dict[str, Any]) -> di
             )
             matches = ops.list_records(rtype=payload["type"], name=payload.get("name"), content=payload.get("content"))
             if matches:
-                return _normalize_record(matches[0])
+                return _normalize_record(_own_ids(lexicon, matches)[0])
             return _normalize_record(payload)
     except Exception as exc:
         raise DnsProviderError(_safe_error(exc, creds)) from exc
@@ -294,9 +352,10 @@ def update_record(account: DnsAccount, zone: str, record_id: str, payload: dict[
     options = lexicon_options(account.provider, lexicon, creds)
     try:
         with _client(lexicon, zone, options) as ops:
-            current = _find_record(ops.list_records(), record_id)
+            current = _find_record(_own_ids(lexicon, ops.list_records()), record_id)
         if current is None:
             raise DnsRecordNotFound("DNS record not found")
+        _require_single_answer(lexicon, current)
         ttl = payload.get("ttl") if payload.get("ttl") is not None else current.get("ttl")
         priority = payload.get("priority") if payload.get("priority") is not None else current.get("priority")
         new_type = payload.get("type") or current.get("type")
@@ -344,7 +403,7 @@ def update_record(account: DnsAccount, zone: str, record_id: str, payload: dict[
                     except Exception:
                         pass
                     raise
-            listed = ops.list_records()
+            listed = _own_ids(lexicon, ops.list_records())
             refreshed = None
             if provider_id:
                 refreshed = next((r for r in listed if str(r.get("id")) == provider_id), None)
@@ -379,12 +438,13 @@ def delete_record(account: DnsAccount, zone: str, record_id: str, confirm: bool 
     options = lexicon_options(account.provider, lexicon, creds)
     try:
         with _client(lexicon, zone, options) as ops:
-            current = _find_record(ops.list_records(), record_id)
+            current = _find_record(_own_ids(lexicon, ops.list_records()), record_id)
             if current is None:
                 raise DnsRecordNotFound("DNS record not found")
             rtype = str(current.get("type") or "").upper()
             if rtype in _PROTECTED_DELETE_TYPES and not confirm:
                 raise DnsCapabilityError(f"Deleting a {rtype} record requires confirm=true")
+            _require_single_answer(lexicon, current)
             provider_id = _provider_record_id(current)
             if provider_id:
                 ops.delete_record(identifier=provider_id)
@@ -448,13 +508,26 @@ def _list_zones(provider: str, lexicon: str, creds: dict[str, str]) -> list[dict
     return lister(creds)
 
 
-def _zones_cloudflare(creds: dict[str, str]) -> list[dict[str, str]]:
-    headers = {}
+def _cloudflare_headers(creds: dict[str, str]) -> dict[str, str]:
     if creds.get("CF_Token"):
-        headers["Authorization"] = f"Bearer {creds['CF_Token']}"
-    elif creds.get("CF_Key") and creds.get("CF_Email"):
-        headers["X-Auth-Key"] = creds["CF_Key"]
-        headers["X-Auth-Email"] = creds["CF_Email"]
+        return {"Authorization": f"Bearer {creds['CF_Token']}"}
+    if creds.get("CF_Key") and creds.get("CF_Email"):
+        return {"X-Auth-Key": creds["CF_Key"], "X-Auth-Email": creds["CF_Email"]}
+    return {}
+
+
+def cloudflare_nameservers(creds: dict[str, str], zone: str) -> list[str]:
+    """Cloudflare assigns name servers per zone and does not list them as records."""
+    with _http() as client:
+        r = client.get(
+            "https://api.cloudflare.com/client/v4/zones", headers=_cloudflare_headers(creds), params={"name": zone}
+        )
+        r.raise_for_status()
+        return [name for item in r.json().get("result") or [] for name in item.get("name_servers") or []]
+
+
+def _zones_cloudflare(creds: dict[str, str]) -> list[dict[str, str]]:
+    headers = _cloudflare_headers(creds)
     zones: list[dict[str, str]] = []
     page = 1
     with _http() as client:
@@ -612,35 +685,42 @@ def _zones_azure(creds: dict[str, str]) -> list[dict[str, str]]:
         return [{"name": z["name"], "id": z.get("id")} for z in r.json().get("value") or []]
 
 
+_OVH_ENDPOINTS = {
+    "ovh-eu": "https://eu.api.ovh.com/1.0",
+    "ovh-ca": "https://ca.api.ovh.com/1.0",
+    "ovh-us": "https://api.us.ovhcloud.com/1.0",
+    "kimsufi-eu": "https://eu.api.kimsufi.com/1.0",
+    "kimsufi-ca": "https://ca.api.kimsufi.com/1.0",
+    "soyoustart-eu": "https://eu.api.soyoustart.com/1.0",
+    "soyoustart-ca": "https://ca.api.soyoustart.com/1.0",
+    "runabove-ca": "https://api.runabove.com/1.0",
+}
+
+
+def _ovh_request(
+    client: httpx.Client, creds: dict[str, str], method: str, path: str, body: dict[str, Any] | None = None
+) -> httpx.Response:
+    base = _OVH_ENDPOINTS.get(creds.get("OVH_END_POINT", "ovh-eu"), _OVH_ENDPOINTS["ovh-eu"])
+    now = int(client.get(f"{base}/auth/time").text)
+    url = f"{base}{path}"
+    # The signature covers the body, so it is sent exactly as signed.
+    content = json.dumps(body) if body is not None else ""
+    signed = "+".join([creds.get("OVH_AS", ""), creds.get("OVH_CK", ""), method, url, content, str(now)])
+    headers = {
+        "X-Ovh-Application": creds.get("OVH_AK", ""),
+        "X-Ovh-Consumer": creds.get("OVH_CK", ""),
+        "X-Ovh-Timestamp": str(now),
+        "X-Ovh-Signature": "$1$" + hashlib.sha1(signed.encode()).hexdigest(),
+    }
+    if content:
+        headers["Content-Type"] = "application/json"
+    return client.request(method, url, headers=headers, content=content or None)
+
+
 def _zones_ovh(creds: dict[str, str]) -> list[dict[str, str]]:
     # OVH request signing is handled by lexicon for records; zone listing uses the same REST API.
-    import hashlib
-
-    endpoints = {
-        "ovh-eu": "https://eu.api.ovh.com/1.0",
-        "ovh-ca": "https://ca.api.ovh.com/1.0",
-        "ovh-us": "https://api.us.ovhcloud.com/1.0",
-        "kimsufi-eu": "https://eu.api.kimsufi.com/1.0",
-        "kimsufi-ca": "https://ca.api.kimsufi.com/1.0",
-        "soyoustart-eu": "https://eu.api.soyoustart.com/1.0",
-        "soyoustart-ca": "https://ca.api.soyoustart.com/1.0",
-        "runabove-ca": "https://api.runabove.com/1.0",
-    }
-    base = endpoints.get(creds.get("OVH_END_POINT", "ovh-eu"), endpoints["ovh-eu"])
-    ak, as_, ck = creds.get("OVH_AK", ""), creds.get("OVH_AS", ""), creds.get("OVH_CK", "")
     with _http() as client:
-        now = int(client.get(f"{base}/auth/time").text)
-        url = f"{base}/domain/zone"
-        signature = "$1$" + hashlib.sha1(f"{as_}+{ck}+GET+{url}++{now}".encode()).hexdigest()
-        r = client.get(
-            url,
-            headers={
-                "X-Ovh-Application": ak,
-                "X-Ovh-Consumer": ck,
-                "X-Ovh-Timestamp": str(now),
-                "X-Ovh-Signature": signature,
-            },
-        )
+        r = _ovh_request(client, creds, "GET", "/domain/zone")
         r.raise_for_status()
         return [{"name": name} for name in r.json()]
 
@@ -661,12 +741,18 @@ def _zones_aliyun(creds: dict[str, str]) -> list[dict[str, str]]:
     raise DnsProviderError("Enter an Aliyun domain name to manage its records.")
 
 
+def _dnsimple_account_id(client: httpx.Client, headers: dict[str, str], creds: dict[str, str]) -> str:
+    if creds.get("DNSimple_ACCOUNT_ID"):
+        return creds["DNSimple_ACCOUNT_ID"]
+    whoami = client.get("https://api.dnsimple.com/v2/whoami", headers=headers)
+    whoami.raise_for_status()
+    return str(whoami.json()["data"]["account"]["id"])
+
+
 def _zones_dnsimple(creds: dict[str, str]) -> list[dict[str, str]]:
     headers = {"Authorization": f"Bearer {creds.get('DNSimple_OAUTH_TOKEN', '')}", "Accept": "application/json"}
     with _http() as client:
-        whoami = client.get("https://api.dnsimple.com/v2/whoami", headers=headers)
-        whoami.raise_for_status()
-        account_id = creds.get("DNSimple_ACCOUNT_ID") or str(whoami.json()["data"]["account"]["id"])
+        account_id = _dnsimple_account_id(client, headers, creds)
         r = client.get(f"https://api.dnsimple.com/v2/{account_id}/zones", headers=headers)
         r.raise_for_status()
         return [{"name": z["name"], "id": str(z.get("id"))} for z in r.json().get("data") or []]
@@ -712,11 +798,16 @@ def _zones_namecom(creds: dict[str, str]) -> list[dict[str, str]]:
         return [{"name": d["domainName"]} for d in r.json().get("domains") or []]
 
 
+def _gandi_headers(creds: dict[str, str]) -> dict[str, str]:
+    """Gandi takes its older API keys only under their own scheme."""
+    if creds.get("GANDI_LIVEDNS_TOKEN"):
+        return {"Authorization": f"Bearer {creds['GANDI_LIVEDNS_TOKEN']}"}
+    return {"Authorization": f"Apikey {creds.get('GANDI_LIVEDNS_KEY', '')}"}
+
+
 def _zones_gandi(creds: dict[str, str]) -> list[dict[str, str]]:
-    token = creds.get("GANDI_LIVEDNS_TOKEN") or creds.get("GANDI_LIVEDNS_KEY", "")
-    headers = {"Authorization": f"Bearer {token}"}
     with _http() as client:
-        r = client.get("https://api.gandi.net/v5/livedns/domains", headers=headers)
+        r = client.get("https://api.gandi.net/v5/livedns/domains", headers=_gandi_headers(creds))
         r.raise_for_status()
         return [{"name": d["fqdn"]} for d in r.json()]
 
@@ -729,12 +820,17 @@ def _zones_hetzner(creds: dict[str, str]) -> list[dict[str, str]]:
         return [{"name": z["name"], "id": z.get("id")} for z in r.json().get("zones") or []]
 
 
-def _zones_cloudns(creds: dict[str, str]) -> list[dict[str, str]]:
-    params = {"auth-password": creds.get("CLOUDNS_AUTH_PASSWORD", ""), "page": 1, "rows-per-page": 100}
+def _cloudns_auth(creds: dict[str, str]) -> dict[str, str]:
+    auth = {"auth-password": creds.get("CLOUDNS_AUTH_PASSWORD", "")}
     if creds.get("CLOUDNS_SUB_AUTH_ID"):
-        params["sub-auth-id"] = creds["CLOUDNS_SUB_AUTH_ID"]
+        auth["sub-auth-id"] = creds["CLOUDNS_SUB_AUTH_ID"]
     elif creds.get("CLOUDNS_AUTH_ID"):
-        params["auth-id"] = creds["CLOUDNS_AUTH_ID"]
+        auth["auth-id"] = creds["CLOUDNS_AUTH_ID"]
+    return auth
+
+
+def _zones_cloudns(creds: dict[str, str]) -> list[dict[str, str]]:
+    params = {**_cloudns_auth(creds), "page": 1, "rows-per-page": 100}
     with _http() as client:
         r = client.get("https://api.cloudns.net/dns/list-zones.json", params=params)
         r.raise_for_status()
@@ -742,3 +838,33 @@ def _zones_cloudns(creds: dict[str, str]) -> list[dict[str, str]]:
         if isinstance(data, dict) and data.get("status") == "Failed":
             raise DnsProviderError(data.get("statusDescription") or "ClouDNS zone list failed")
         return [{"name": z["name"]} for z in data]
+
+
+def _create_zone_cloudns(creds: dict[str, str], name: str) -> bool:
+    """Register a primary zone with ClouDNS's own name servers. False when the account already has it."""
+    with _http() as client:
+
+        def call(path: str, **params: str) -> str | None:
+            """The error text, or None on success. ClouDNS answers errors with HTTP 200."""
+            r = client.post(f"https://api.cloudns.net/dns/{path}.json", data={**_cloudns_auth(creds), **params})
+            r.raise_for_status()
+            data = r.json()
+            if "statusDescription" in data and data.get("status") != "Success":
+                return str(data["statusDescription"] or "ClouDNS request failed")
+            return None
+
+        error = call("get-zone-info", **{"domain-name": name})
+        if error is None:
+            return False
+        if _CLOUDNS_NO_ZONE not in error:
+            raise DnsProviderError(error)
+        error = call("register", **{"domain-name": name, "zone-type": "master"})
+        if error is not None:
+            if "already" in error:
+                error += " This account cannot see it: check which zones its API user has access to."
+            raise DnsProviderError(error)
+    return True
+
+
+# Keyed by provider id. The others can only open zones that exist at the provider.
+_ZONE_CREATORS: dict[str, Callable[[dict[str, str], str], bool]] = {"cloudns": _create_zone_cloudns}

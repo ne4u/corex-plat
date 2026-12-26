@@ -15,7 +15,16 @@ class HaproxyInstance(BaseModel):
     name: str
     url: str
     user: str | None = None
-    password: str | None = None  # not serialized in responses by default
+    password: str | None = None
+
+
+class HaproxyInstanceResponse(BaseModel):
+    """An instance as the API returns it: the password never leaves the server."""
+
+    name: str
+    url: str
+    user: str | None = None
+    password_set: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -28,7 +37,7 @@ class KeepalivedConfig(BaseModel):
     virtual_router_id: int = 51
     priority: int = 100
     interface: str = "eth0"
-    auth_password: str | None = None
+    auth_password_set: bool = False
     peer_addresses: list[str] = []
     advert_int: int = 1
     preempt: bool = True
@@ -89,7 +98,7 @@ class HaConfigResponse(BaseModel):
     # Deprecated echo of agent_ha_replicas so older terraform-provider-corex
     # releases (which only decode coraza_ha_replicas) don't read 0 and drift.
     coraza_ha_replicas: int = 1
-    haproxy_instances: list[HaproxyInstance] = []
+    haproxy_instances: list[HaproxyInstanceResponse] = []
     haproxy_peer_port: int = 10000
     keepalived: KeepalivedConfig = KeepalivedConfig()
     valkey_sentinel_enabled: bool = False
@@ -98,7 +107,10 @@ class HaConfigResponse(BaseModel):
 
 
 class KeepalivedConfigUpdate(BaseModel):
-    """Partial update for keepalived settings (admin only)."""
+    """Partial update for keepalived settings (admin only).
+
+    Leave ``auth_password`` out to keep the saved one; an empty string removes it.
+    """
 
     vip: str | None = None
     virtual_router_id: int | None = None
@@ -112,7 +124,11 @@ class KeepalivedConfigUpdate(BaseModel):
 
 
 class HaConfigUpdate(BaseModel):
-    """Full HA config update (admin only). All fields optional."""
+    """Full HA config update (admin only). All fields optional.
+
+    An instance without a ``password`` keeps the saved one while its URL and
+    user stay the same; an empty string removes it.
+    """
 
     ha_enabled: bool | None = None
     ha_topology: str | None = None
@@ -137,6 +153,7 @@ class HaApplyResponse(BaseModel):
 
 __all__ = [
     "HaproxyInstance",
+    "HaproxyInstanceResponse",
     "KeepalivedConfig",
     "HaproxyInstanceHealth",
     "ValkeyNodeHealth",

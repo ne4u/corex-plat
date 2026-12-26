@@ -3,7 +3,7 @@
 Bundles the running configuration (all DB tables, cert files, generated Angie/WAF
 configs, security list files, CRS/custom WAF rule sets, GeoIP databases, and config
 snapshot history) into a downloadable ZIP archive with optional AES (Fernet) password
-protection. Restore accepts an uploaded archive and replaces the running configuration.
+protection. The snapshots themselves are only included together with secrets. Restore accepts an uploaded archive and replaces the running configuration.
 """
 
 import io
@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import Base, SessionLocal
+from ..models.models import ConfigSnapshot, Setting
 from ..services.angie import applied_config
 from ..services.angie import apply_config as apply_angie_config
 from ..services.backend_names import refuse_restored_name_clashes
@@ -74,8 +75,20 @@ _JSON_SECRET_COLUMNS = {"vector_sinks": "options"}
 
 
 def _redact_json_secrets(table_name: str, row_dict: dict[str, Any]) -> None:
-    """Strip enc:-prefixed secret values from JSON columns, and mask the agent's
-    credentials in the snapshot history, in-place."""
+    """Strip enc:-prefixed secret values from JSON columns and the passwords of
+    the HA instances, and mask the agent's credentials in the snapshot history
+    and the secrets in the requests that the audit log keeps, in-place."""
+    if table_name == "audit_events":
+        if row_dict.get("payload"):
+            from .audit import mask_payload_secrets
+
+            row_dict["payload"] = mask_payload_secrets(row_dict.get("path") or "", row_dict["payload"])
+        return
+    if table_name == "settings" and row_dict.get("key") == "haproxy_instances" and row_dict.get("value"):
+        from .ha import without_passwords
+
+        row_dict["value"] = without_passwords(row_dict["value"])
+        return
     if table_name == "config_snapshots" and row_dict.get("diff"):
         from .policy_agent import redact_bundle_diff
 
@@ -189,6 +202,52 @@ def _stream_db_json_to_zip(
                 f.write(json.dumps(row_dict, default=str).encode("utf-8"))
             f.write(b"]")
         f.write(b"}")
+
+
+def _keep_saved_secrets(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> None:
+    """Add the secret settings of this server to an archive that was made without secrets.
+
+    Restoring replaces all settings. The archive lacks these, so they would be
+    lost, and coreX could for example no longer send its configuration to the
+    HA instances.
+    """
+    from . import ha
+
+    rows = snapshot.get("settings")
+    if rows is None:
+        return
+    archived = {row.get("key") for row in rows}
+    next_id = max((row.get("id") or 0 for row in rows), default=0) + 1
+    table = Setting.__table__
+    saved = db.execute(table.select().where(table.c.key.in_(SECRET_SETTING_KEYS)).order_by(table.c.id)).mappings()
+    for setting in saved.all():
+        if setting["key"] not in archived:
+            rows.append({**_serialize_row(setting, table), "id": next_id})
+            next_id += 1
+    for row in rows:
+        if row.get("key") == "haproxy_instances" and row.get("value"):
+            instances = ha._parse_instances(row["value"])
+            ha.keep_saved_passwords(instances, ha.get_haproxy_instances(db))
+            row["value"] = ha._instances_to_str(instances)
+
+
+def _match_snapshot_files(db: Session, directory: str) -> None:
+    """Make the restored history and the snapshot files on disk agree.
+
+    An entry without its file can no longer be rolled back to, and a file
+    without its entry can no longer be reached.
+    """
+    known = set()
+    for snap in db.query(ConfigSnapshot).filter(ConfigSnapshot.snapshot_path != ""):
+        if snap.snapshot_path and os.path.exists(snap.snapshot_path):
+            known.add(os.path.realpath(snap.snapshot_path))
+        else:
+            snap.snapshot_path = ""
+    db.commit()
+    if os.path.isdir(directory):
+        for entry in list(os.scandir(directory)):
+            if entry.is_file() and os.path.realpath(entry.path) not in known:
+                os.remove(entry.path)
 
 
 def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> int:
@@ -366,10 +425,12 @@ def _collect_files(
     dirs.append((settings.CRS_DIR, "data/crs"))
     dirs.append((settings.CUSTOM_RULES_DIR, "data/custom-rules"))
 
-    # Config snapshot history.
-    from ..services.snapshots import _snapshots_dir
+    # Config snapshot files are full copies of the settings, credentials
+    # included. Without secrets only the history in the database is archived.
+    if include_secrets:
+        from ..services.snapshots import _snapshots_dir
 
-    dirs.append((_snapshots_dir(), "data/snapshots"))
+        dirs.append((_snapshots_dir(), "data/snapshots"))
 
     # GeoIP databases.
     geoip_files = [
@@ -597,6 +658,11 @@ def restore_export(
     before = applied_config(db)
 
     # Restore DB.
+    if not manifest.get("include_secrets", True):
+        _keep_saved_secrets(db, db_snapshot)
+    # Older archives can hold requests from before the audit log masked secrets.
+    for row in db_snapshot.get("audit_events", []):
+        _redact_json_secrets("audit_events", row)
     tables_restored = _restore_db_from_snapshot(db, db_snapshot)
 
     # Restore files.
@@ -623,10 +689,14 @@ def restore_export(
         ("data/lists", settings.SECURITY_LISTS_DIR),
         ("data/crs", settings.CRS_DIR),
         ("data/custom-rules", settings.CUSTOM_RULES_DIR),
-        ("data/snapshots", _snapshots_dir()),
     ]
+    # An archive without secrets has no snapshot files. Those on this server
+    # stay, so its own history can still be rolled back to.
+    if manifest.get("include_secrets", True) or any(n.startswith("data/snapshots/") for n in zf.namelist()):
+        dir_mappings.append(("data/snapshots", _snapshots_dir()))
     for arc_prefix, dest_dir in dir_mappings:
         files_restored += _extract_dir_from_zip(zf, arc_prefix, dest_dir)
+    _match_snapshot_files(db, _snapshots_dir())
 
     # GeoIP databases.
     geoip_files = [

@@ -323,10 +323,35 @@ def _method_allowed(method: str, scope: str | None = None) -> bool:
     return method in _READ_METHODS
 
 
-def _tool_annotations(method: str) -> dict[str, bool]:
+# Not DELETE, but they still throw something away, replace it as a whole or
+# interrupt traffic, so clients should warn the way they do for a deletion.
+_DESTRUCTIVE_TOOLS = frozenset({
+    "clear_all_caches",
+    "clear_backend_cache",
+    "purge_page_protect_exclusions",
+    "reset_discovery",
+    "reset_page_protect_script_hash",
+    "restart_service",
+    "restart_vector",
+    "restore_waf_rule",
+    "revert_config",
+    "rollback_config_snapshot",
+    "rollback_crs",
+    "rotate_cap_key_secret",
+    "rotate_issuer",
+    "update_asn_list",
+    "update_dns_nameservers",
+    "update_geo_list",
+    "update_ja4_list",
+    "update_network_list",
+    "update_pattern_list",
+})
+
+
+def _tool_annotations(method: str, name: str) -> dict[str, bool]:
     return {
         "readOnlyHint": method in _READ_METHODS,
-        "destructiveHint": method == "DELETE",
+        "destructiveHint": method == "DELETE" or name in _DESTRUCTIVE_TOOLS,
         "idempotentHint": method in ("GET", "HEAD", "PUT"),
         "openWorldHint": False,
     }
@@ -611,7 +636,7 @@ async def discover_tools(spec: dict | None = None, scope: str | None = None) -> 
                     "properties": properties,
                     "required": required,
                 },
-                "annotations": _tool_annotations(method),
+                "annotations": _tool_annotations(method, base_name),
                 "_method": method,
                 "_path": path,
                 "_body_kind": body_kind,
@@ -699,23 +724,76 @@ def compact_json(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
-def _truncate_text(text: str) -> str:
-    if len(text) <= _MAX_RESPONSE_CHARS:
+def _truncate_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
         return text
-    return text[: _MAX_RESPONSE_CHARS] + f"\n... [truncated, {len(text)} chars total]"
+    note = f"\n... [truncated, {len(text)} chars total]"
+    return text[: max(limit - len(note), 0)] + note
+
+
+_SHORTENED_NOTE = (
+    "\n[Shortened to fit. \"... N more not shown\" stands for left out items; never write a shortened list back.]"
+)
+
+
+def _shorten(value: Any, inner: int, chars: int, outer: int | None, in_list: bool = False) -> Any:
+    """Copy with at most ``inner`` items in a list that sits inside another
+    list, ``outer`` in any other list (None: all), and ``chars`` characters in a text."""
+    if isinstance(value, str):
+        return value if len(value) <= chars else f"{value[:chars]}... [cut, {len(value)} characters in total]"
+    if isinstance(value, dict):
+        return {k: _shorten(v, inner, chars, outer, in_list) for k, v in value.items()}
+    if isinstance(value, list):
+        keep = inner if in_list else outer
+        kept = value if keep is None else value[:keep]
+        out = [_shorten(v, inner, chars, outer, True) for v in kept]
+        if len(kept) < len(value):
+            out.append(f"... {len(value) - len(kept)} more not shown")
+        return out
+    return value
+
+
+def fit_json(value: Any, limit: int) -> str:
+    """Serialize within ``limit`` characters.
+
+    Cutting the text off would hide every item after a long one. This shortens
+    what is inside the items first, so each item of the result stays visible,
+    and leaves out whole items only when that is not enough.
+    """
+    text = compact_json(value)
+    if len(text) <= limit:
+        return text
+    room = max(limit - len(_SHORTENED_NOTE), 0)
+    steps = [(50, room // 2), (20, room // 4), (10, room // 8), (5, room // 16), (3, 500), (1, 200), (0, 100)]
+    for inner, chars in steps:
+        short = compact_json(_shorten(value, inner, chars, None))
+        if len(short) <= room:
+            return short + _SHORTENED_NOTE
+    best = None
+    low, high = 1, room // 2
+    while low <= high:
+        outer = (low + high) // 2
+        short = compact_json(_shorten(value, 1, 200, outer))
+        if len(short) <= room:
+            best, low = short, outer + 1
+        else:
+            high = outer - 1
+    return best + _SHORTENED_NOTE if best is not None else _truncate_text(text, limit)
 
 
 # ---------------------------------------------------------------------------
 # Tool execution
 # ---------------------------------------------------------------------------
 
-async def call_tool(tool: dict, args: dict) -> tuple[str, bool]:
+async def call_tool(tool: dict, args: dict, max_chars: int | None = None) -> tuple[str, bool]:
     """Execute a tool by forwarding the request to the backend API.
 
     Returns (text, is_error). text is the response body as a JSON string
-    (or plain text). is_error is True when the backend returned >= 400.
+    (or plain text), shortened to ``max_chars`` when the caller asks for less
+    than the server limit. is_error is True when the backend returned >= 400.
     """
     _validate_args(tool, args)
+    limit = min(max_chars or _MAX_RESPONSE_CHARS, _MAX_RESPONSE_CHARS)
 
     method = tool["_method"]
     path = tool["_path"]
@@ -780,16 +858,14 @@ async def call_tool(tool: dict, args: dict) -> tuple[str, bool]:
         })
         return text, True
 
+    is_error = resp.status_code >= 400
+    prefix = f"HTTP {resp.status_code}: " if is_error else ""
+    limit -= len(prefix)
     if "application/json" in content_type:
         try:
-            text = compact_json(resp.json())
+            text = fit_json(resp.json(), limit)
         except Exception:
-            text = resp.text
+            text = _truncate_text(resp.text, limit)
     else:
-        text = resp.text
-
-    text = _truncate_text(text)
-    is_error = resp.status_code >= 400
-    if is_error:
-        text = f"HTTP {resp.status_code}: {text}"
-    return text, is_error
+        text = _truncate_text(resp.text, limit)
+    return prefix + text, is_error

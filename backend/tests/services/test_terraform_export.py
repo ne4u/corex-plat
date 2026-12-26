@@ -4804,3 +4804,51 @@ class TestSchemaDrivenOverrides:
         assert "cache_config" in schemas
         assert "mcp_server" in schemas
         assert len(schemas) >= 50, "Should have 50+ resource schemas"
+
+
+class TestHaInstances:
+    """The provider takes HA instances as a list of objects, with an optional password."""
+
+    @staticmethod
+    def _save(db):
+        db.add(Setting(key="ha_enabled", value="true"))
+        value = "corex=http://angie:9100,admin,STATS-PASS;corex2=http://angie2:9100,admin,SECOND-PASS;open=http://angie3:9100"
+        db.add(Setting(key="haproxy_instances", value=value))
+        db.commit()
+
+    def test_passwords_are_left_out_without_secrets(self, db):
+        self._save(db)
+        zf = _export(db)
+        everything = "".join(zf.read(n).decode("utf-8", "replace") for n in zf.namelist())
+        assert "STATS-PASS" not in everything and "SECOND-PASS" not in everything
+        tv = _tfvars(zf)
+        assert '"haproxy_instances" = "' not in tv, "the provider expects a list, not the stored string"
+        for value in ("http://angie:9100", "http://angie2:9100", "http://angie3:9100", "admin"):
+            assert f'"{value}"' in tv
+        secrets = _read(zf, "environments/dev.secrets.tfvars")
+        block = secrets[secrets.index("ha_instance_passwords = {") :].split("\n}\n", 1)[0]
+        # Commented out: an unedited file keeps the live passwords.
+        assert '  # "corex" = "change-me"' in block and '  # "corex2" = "change-me"' in block
+        assert '"open"' not in block
+        main = _module_tf(zf, "management")
+        assert "password = lookup(var.ha_instance_passwords, i.name, null)" in main
+        for path in ("variables.tf", "modules/management/variables.tf"):
+            declared = _read(zf, path)
+            declared = declared[declared.index('variable "ha_instance_passwords"') :].split("\n}\n", 1)[0]
+            assert re.search(r"sensitive\s+= true", declared), path
+
+    @pytest.mark.parametrize("flag", ["include_secrets", "include_system_secrets"])
+    def test_passwords_are_included_on_request(self, db, flag):
+        self._save(db)
+        zf = _export(db, **{flag: True})
+        tv = _tfvars(zf)
+        assert '"STATS-PASS"' in tv and '"SECOND-PASS"' in tv
+        assert "ha_instance_passwords" not in _module_tf(zf, "management")
+        assert 'haproxy_instances = try(var.ha_config["haproxy_instances"], null)' in _module_tf(zf, "management")
+
+    def test_no_password_variable_when_there_is_no_password(self, db):
+        db.add(Setting(key="haproxy_instances", value="open=http://angie3:9100"))
+        db.commit()
+        zf = _export(db)
+        assert '"http://angie3:9100"' in _tfvars(zf)
+        assert "ha_instance_passwords" not in _module_tf(zf, "management")

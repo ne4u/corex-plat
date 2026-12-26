@@ -1088,3 +1088,209 @@ async def test_delegated_token_enforces_user_role_end_to_end(client, db, monkeyp
     finally:
         mcp_tools.reset_delegated_token(ctx)
         await api_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_chat_adds_a_pasted_list_with_one_approval(client, db, openapi_spec, monkeypatch):
+    """From the model's tool call to the saved entries, through the generated tool and the real API."""
+    import tools as mcp_tools
+    from app.services.ai.chat import ChatSession, ChatUser, run_chat
+    from app.services.ai.credentials import ResolvedCredential
+
+    async def backend_request(method, path, **kwargs):
+        return client.request(method, path, params=kwargs.get("params"), json=kwargs.get("json"))
+
+    monkeypatch.setattr(mcp_tools, "backend_request", backend_request)
+    catalog = {t["name"]: t for t in await mcp_tools.discover_tools(spec=openapi_spec, scope="write")}
+
+    class Mcp:
+        async def list_tools(self):
+            return list(catalog.values())
+
+        async def call_tool(self, name, arguments):
+            return await mcp_tools.call_tool(catalog[name], arguments)
+
+        async def get_prompt(self, _name):
+            return ""
+
+    class Model:
+        def __init__(self, *events):
+            self.events = events
+
+        async def stream_chat(self, _messages, _tools, _model):
+            for event in self.events:
+                yield event
+
+    def session(*events):
+        credential = ResolvedCredential(id=1, scope="org", provider="openai", api_key="k", base_url=None, model="m")
+        chat = ChatSession(ChatUser(user_id=1, username="alice", role="admin"), credential, mcp=Mcp())
+        chat.adapter = Model(*events)
+        return chat
+
+    lid = client.post("/api/v1/security-lists/network", json={"name": "googlebot"}).json()["id"]
+    networks = [f"192.178.4.{n}/27" for n in range(0, 256, 32)] + ["192.178.5.0/27", "192.178.6.0/27"]
+    entries = [{"value": value, "note": "googlebot"} for value in networks]
+    # As a string, which some models do for nested objects.
+    arguments = _json.dumps({"kind": "network", "lid": lid, "body": {"entries": entries}})
+    call = {"type": "tool_call", "id": "c1", "name": "call_tool"}
+    call["arguments"] = {"name": "add_list_entries", "arguments": arguments}
+
+    history = [{"role": "user", "content": "add these to the list"}]
+    events = [e async for e in run_chat(session(call), history)]
+    pending = [e for e in events if e["type"] == "confirm_required"]
+    assert len(pending) == 1
+    assert pending[0]["arguments"]["body"]["entries"] == entries
+    assert pending[0]["destructive"] is False
+
+    history += [e["message"] for e in events if e["type"] == "message"]
+    approval = {"token": pending[0]["token"], "approved": True}
+    events = [e async for e in run_chat(session({"type": "text", "delta": "Added."}), history, approval)]
+    assert events[-1] == {"type": "done", "status": "complete"}
+    saved = client.get(f"/api/v1/security-lists/network/{lid}/entries").json()
+    assert [e["value"] for e in saved] == networks
+
+
+# ---------------------------------------------------------------------------
+# Results that are too long
+# ---------------------------------------------------------------------------
+
+
+def _json_part(text):
+    import tools as mcp_tools
+
+    assert text.endswith(mcp_tools._SHORTENED_NOTE)
+    return _json.loads(text.removesuffix(mcp_tools._SHORTENED_NOTE))
+
+
+def test_fit_json_leaves_a_short_result_alone():
+    import tools as mcp_tools
+
+    assert mcp_tools.fit_json({"a": [1, 2]}, 100) == '{"a":[1,2]}'
+
+
+@pytest.mark.parametrize("limit", [2_000, 16_384, 100_000])
+def test_fit_json_shows_every_list_even_after_a_huge_one(limit):
+    import tools as mcp_tools
+
+    entries = [{"id": i, "value": f"10.0.{i // 256}.{i % 256}/32", "note": "feed"} for i in range(5_000)]
+    text = mcp_tools.fit_json([{"id": 1, "name": "feed", "entries": entries}, {"id": 2, "name": "googlebot", "entries": []}], limit)
+    assert len(text) <= limit
+    feed, googlebot = _json_part(text)
+    assert googlebot == {"id": 2, "name": "googlebot", "entries": []}
+    assert feed["entries"][-1] == f"... {5_000 - len(feed['entries']) + 1} more not shown"
+
+
+def test_fit_json_uses_the_room_for_one_long_list():
+    import tools as mcp_tools
+
+    text = mcp_tools.fit_json({"total": 5_000, "items": [{"id": i} for i in range(5_000)]}, 16_384)
+    data = _json_part(text)
+    assert 14_000 < len(text) <= 16_384
+    assert data["total"] == 5_000 and data["items"][-1] == f"... {5_000 - len(data['items']) + 1} more not shown"
+
+
+def test_fit_json_cuts_a_long_text_but_keeps_the_rest():
+    import tools as mcp_tools
+
+    data = _json_part(mcp_tools.fit_json({"content": "x" * 100_000, "sha256": "abc"}, 16_384))
+    assert data["sha256"] == "abc" and data["content"].endswith("[cut, 100000 characters in total]")
+
+
+def test_fit_json_never_exceeds_the_limit():
+    import tools as mcp_tools
+
+    assert len(mcp_tools.fit_json({f"10.0.0.{i}": "x" * 50 for i in range(5_000)}, 1_000)) <= 1_000
+
+
+@pytest.mark.asyncio
+async def test_new_list_is_visible_next_to_a_large_one(client, openapi_spec, monkeypatch):
+    import tools as mcp_tools
+
+    async def backend_request(method, path, **kwargs):
+        return client.request(method, path, params=kwargs.get("params"), json=kwargs.get("json"))
+
+    monkeypatch.setattr(mcp_tools, "backend_request", backend_request)
+    feed = [{"value": f"10.{i // 256}.{i % 256}.0/24", "note": "feed"} for i in range(400)]
+    client.post("/api/v1/security-lists/network", json={"name": "a_feed", "entries": feed})
+    client.post("/api/v1/security-lists/network", json={"name": "googlebot"})
+    catalog = {t["name"]: t for t in await mcp_tools.discover_tools(spec=openapi_spec, scope="read")}
+    text, is_error = await mcp_tools.call_tool(catalog["list_network_lists"], {}, max_chars=16_384)
+    assert not is_error and len(text) <= 16_384
+    assert {"a_feed", "googlebot"} <= {item["name"] for item in _json_part(text)}
+
+
+def test_server_reads_the_requested_result_length():
+    import server as mcp_server
+
+    assert mcp_server._requested_max_chars({"_meta": {"corex/maxChars": 500}}) == 500
+    for params in ({}, {"_meta": None}, {"_meta": {"corex/maxChars": "500"}}, {"_meta": {"corex/maxChars": -1}}):
+        assert mcp_server._requested_max_chars(params) is None
+
+
+# ---------------------------------------------------------------------------
+# What the chat learns about the tools
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_risky_tools_are_marked_destructive(openapi_spec):
+    import tools as mcp_tools
+
+    tools = {t["name"]: t for t in await mcp_tools.discover_tools(spec=openapi_spec, scope="write")}
+    assert mcp_tools._DESTRUCTIVE_TOOLS <= set(tools), "renamed or removed endpoint"
+    marked = {n for n, t in tools.items() if t["annotations"]["destructiveHint"]}
+    assert marked == mcp_tools._DESTRUCTIVE_TOOLS | {n for n, t in tools.items() if t["_method"] == "DELETE"}
+    assert not any(tools[n]["annotations"]["readOnlyHint"] for n in marked)
+    assert not {"create_backend", "add_list_entries", "apply_config"} & marked
+
+
+@pytest.mark.asyncio
+async def test_tools_say_when_they_need_confirm(openapi_spec):
+    import tools as mcp_tools
+
+    tools = await mcp_tools.discover_tools(spec=openapi_spec, scope="write")
+    with_confirm = [t for t in tools if "confirm" in t["inputSchema"]["properties"]]
+    assert {t["name"] for t in with_confirm} == {"update_dns_nameservers", "delete_dns_record"}
+    for tool in with_confirm:
+        assert "confirm=true" in tool["description"]
+        assert "Must be true" in tool["inputSchema"]["properties"]["confirm"]["description"]
+    for kind in ("network", "asn", "geo", "ja4", "pattern"):
+        description = next(t["description"] for t in tools if t["name"] == f"update_{kind}_list")
+        assert "replaces every entry" in description and "add_list_entries" in description
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "wanted"),
+    [
+        ("issue a certificate", "issue_cert"),
+        ("renew ssl certificates", "renew_all"),
+        ("apply the config", "apply_config"),
+        ("add networks to a list", "add_list_entries"),
+        ("add entries to a network list", "add_list_entries"),
+        ("list the network lists", "list_network_lists"),
+        ("block an ip address", "create_security_rule"),
+        ("block an ip address", "list_network_lists"),
+        ("change the name servers at the registrar", "update_dns_nameservers"),
+        ("add a dns record", "create_dns_record"),
+        ("remove a backend", "delete_backend"),
+        ("clear the cache", "clear_all_caches"),
+        ("page protect scripts", "list_page_protect_scripts"),
+        ("firewall rules", "list_waf_rules"),
+    ],
+)
+async def test_tool_search_finds_the_tool_for_everyday_words(openapi_spec, query, wanted):
+    import tools as mcp_tools
+    from app.services.ai.chat import _search
+
+    catalog = await mcp_tools.discover_tools(spec=openapi_spec, scope="write")
+    hits = [h["name"] for h in _search(catalog, query, 15)]
+    assert wanted in hits, hits
+
+
+def test_whole_guide_reaches_the_chat():
+    import prompts as mcp_prompts
+    from app.services.ai.chat import GUIDE_MAX_CHARS
+
+    guide = mcp_prompts.get_prompt("corex-manager-guide", {})["messages"][0]["content"]["text"]
+    assert len(guide) <= GUIDE_MAX_CHARS

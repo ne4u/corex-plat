@@ -8,6 +8,7 @@ until the user approves it with a signed confirmation token.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -18,13 +19,17 @@ from . import confirm
 from .corex_mcp import CorexMcpClient, McpError
 from .credentials import ResolvedCredential
 from .providers import ProviderError, get_adapter
+from .providers.base import parse_arguments
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 ROLE_LEVEL = {"viewer": 1, "operator": 2, "admin": 3}
 DIRECT_TOOL_LIMIT = 64
 MAX_HISTORY_MESSAGES = 80
-GUIDE_MAX_CHARS = 16_000
+HISTORY_RESULT_CHARS = 200_000
+OLD_RESULT_CHARS = 300
+GUIDE_MAX_CHARS = 32_000
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 
 META_TOOLS: list[dict[str, Any]] = [
@@ -95,7 +100,7 @@ def wrap_tool_result(name: str, text: str, is_error: bool) -> str:
 
 def normalize_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for m in messages[-MAX_HISTORY_MESSAGES:]:
+    for m in messages:
         role = m.get("role")
         if role == "user":
             out.append({"role": "user", "content": str(m.get("content") or "")})
@@ -127,12 +132,52 @@ def normalize_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "is_error": bool(m.get("is_error")),
                 }
             )
-    while out and out[0]["role"] != "user":
-        out.pop(0)
-    return repair_tool_turns(out)
+    return repair_tool_turns(_shorten_old_results(_recent_turns(out)))
 
 
-INTERRUPTED_RESULT = "Not executed: the turn was interrupted before this tool ran."
+def _recent_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the oldest turns, but never part of a turn.
+
+    The last two turns stay whatever their length: a request with many
+    approvals outgrows the limit on its own, and "continue" refers to the turn
+    before it.
+    """
+    starts = [
+        i for i, m in enumerate(messages) if m["role"] == "user" and (i == 0 or messages[i - 1]["role"] != "user")
+    ]
+    if not starts:
+        return []
+    start = starts[-2:][0]
+    for i in starts:
+        if len(messages) - i <= MAX_HISTORY_MESSAGES:
+            start = min(start, i)
+            break
+    return messages[start:]
+
+
+def _shorten_old_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the newest tool results whole, and only the start of the older ones,
+    so the model still sees what it already did without outgrowing its context."""
+    out = list(messages)
+    left = HISTORY_RESULT_CHARS
+    for i in range(len(out) - 1, -1, -1):
+        m = out[i]
+        if m["role"] != "tool":
+            continue
+        left -= len(m["content"])
+        if left < 0 and len(m["content"]) > OLD_RESULT_CHARS:
+            out[i] = {**m, "content": f"{m['content'][:OLD_RESULT_CHARS]}\n... [older result shortened]"}
+    return out
+
+
+# Also covers a change that was sent but whose result never came back, so it must not claim that nothing ran.
+INTERRUPTED_RESULT = (
+    "No result: the turn was interrupted. If this tool changes something, check the current state "
+    "before you run it again."
+)
+BROKEN_ARGUMENTS = (
+    "Not executed: the arguments were not valid JSON or were cut off. Send them again, with fewer items per call."
+)
 
 
 def repair_tool_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -174,19 +219,89 @@ def repair_tool_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+_SEARCH_NOISE = frozenset(
+    "a an all and any are at by corex do for from how i in into is it its me my of on or please the this to tool "
+    "tools want what which with".split()
+)
+# Words people use, next to the words the tool names use. Verbs count less than what they act on.
+_SEARCH_VERBS = {
+    "add": ("create",),
+    "change": ("update", "set"),
+    "delete": (),
+    "edit": ("update",),
+    "find": ("list", "get"),
+    "make": ("create",),
+    "modify": ("update",),
+    "new": ("create",),
+    "remove": ("delete",),
+    "see": ("list", "get"),
+    "show": ("list", "get"),
+    "view": ("list", "get"),
+}
+_SEARCH_ALIASES = {
+    "address": ("network",),
+    "allow": ("security", "network"),
+    "ban": ("security", "crowdsec"),
+    "block": ("security", "network"),
+    "certificate": ("cert",),
+    "cidr": ("network",),
+    "country": ("geo",),
+    "deny": ("security", "network"),
+    "firewall": ("waf", "security"),
+    "https": ("cert", "listener"),
+    "ip": ("network",),
+    "javascript": ("script",),
+    "log": ("sink", "vector"),
+    "registrar": ("nameserver",),
+    "ssl": ("cert", "cipher"),
+    "subnet": ("network",),
+    "throttle": ("rate",),
+    "tls": ("cert", "cipher"),
+}
+
+
+def _search_words(text: str) -> list[str]:
+    """Lower-case words in the singular, so 'lists' finds 'list' and 'entries' finds 'entry'."""
+    out = []
+    for w in re.split(r"[^a-z0-9]+", text.lower()):
+        if len(w) > 4 and w.endswith("ies"):
+            w = w[:-3] + "y"
+        elif len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+            w = w[:-1]
+        if w:
+            out.append(w)
+    return out
+
+
+def _word_score(word: str, name_words: list[str], name: str, desc_words: set[str]) -> int:
+    if word in name_words:
+        return 6
+    if len(word) >= 4 and any(len(n) >= 4 and (n.startswith(word) or word.startswith(n)) for n in name_words):
+        return 4
+    if len(word) >= 3 and word in name:
+        return 2
+    return 1 if word in desc_words else 0
+
+
 def _search(catalog: list[dict[str, Any]], query: str, limit: int) -> list[dict[str, Any]]:
-    words = [w for w in re.split(r"[^a-z0-9]+", (query or "").lower()) if w]
+    words = [w for w in dict.fromkeys(_search_words(query or "")) if w not in _SEARCH_NOISE]
     scored = []
     for t in catalog:
         name = t["name"].lower()
-        desc = (t.get("description") or "").lower()
-        score = sum(3 for w in words if w in name) + sum(1 for w in words if w in desc)
+        name_words = _search_words(name)
+        desc_words = set(_search_words(t.get("description") or ""))
+        score = 0.0
+        for w in words:
+            also = _SEARCH_VERBS.get(w) or _SEARCH_ALIASES.get(w) or ()
+            best = max(_word_score(x, name_words, name, desc_words) for x in (w, *also))
+            score += best / 3 if w in _SEARCH_VERBS else best
         if score:
-            scored.append((score, t))
-    scored.sort(key=lambda x: (-x[0], x[1]["name"]))
+            scored.append((score, len(name_words), t))
+    # Between equal matches, the shorter name is about less else.
+    scored.sort(key=lambda x: (-x[0], x[1], x[2]["name"]))
     return [
         {"name": t["name"], "description": (t.get("description") or "")[:200], "read_only": is_read_only(t)}
-        for _, t in scored[: max(1, min(limit or 15, 40))]
+        for _, _, t in scored[: max(1, min(limit or 15, 40))]
     ]
 
 
@@ -217,7 +332,9 @@ class ChatSession:
         if self.user.can_write:
             write_rule = (
                 "You may use mutating tools, but every one is shown to the user for approval before it runs. "
-                "Say briefly what the change will do before calling it. Most config changes are staged until "
+                "Say briefly what the change will do before calling it. One approval covers one call, so use a tool "
+                "that takes many items at once where there is one (add_list_entries for list entries) instead of one "
+                "call per item. Most config changes are staged until "
                 "apply_config is run; never apply config unless the user asks for it."
             )
         else:
@@ -255,6 +372,8 @@ class ChatSession:
         """Map one model tool call to a local result, a read-only execution, or a confirmation."""
         fn = call["name"]
         args = call.get("arguments") or {}
+        if "_raw" in args:
+            return {"kind": "result", "text": BROKEN_ARGUMENTS, "is_error": True, "tool": fn}
         if self.meta:
             if fn == "search_tools":
                 try:
@@ -277,7 +396,10 @@ class ChatSession:
             if fn != "call_tool":
                 return {"kind": "result", "text": f"Unknown tool: {fn}", "is_error": True, "tool": fn}
             target = str(args.get("name") or "")
-            target_args = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
+            # Some models send the inner object as a JSON string.
+            target_args = parse_arguments(args.get("arguments"))
+            if "_raw" in target_args:
+                return {"kind": "result", "text": BROKEN_ARGUMENTS, "is_error": True, "tool": target or fn}
         else:
             target, target_args = fn, args
 
@@ -297,6 +419,16 @@ class ChatSession:
             "destructive": bool((tool.get("annotations") or {}).get("destructiveHint")),
             "description": tool.get("description") or "",
         }
+
+
+def _empty_answer(stop_reason: str | None, action_ran: bool) -> str:
+    """What to tell the user when the model returned neither text nor a tool call."""
+    if str(stop_reason).lower() in ("length", "max_tokens"):
+        why = "The AI model reached its output limit before it answered. Ask for less at once or choose another model."
+    else:
+        reason = f" (reason: {stop_reason})" if stop_reason and str(stop_reason).lower() != "stop" else ""
+        why = f"The AI model returned an empty answer{reason}. Try again or choose another model."
+    return f"The approved action ran, but nothing followed it. {why}" if action_ran else why
 
 
 def _tool_message(call_id: str, fn: str, tool: str, text: str, is_error: bool) -> dict[str, Any]:
@@ -329,6 +461,7 @@ async def run_chat(
         yield {"type": "done", "status": "error"}
         return
 
+    action_ran = False  # an approved action ran, and the model has not said anything since
     if confirmation:
         try:
             payload = confirm.verify(confirmation["token"], user_id=user.user_id, username=user.username)
@@ -348,6 +481,7 @@ async def run_chat(
             else:
                 yield {"type": "tool_call", "id": call_id, "tool": payload["tool"], "arguments": payload["args"]}
                 text, is_error = await session.execute(payload["tool"], payload["args"])
+                action_ran = not is_error
         else:
             text, is_error = "The user rejected this action. Do not retry it unless they ask.", True
         msg = _tool_message(call_id, payload["fn"], payload["tool"], text, is_error)
@@ -362,6 +496,7 @@ async def run_chat(
     for _round in range(settings.AI_CHAT_MAX_TOOL_ROUNDS):
         text_parts: list[str] = []
         calls: list[dict[str, Any]] = []
+        stop_reason = None
         try:
             async for ev in session.adapter.stream_chat(
                 [{"role": "system", "content": system}, *messages], llm_tools, session.credential.model
@@ -373,6 +508,8 @@ async def run_chat(
                     calls.append(
                         {"id": ev["id"], "name": ev["name"], "arguments": ev["arguments"], "extra": ev.get("extra") or {}}
                     )
+                elif ev["type"] == "done":
+                    stop_reason = ev.get("stop_reason")
         except ProviderError as exc:
             yield {"type": "error", "message": str(exc)}
             yield {"type": "done", "status": "error"}
@@ -381,6 +518,18 @@ async def run_chat(
             yield {"type": "error", "message": f"AI provider request failed: {type(exc).__name__}"}
             yield {"type": "done", "status": "error"}
             return
+
+        if not calls and not "".join(text_parts).strip():
+            logger.warning(
+                "AI chat: empty answer from %s model %s, stop reason %s",
+                session.credential.provider,
+                session.credential.model,
+                stop_reason,
+            )
+            yield {"type": "error", "message": _empty_answer(stop_reason, action_ran)}
+            yield {"type": "done", "status": "error"}
+            return
+        action_ran = False
 
         assistant: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts)}
         if calls:

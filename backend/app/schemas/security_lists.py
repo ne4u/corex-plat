@@ -14,6 +14,17 @@ class NetworkListEntryInline(BaseModel):
     note: str | None = None
 
 
+class ListEntriesAdd(BaseModel):
+    entries: list[NetworkListEntryInline] = Field(min_length=1, max_length=10_000)
+
+
+class ListEntriesAdded(BaseModel):
+    added: int
+    # Already on the list, or more than once in the request.
+    skipped: int
+    entry_count: int
+
+
 class NetworkListBase(BaseModel):
     name: str
     description: str | None = None
@@ -414,6 +425,8 @@ __all__ = [
     "Ja4ListEntryUpdate",
     "Ja4ListResponse",
     "Ja4ListUpdate",
+    "ListEntriesAdd",
+    "ListEntriesAdded",
     "NetworkListBase",
     "NetworkListCreate",
     "NetworkListEntryBase",
