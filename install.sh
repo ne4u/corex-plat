@@ -49,6 +49,7 @@ ALLOW_LOCAL_MULTI_NODE=0
 ASSUME_YES=0
 COMPOSE_PROGRAM=""
 SPINNER_PID=""
+INSTALLER_OUTDATED=0
 
 log() {
     spinner_stop
@@ -819,6 +820,20 @@ extract_source_archive() {
     [ -f "$SOURCE_ROOT/docker-compose.yml" ] || die "source archive is missing docker-compose.yml"
     [ -f "$SOURCE_ROOT/.env.example" ] || die "source archive is missing .env.example"
     [ -f "$SOURCE_ROOT/install.sh" ] || die "source archive is missing install.sh"
+}
+
+# The source to install contains the installer that belongs to it. Another one can
+# miss a step that this version needs. It still goes on: the copy at the
+# installation root is always the one from the previous update.
+check_installer_version() {
+    local self="${BASH_SOURCE[0]:-}"
+    # Not every host has cmp.
+    if [ ! -f "$self" ] || [ "$(<"$self")" = "$(<"$SOURCE_ROOT/install.sh")" ]; then
+        return 0
+    fi
+    INSTALLER_OUTDATED=1
+    warn "this installer may be out of date: it differs from the one in $REF. The $COMMAND continues. If it fails, download the current installer and try again:
+  curl -fsSL https://raw.githubusercontent.com/${REPO}/${COMMIT}/install.sh -o corex-install.sh"
 }
 
 stage_release() {
@@ -2335,6 +2350,7 @@ main() {
     local archive_url="${COREX_ARCHIVE_URL:-https://github.com/${REPO}/archive/${COMMIT}.tar.gz}"
     EXTRACT_TMP_DIR=""
     extract_source_archive "$archive_url"
+    check_installer_version
     if [ "$NO_DEPLOY" -eq 0 ] && [ "$TARGET" = "bare" ]; then
         bare_check
     fi
@@ -2394,6 +2410,9 @@ main() {
     log "  Commit:       $COMMIT"
     log "  Release:      $RELEASE_DIR"
     log "  Target:       $TARGET"
+    if [ "$INSTALLER_OUTDATED" -eq 1 ] && ! [ "${BASH_SOURCE[0]}" -ef "$INSTALL_DIR/corex-install.sh" ]; then
+        log "  Installer:    use $INSTALL_DIR/corex-install.sh from now on; the one you ran may be out of date"
+    fi
     if [ "$NO_DEPLOY" -eq 0 ]; then
         address=$(host_address)
         log "  Web UI:       https://$address:3443 (self-signed certificate)"

@@ -1695,6 +1695,44 @@ test_podman_and_bare_check_the_host() {
     [ ! -e "$install_dir" ] || fail "a rejected install left files at the installation root"
 }
 
+# The installer says so if it is not the one that belongs to the source it installs.
+test_outdated_installer_is_reported() {
+    local install_dir="$TMP_ROOT/install-outdated" run_log="$TMP_ROOT/outdated.log" old="$TMP_ROOT/old-install.sh"
+    local warning='^Warning: this installer may be out of date: it differs from the one in main\.'
+    local next="^  Installer:    use $install_dir/corex-install.sh from now on"
+
+    { cat "$REPO_ROOT/install.sh"; printf '# an older version\n'; } >"$old"
+    chmod +x "$old"
+    run_old() {
+        COREX_COMMIT="$TEST_COMMIT" COREX_ARCHIVE_URL="file://$ARCHIVE" \
+            "$@" --path "$install_dir" --no-deploy >"$run_log" 2>&1 || {
+            cat "$run_log" >&2
+            fail "an outdated installer did not finish: $*"
+        }
+    }
+
+    # A downloaded copy stays as it is, so point to the one that is kept up to date.
+    run_old "$old" install
+    grep -q "$warning The install continues\." "$run_log" || fail "no warning about an outdated installer"
+    grep -Fxq "  curl -fsSL https://raw.githubusercontent.com/ne4u/corex-plat/$TEST_COMMIT/install.sh -o corex-install.sh" \
+        "$run_log" || fail "no command to download the current installer"
+    grep -q "$next" "$run_log" || fail "no hint to use the installed copy"
+    cmp -s "$install_dir/corex-install.sh" "$REPO_ROOT/install.sh" || fail "the installed copy is not the current one"
+
+    # The installed copy replaces itself.
+    cp "$old" "$install_dir/corex-install.sh"
+    run_old "$install_dir/corex-install.sh" update
+    grep -q "$warning The update continues\." "$run_log" || fail "no warning about an outdated installed copy"
+    ! grep -q "$next" "$run_log" || fail "the hint names the copy that was running"
+
+    run_old "$install_dir/corex-install.sh" update
+    ! grep -q 'out of date' "$run_log" || fail "a warning about the current installer"
+    # Without a file there is nothing to compare.
+    # shellcheck disable=SC2016
+    run_old bash -c 'bash -s -- "$@" <"$0"' "$old" update
+    ! grep -q 'out of date' "$run_log" || fail "a warning about an installer without a file"
+}
+
 # An update replaces the copy at the installation root, also while that copy runs.
 test_update_from_the_installed_copy() {
     local install_dir="$TMP_ROOT/install-own-copy" run_log="$TMP_ROOT/own-copy.log" copy
@@ -1765,6 +1803,7 @@ test_enable_xdp_install
 test_staged_xdp_warns_on_unsupported_docker
 test_enable_xdp_update_keeps_settings
 test_enable_xdp_rejects_unsupported_hosts
+test_outdated_installer_is_reported
 test_update_from_the_installed_copy
 test_podman_lifecycle
 test_bare_lifecycle

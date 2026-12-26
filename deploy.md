@@ -38,6 +38,12 @@ To update later, preferably download the current installer again and run:
 sudo ./corex-install.sh update
 ```
 
+After downloading the source, and before changing anything, the installer
+compares itself with the one in that source. If they differ, it warns that it may
+be out of date, shows how to download the matching one, and continues. Each
+install and update also puts the matching installer at
+`/opt/corex_manager/corex-install.sh` (or the custom `--path`).
+
 If no command is supplied, the script auto-detects `install` vs `update` from
 the installation root. Installer state, a host-owned `.env`, a `current`
 symlink, or an existing release tree all count as a previous installation; in
