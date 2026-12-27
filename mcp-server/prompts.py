@@ -282,7 +282,8 @@ families:
 - Cache clearing: `clear_backend_cache`, `clear_all_caches` (confirm first).
 - Response transforms: `list_resp_transforms`, `create_resp_transform`,
   `update_resp_transform`, `delete_resp_transform`, `reorder_resp_transforms`,
-  `validate_resp_transform`.
+  `validate_resp_transform`, `preview_resp_transform` (what a rule makes of
+  a sample text).
 
 ### API Armor
 

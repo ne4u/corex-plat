@@ -1185,6 +1185,8 @@ pub struct RespTransformCfg {
     pub enabled: bool,
     pub valkey_url: Option<String>,
     pub fallback_key_env: Option<String>,
+    /// AES key of this installation, for all that has no variable of its own.
+    pub mask_key: Option<String>,
     /// Priority-ordered rules (resp_transform/{backend}.json parity).
     pub rules: Vec<TransformCfg>,
 }
@@ -1216,12 +1218,12 @@ pub struct TransformCfg {
     pub mask_mode: Option<String>,
     /// email | phone | ssn | credit_card | ip
     pub detector: Option<String>,
-    /// tokenize | encrypt
+    /// hide | partial | tokenize | encrypt
     pub token_mode: Option<String>,
     pub token_prefix: Option<String>,
     /// seconds; tokenize mode.
     pub token_ttl: Option<u64>,
-    /// env var name holding the AES key — never the key itself.
+    /// env var name holding another AES key than `mask_key`.
     pub encrypt_key_env: Option<String>,
     /// Also detokenize URL query strings on request — the resolved
     /// args ride the verdict's `req-args` (HAProxy set-query parity).

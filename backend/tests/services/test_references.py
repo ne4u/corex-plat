@@ -36,7 +36,7 @@ def test_every_foreign_key_is_checked(table, checked, handled):
     names = {f"{column.class_.__tablename__}.{column.key}" for columns, _, _ in checked for column in columns}
     # An empty list means every listener, one with only a deleted listener means none.
     lists = {f"{t.name}.listener_ids" for t in Base.metadata.tables.values() if "listener_ids" in t.columns}
-    rules = {f"{t}.backend_ids" for t in ("request_headers", "response_headers")}
+    rules = {f"{t}.backend_ids" for t in ("request_headers", "response_headers", "response_transforms")}
     assert names | handled == _foreign_keys(table) | (lists if table == "listeners" else rules)
 
 

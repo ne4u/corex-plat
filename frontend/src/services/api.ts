@@ -432,7 +432,7 @@ export const responseTransforms = {
   update: (id: number, data: Record<string, unknown>) => api.put(`/resp-transforms/${id}`, data),
   remove: (id: number) => api.delete(`/resp-transforms/${id}`),
   reorder: (orderedIds: number[]) => api.put('/resp-transforms/reorder', { ordered_ids: orderedIds }),
-  validate: (data: Record<string, unknown>) => api.post('/resp-transforms/validate', data),
+  preview: (data: Record<string, unknown>) => api.post('/resp-transforms/preview', data),
 }
 
 export const responseHeaders = {

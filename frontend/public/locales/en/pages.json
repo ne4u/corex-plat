@@ -818,7 +818,7 @@
     },
     "respTransform": {
       "title": "Response Transforms",
-      "description": "Enables response body rewriting, injection, and bidirectional mask/unmask inside the policy agent. When enabled, transform rules become configurable per-backend on the Response Transforms page. Mask mode uses Valkey (tokenize) or AES-256-GCM (encrypt) for sensitive data protection.",
+      "description": "Adds the Response Transforms page: hide personal data in responses, replace a text or insert one. The policy agent does the work. Page Protect needs this to insert its script into pages.",
       "enable": "Enable response transforms module",
       "save": "Save Response Transforms Setting",
       "enabled": "Response Transforms module enabled.",
@@ -2915,80 +2915,195 @@
     }
   },
   "responseTransforms": {
-    "title": "Response Transforms",
-    "addTransform": "Add Transform",
-    "description": "Rewrite, inject, or mask response body content per-backend. Mask rules also unmask tokens in request bodies (bidirectional). Requires the Response Transform module enabled in Global Options.",
+    "rules": "Transforms",
+    "help": "Change what your backends send before visitors get it: hide personal data, replace a text or insert one. All transforms that fit are applied, from top to bottom.",
+    "add": "Add Transform",
+    "empty": "No transforms yet. Add one to hide email addresses or card numbers, for example.",
+    "added": "Saved {{name}}. You can add another one.",
+    "confirmDelete": "Delete the transform \"{{name}}\"?",
+    "beacon": "Page Protect inserts its script into pages before all of these.",
+    "beaconFor": "Page Protect inserts its script into the pages of {{names}} before all of these.",
+    "beaconSettings": "Settings",
+    "backends": "Backends",
+    "noBackends": "There are no backends yet.",
+    "use": "Use {{name}}",
+    "broken": "This does nothing: {{problem}}",
     "tableHeaders": {
-      "name": "Name",
-      "backends": "Backends",
-      "type": "Type",
-      "matchTarget": "Match / Target",
-      "enabled": "Enabled"
+      "does": "What it does",
+      "answers": "Responses",
+      "on": "On"
     },
-    "all": "All",
-    "enabled": "Enabled",
-    "disabled": "Disabled",
+    "does": {
+      "mask": {
+        "email": "Hides email addresses",
+        "phone": "Hides phone numbers",
+        "credit_card": "Hides card numbers",
+        "ssn": "Hides US Social Security numbers",
+        "ip": "Hides IP addresses",
+        "own": "Hides"
+      },
+      "ttl": "works for {{time}}",
+      "query": "also in addresses",
+      "replace": "Replaces",
+      "with": "with",
+      "withNothing": "with nothing",
+      "insert": "Inserts",
+      "position": {
+        "before": "before",
+        "after": "after",
+        "replace": "in place of"
+      },
+      "place": {
+        "headEnd": "at the end of the head",
+        "bodyStart": "at the start of the page",
+        "bodyEnd": "at the end of the page"
+      }
+    },
+    "kind": {
+      "label": "What to do",
+      "mask": "Hide data",
+      "replace": "Replace text",
+      "inject": "Insert text",
+      "maskHelp": "Finds personal data, wherever it is in the response, and sends something else instead.",
+      "replaceHelp": "Replaces a text everywhere in the response, such as an old address in links.",
+      "injectHelp": "Puts a text into the response once, such as a script or a banner."
+    },
+    "pattern": "Regular expression",
+    "syntax": {
+      "label": "How to search",
+      "text": "Text",
+      "pattern": "Regex",
+      "textHelp": "Found exactly as you write it, with the same upper and lower case.",
+      "patternHelp": "A regular expression in the syntax of Rust. It starts with (?i) if upper and lower case do not matter. Lookaheads and backreferences do not work."
+    },
+    "replace": {
+      "find": "Find",
+      "with": "Replace with",
+      "withHelp": "Leave it empty to remove the text.",
+      "withGroups": "$1 is what the first group in parentheses found, $$ is a dollar sign."
+    },
+    "insert": {
+      "text": "Text to insert",
+      "where": "Where",
+      "anchor": "Text in the response",
+      "position": "Position",
+      "places": {
+        "headEnd": "At the end of the head, before </head>",
+        "bodyStart": "At the start of the page, after <body>",
+        "bodyEnd": "At the end of the page, before </body>",
+        "own": "Next to a text of my choice"
+      },
+      "positions": {
+        "before": "Before",
+        "after": "After",
+        "replace": "In place of"
+      }
+    },
+    "mask": {
+      "what": "What to hide",
+      "names": {
+        "email": "Email addresses",
+        "phone": "Phone numbers",
+        "credit_card": "Card numbers",
+        "ssn": "US Social Security numbers",
+        "ip": "IP addresses",
+        "own": "Something else"
+      },
+      "finds": {
+        "email": "Every email address, also in links. Names of image files such as logo@2x.png stay.",
+        "phone": "Numbers with a country code, a leading zero or the usual groups, such as +1 555 123 4567. Dates, IP addresses and long IDs stay.",
+        "credit_card": "Numbers that have the length, the first digits and the check digit of a payment card. Order numbers and timestamps stay.",
+        "ssn": "Numbers in the form 123-45-6789.",
+        "ip": "IPv4 and IPv6 addresses. Version numbers and times stay.",
+        "own": "Whatever your regular expression finds, such as customer numbers."
+      },
+      "patternHelp": "A regular expression in the syntax of Rust. All that it finds is hidden.",
+      "shown": "What visitors see instead",
+      "modes": {
+        "partial": "Stars with a hint",
+        "hide": "Only stars",
+        "tokenize": "Token",
+        "encrypt": "Encrypted token"
+      },
+      "modeHelp": {
+        "partial": "Enough to recognize one's own data. Nobody can get the rest back.",
+        "hide": "Nothing can be seen, not even the length. Nobody can get it back.",
+        "tokenize": "The gateway remembers the value for a while, and puts it back when a visitor sends the token.",
+        "encrypt": "The token holds the value itself, encrypted. It is longer, and never expires."
+      },
+      "tokenHelp": "When a visitor sends a token back, for example in a form or an API call, your backend gets the real value.",
+      "ttl": "Remember the value for",
+      "ttlHelp": "After that, your backend gets the token itself.",
+      "query": "Also put values back in the query string",
+      "queryHelp": "For links with a token, such as /orders?email=TOK_… The real value can then be in the logs of your backend.",
+      "prefix": "Tokens start with",
+      "prefixHelp": "The gateway finds tokens by this. Use another one for each kind of data if your backend has to tell them apart.",
+      "key": "Your own key",
+      "keyHelp": "Not needed: coreX has a key for this. To use another one, enter the name of an environment variable of the policy agent with at least 32 characters."
+    },
+    "answers": {
+      "label": "Which responses",
+      "names": {
+        "html": "Pages (HTML)",
+        "json": "Data (JSON)",
+        "text": "Plain text",
+        "xml": "XML",
+        "script": "JavaScript",
+        "css": "CSS"
+      },
+      "other": "Other content types",
+      "otherPlaceholder": "Others, such as application/ld+json",
+      "allHelp": "Pictures, PDFs and other files that are not text always stay as they are."
+    },
+    "size": {
+      "label": "Largest response",
+      "upTo": "up to {{size}}",
+      "help": "Larger ones are sent as they are. The gateway needs memory for each response that it changes.",
+      "maskNotice": "Responses with more than {{size}} are sent as they are, with all data in them. You can change the limit under More settings."
+    },
+    "more": "More settings",
+    "try": {
+      "label": "Try it",
+      "placeholder": "Paste a part of a page or of an API response",
+      "result": "Visitors get",
+      "empty": "Enter a text to see what happens.",
+      "incomplete": "Fill in the fields above to see what happens.",
+      "asking": "Checking…",
+      "unchanged": "Nothing to change in this text.",
+      "unavailable": "There is no preview, because the policy agent does not answer or is too old. You can save the transform anyway."
+    },
+    "suggest": {
+      "mask": {
+        "email": "Hide email addresses",
+        "phone": "Hide phone numbers",
+        "credit_card": "Hide card numbers",
+        "ssn": "Hide Social Security numbers",
+        "ip": "Hide IP addresses",
+        "own": "Hide data"
+      },
+      "insert": {
+        "headEnd": "Insert into the head",
+        "bodyStart": "Insert at the start",
+        "bodyEnd": "Insert at the end",
+        "own": "Insert text"
+      },
+      "replace": "Replace {{text}}"
+    },
+    "errors": {
+      "pattern": "Enter the regular expression that finds what to hide.",
+      "find": "Enter the text to look for.",
+      "insert": "Enter the text to insert.",
+      "prefix": "The start of tokens needs 2 to 32 characters, without spaces, quotes, <, >, &, % and \\.",
+      "ttl": "Enter how long the values are remembered.",
+      "answers": "Choose at least one kind of response, or all of them.",
+      "backend": "Choose at least one backend, or all of them."
+    },
     "modal": {
-      "editTitle": "Edit Transform",
       "addTitle": "Add Transform",
+      "editTitle": "Edit Transform",
       "name": "Name",
-      "backendsNoneAll": "Backends (none = all)",
-      "transformType": "Transform Type",
-      "transformTypeReplace": "Replace (regex find/replace)",
-      "transformTypeInject": "Inject (insert at anchor)",
-      "transformTypeMask": "Mask (detect & tokenize/encrypt)",
-      "contentTypes": "Content Types",
-      "contentTypesPlaceholder": "text/html, application/json (blank = all)",
-      "findRegex": "Find Regex",
-      "replaceString": "Replace String",
-      "anchorRegex": "Anchor Regex",
-      "injectPosition": "Inject Position",
-      "injectPositionBefore": "Before match",
-      "injectPositionAfter": "After match",
-      "injectPositionReplace": "Replace match",
-      "injectString": "Inject String",
-      "maskMode": "Mask Mode",
-      "maskModeDetector": "Detector (built-in PII)",
-      "maskModeRegex": "Custom Regex",
-      "tokenMode": "Token Mode",
-      "tokenModeTokenize": "Tokenize (Valkey store + TTL)",
-      "tokenModeEncrypt": "Encrypt (AES-256-GCM)",
-      "detector": "Detector",
-      "detectorEmail": "Email",
-      "detectorPhone": "Phone",
-      "detectorSsn": "SSN",
-      "detectorCreditCard": "Credit Card",
-      "detectorIp": "IP Address",
-      "customRegex": "Custom Regex",
-      "tokenPrefix": "Token Prefix",
-      "tokenTtl": "Token TTL (seconds)",
-      "encryptKeyEnv": "Encrypt Key Env Var",
-      "encryptKeyEnvPlaceholder": "RESP_TRANSFORM_KEY",
-      "detokenizeQuery": "Also detokenize query string",
-      "maxBodySize": "Max Body Size (bytes)",
-      "enabled": "Enabled",
-      "save": "Save"
-    },
-    "tooltips": {
-      "name": "Display name for this response transform rule.",
-      "backends": "Backends this rule applies to; none means all backends.",
-      "transformType": "replace = regex find/replace in response body; inject = insert content at an anchor; mask = detect sensitive data and replace with tokens.",
-      "contentTypes": "Comma-separated MIME type prefixes to match (e.g. text/html, application/json). Empty = all content types.",
-      "maxBodySize": "Skip transformation if response body exceeds this size (bytes). Default 1MB.",
-      "findRegex": "Regex pattern to find in the response body. Uses Rust regex syntax (linear-time, no backtracking).",
-      "replaceString": "Replacement string. Supports $1, $2 backreferences.",
-      "injectString": "Content to inject at the anchor position.",
-      "injectPosition": "Where to inject relative to the regex match: before, after, or replace the match.",
-      "maskMode": "detector = use built-in PII detector; regex = use custom regex.",
-      "detector": "Built-in PII detector: email, phone, ssn, credit_card, ip.",
-      "tokenMode": "tokenize = store token→original in Valkey with TTL; encrypt = AES-256-GCM encrypt with env key.",
-      "tokenPrefix": "Prefix for generated tokens (e.g. TOK_ or ENC_). Used to find tokens in request bodies for unmasking.",
-      "tokenTtl": "TTL in seconds for tokenize mode. After expiry, original data is unrecoverable.",
-      "encryptKeyEnv": "Name of the environment variable holding the AES-256 key (min 32 bytes). The key itself is never stored in the DB.",
-      "detokenizeQuery": "When enabled, tokens from this rule are also resolved back to original values in URL query strings on incoming requests (e.g. tokens in href links). Note: tokens in URLs may appear in access logs, browser history, and Referer headers.",
-      "enabled": "Whether this rule is active."
-    },
-    "system": "System"
+      "nameHelp": "Only for you. Leave it empty to use the suggestion."
+    }
   },
   "securityLists": {
     "title": "Security Lists",

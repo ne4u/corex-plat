@@ -1939,6 +1939,9 @@ class _GenCtx:
         # Leak-watch scope: None when off, empty set for every listener.
         self._xngin_leak_ids: set[int] | None = None
         self._xngin_leak_max: int = 0
+        # backend id → the largest body a response transform changes there
+        self._xngin_transform_max: dict[int, int] = {}
+        self._xngin_backends: dict[int, set[int]] = {}
         self._xngin_gates = self._build_xngin_gates(db)
 
     def _build_xngin_gates(self, db: Session) -> tuple[set[int], set[int]]:
@@ -1947,7 +1950,7 @@ class _GenCtx:
         from app.models.routing import RateLimit, ResponseTransform
         from app.models.security import SecurityRule
         from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
-        from app.services.resp_transform import _matches_backend
+        from app.services.resp_transform import HELD_BODY_MAX, _matches_backend, makes_tokens
         from app.services.security_rules import expression_ast_checks_user, expression_ast_is_response
         from app.services.waf_directives import has_waf_for_listener
 
@@ -1955,7 +1958,7 @@ class _GenCtx:
         resp_ids: set[int] = set()
         tap_ids: set[int] = set()
 
-        listener_backends: dict[int, set[int]] = {}
+        listener_backends = self._xngin_backends
         for listener in db.query(Listener).filter(Listener.enabled.is_(True)).all():
             bids: set[int] = set()
             if listener.default_backend_id:
@@ -2025,7 +2028,9 @@ class _GenCtx:
                 for backend in backends:
                     if _matches_backend(t, backend):
                         resp_tx_backends.add(backend.id)
-                        if t.transform_type == "mask":
+                        size = min(t.max_body_size or 0, HELD_BODY_MAX)
+                        self._xngin_transform_max[backend.id] = max(size, self._xngin_transform_max.get(backend.id, 0))
+                        if makes_tokens(t):
                             mask_backends.add(backend.id)
                             if t.detokenize_query:
                                 query_detok = True
@@ -2181,12 +2186,14 @@ class _GenCtx:
         """Wire-byte cap for a held response (`xngin_response on`). A
         response whose declared length exceeds it never reaches the
         agent, so leak-watch listeners raise it to the decoded scan limit
-        (a coded body is no larger on the wire than decoded)."""
+        (a coded body is no larger on the wire than decoded), and response
+        transforms to the largest body that one of them changes."""
         base = 1024 * 1024
+        largest = max((self._xngin_transform_max.get(b, 0) for b in self._xngin_backends.get(listener.id, ())), default=0)
         ids = self._xngin_leak_ids
-        if ids is not None and (not ids or listener.id in ids) and self._xngin_leak_max > base:
-            return str(self._xngin_leak_max)
-        return "1m"
+        if ids is not None and (not ids or listener.id in ids):
+            largest = max(largest, self._xngin_leak_max)
+        return str(largest) if largest > base else "1m"
 
 
 # Every backend's http{} upstream has a shared memory zone called

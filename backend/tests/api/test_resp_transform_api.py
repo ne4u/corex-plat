@@ -431,3 +431,41 @@ def test_update_detokenize_query(client, db):
     )
     assert resp.status_code == 200
     assert resp.json()["detokenize_query"] is True
+
+
+def test_wrong_values_get_an_answer_that_helps(client, db):
+    _enable_resp_transform(db)
+    rule = {"name": "one", "transform_type": "replace", "find_regex": "a", "replace_string": "b"}
+    assert client.post("/api/v1/resp-transforms", json=rule).status_code == 200
+    again = client.post("/api/v1/resp-transforms", json=rule)
+    assert (again.status_code, "already exists" in again.json()["detail"]) == (409, True)
+    blank = client.post("/api/v1/resp-transforms", json={**rule, "name": " "})
+    assert (blank.status_code, blank.json()["detail"]) == (400, "A name is required.")
+    rid = client.get("/api/v1/resp-transforms").json()[0]["id"]
+    wrong = client.put(f"/api/v1/resp-transforms/{rid}", json={"find_regex": "(?=a)"})
+    assert (wrong.status_code, type(wrong.json()["detail"])) == (422, list)
+    wrong = client.put(f"/api/v1/resp-transforms/{rid}", json={"find_regex": ""})
+    assert (wrong.status_code, wrong.json()["detail"]) == (400, "replace requires find_regex")
+
+
+def test_preview_works_when_disabled_and_without_an_agent(client, db, monkeypatch):
+    import httpx
+    from app.services import resp_transform
+
+    def post(*_, **__):
+        raise httpx.ConnectError("no agent")
+
+    monkeypatch.setattr(resp_transform.httpx, "post", post)
+    rule = {"transform_type": "mask", "mask_mode": "detector", "detector": "email", "token_mode": "hide"}
+    resp = client.post("/api/v1/resp-transforms/preview", json={**rule, "text": "jane@example.com"})
+    assert resp.status_code == 200
+    assert resp.json() == {"available": False, "text": None, "error": None}
+    assert client.post("/api/v1/resp-transforms/preview", json={**rule, "text": "x" * 5001}).status_code == 422
+
+
+def test_a_rule_that_never_worked_is_listed_with_the_reason(client, db):
+    make_response_transform(db, name="old", find_regex="(?<=a)b", replace_string="c")
+    make_response_transform(db, name="fine", find_regex="b", replace_string="c", priority=1)
+    old, fine = client.get("/api/v1/resp-transforms").json()
+    assert (old["name"], "lookbehind" in old["problem"]) == ("old", True)
+    assert (fine["name"], fine["problem"]) == ("fine", None)

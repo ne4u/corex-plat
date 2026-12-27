@@ -40,7 +40,7 @@ _BACKEND_REFERENCES = (
     ((WafRule.backend_id,), "WAF rule", "WAF rules"),
     ((RequestHeader.backend_id, RequestHeader.backend_ids), "request header", "request headers"),
     ((ResponseHeader.backend_ids,), "response header", "response headers"),
-    ((ResponseTransform.backend_id,), "response transform", "response transforms"),
+    ((ResponseTransform.backend_id, ResponseTransform.backend_ids), "response transform", "response transforms"),
 )
 _LISTENER_REFERENCES = (
     ((WafRule.listener_id,), "WAF rule", "WAF rules"),

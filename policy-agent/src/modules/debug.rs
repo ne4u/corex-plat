@@ -27,6 +27,7 @@ use tracing::{info, warn};
 
 use crate::agent::PolicyAgent;
 use crate::modules::ratelimit::Ns;
+use crate::modules::transforms::Transforms;
 
 pub async fn serve(agent: Arc<PolicyAgent>, listen: &str) -> anyhow::Result<()> {
     if let Some(path) = listen.strip_prefix("unix:") {
@@ -518,6 +519,23 @@ async fn route(
                         "message": "table must be bans|ratelimits|trusted",
                     }),
                 ),
+            }
+        }
+        // What a rule that is still being written would do.
+        ("POST", "/debug/transforms/preview") => {
+            #[derive(serde::Deserialize)]
+            struct Sample {
+                rule: crate::config::TransformCfg,
+                content_type: String,
+                text: String,
+            }
+            let sample: Sample = match serde_json::from_slice(body) {
+                Ok(sample) => sample,
+                Err(e) => return (400, json!({"status": "error", "message": e.to_string()})),
+            };
+            match Transforms::preview(sample.rule, &sample.content_type, sample.text.as_bytes()).await {
+                Ok(text) => (200, json!({"status": "ok", "text": String::from_utf8_lossy(&text)})),
+                Err(e) => (200, json!({"status": "ok", "problem": e})),
             }
         }
         ("GET", "/health") | ("GET", "/healthz") => (200, json!({"status": "ok"})),

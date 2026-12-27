@@ -7,44 +7,50 @@ params for tokenize mode are injected into the global ``modules.lua`` loader by
 ``haproxy.py`` (not stored in the per-backend JSON).
 """
 
+import base64
+import hmac
 import json
+import logging
 import os
-import re
 from typing import Any
 
+import httpx
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.proxy import Backend
 from ..models.routing import ResponseTransform
 from ..schemas.resp_transform import (
+    ResponseTransformBase,
     ResponseTransformCreate,
+    ResponseTransformPreviewRequest,
+    ResponseTransformPreviewResponse,
     ResponseTransformUpdate,
     ResponseTransformValidateRequest,
 )
 from .emit_helpers import _safe_path_name
+from .policy_debug import debug_auth_headers
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
-# Built-in PII detector regex patterns (must match the Rust module's constants).
-DETECTORS: dict[str, str] = {
-    "email": r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
-    "phone": r"\+?\d[\d\s().-]{7,}\d",
-    "ssn": r"\b\d{3}-\d{2}-\d{4}\b",
-    "credit_card": r"\b(?:\d[ -]*?){13,19}\b",
-    "ip": r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
-}
+# The gateway holds no more than this back for the agent, whatever a rule says.
+HELD_BODY_MAX = 16 * 1024 * 1024
+# Modes with a token that the gateway turns back into the value.
+TOKEN_MODES = {"tokenize", "encrypt"}
 
 
-def validate_regex(pattern: str | None) -> bool:
-    """Compile-check a regex pattern. Returns True if valid (or empty)."""
-    if not pattern:
-        return True
-    try:
-        re.compile(pattern)
-        return True
-    except re.error:
-        return False
+def mask_key() -> str:
+    """The AES key for masked values. It has to be the same for all agents, and
+    survive restarts."""
+    digest = hmac.new(settings.SECRET_KEY.encode(), b"corex response transform masks", "sha256").digest()
+    return base64.urlsafe_b64encode(digest).decode()[:32]
+
+
+def makes_tokens(rule: ResponseTransform) -> bool:
+    # Rules from before there was a choice have none.
+    return rule.transform_type == "mask" and (rule.token_mode or "tokenize") in TOKEN_MODES
 
 
 def _rule_to_dict(rule: ResponseTransform) -> dict[str, Any]:
@@ -91,15 +97,54 @@ def _rule_to_dict(rule: ResponseTransform) -> dict[str, Any]:
 
 
 def list_response_transforms(db: Session) -> list[ResponseTransform]:
-    return db.query(ResponseTransform).order_by(ResponseTransform.priority).all()
+    rules = db.query(ResponseTransform).order_by(ResponseTransform.priority, ResponseTransform.id).all()
+    for rule in rules:
+        rule.problem = _problem(rule)
+    return rules
 
 
 def get_response_transform(db: Session, rid: int) -> ResponseTransform | None:
     return db.query(ResponseTransform).filter(ResponseTransform.id == rid).first()
 
 
+class NameTakenError(ValueError):
+    """Another transform has this name."""
+
+
+# Saved without a look at the rest: a rule from before a check was added can
+# still be moved, renamed and switched off.
+_NOT_CHECKED = {"name", "enabled", "priority", "backend_id", "backend_ids"}
+
+
+def _check(db: Session, obj: ResponseTransform, data: dict[str, Any]) -> None:
+    if "name" in data:
+        data["name"] = name = (data["name"] or "").strip()
+        if not name:
+            raise ValueError("A name is required.")
+        taken = db.query(ResponseTransform.id).filter(ResponseTransform.name == name, ResponseTransform.id != obj.id)
+        if taken.first():
+            raise NameTakenError(f"A response transform with the name '{name}' already exists.")
+    if data.keys() - _NOT_CHECKED and (problem := _problem(obj, data)):
+        raise ValueError(problem)
+
+
+def _problem(obj: ResponseTransform, changes: dict[str, Any] | None = None) -> str | None:
+    stored = {k: v for k in ResponseTransformBase.model_fields if (v := getattr(obj, k, None)) is not None}
+    try:
+        ResponseTransformBase(**{**stored, **(changes or {}), "name": "x"})
+    except ValidationError as exc:
+        return _first_problem(exc)
+    return None
+
+
+def _first_problem(exc: ValidationError) -> str:
+    return exc.errors()[0]["msg"].removeprefix("Value error, ")
+
+
 def create_response_transform(db: Session, t_in: ResponseTransformCreate) -> ResponseTransform:
-    obj = ResponseTransform(**t_in.model_dump())
+    data = t_in.model_dump()
+    _check(db, ResponseTransform(), data)
+    obj = ResponseTransform(**data)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -110,7 +155,9 @@ def update_response_transform(db: Session, rid: int, t_in: ResponseTransformUpda
     obj = get_response_transform(db, rid)
     if not obj:
         return None
-    for k, v in t_in.model_dump(exclude_unset=True).items():
+    data = t_in.model_dump(exclude_unset=True)
+    _check(db, obj, data)
+    for k, v in data.items():
         setattr(obj, k, v)
     db.commit()
     db.refresh(obj)
@@ -134,29 +181,34 @@ def reorder_response_transforms(db: Session, ordered_ids: list[int]) -> None:
     db.commit()
 
 
-def validate_response_transform(req: ResponseTransformValidateRequest) -> tuple:
+def validate_response_transform(req: ResponseTransformValidateRequest) -> tuple[bool, str | None]:
     """Validate a transform spec without saving. Returns (valid, error)."""
-    from ..schemas.resp_transform import ResponseTransformBase
-
+    data = req.model_dump(exclude_none=True, exclude={"text", "content_type"})
     try:
-        ResponseTransformBase(
-            name="__validation__",
-            transform_type=req.transform_type,
-            find_regex=req.find_regex,
-            replace_string=req.replace_string,
-            inject_string=req.inject_string,
-            inject_position=req.inject_position,
-            mask_mode=req.mask_mode,
-            detector=req.detector,
-            token_mode=req.token_mode,
-            token_prefix=req.token_prefix,
-            token_ttl=req.token_ttl,
-            encrypt_key_env=req.encrypt_key_env,
-            detokenize_query=req.detokenize_query or False,
-        )
+        ResponseTransformBase(name="x", **data)
         return True, None
-    except Exception as e:
-        return False, str(e)
+    except ValidationError as exc:
+        return False, _first_problem(exc)
+
+
+def preview_response_transform(req: ResponseTransformPreviewRequest) -> ResponseTransformPreviewResponse:
+    """What the rule makes of a sample. Asks the agent, since only the engine
+    that later runs the rule knows for sure."""
+    valid, error = validate_response_transform(req)
+    if not valid:
+        return ResponseTransformPreviewResponse(error=error)
+    fields = req.model_dump(exclude_none=True, exclude={"text", "content_type"})
+    rule = _rule_to_dict(ResponseTransform(enabled=True, priority=0, **fields)) | {"id": 0}
+    sample = {"rule": rule, "content_type": req.content_type, "text": req.text}
+    url = settings.POLICY_AGENT_DEBUG_URL.rstrip("/") + "/debug/transforms/preview"
+    try:
+        reply = httpx.post(url, json=sample, headers=debug_auth_headers(), timeout=3.0)
+        reply.raise_for_status()
+        result = reply.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.info("The policy agent gave no preview of a response transform: %s", exc)
+        return ResponseTransformPreviewResponse(available=False)
+    return ResponseTransformPreviewResponse(text=result.get("text"), error=result.get("problem"))
 
 
 # ---------------------------------------------------------------------------
@@ -339,10 +391,6 @@ def write_resp_transform_files(db: Session) -> dict[str, Any]:
     containing the rules array. Stale files (backends with no rules) are removed.
     Returns a summary dict.
     """
-    import logging
-
-    logger = logging.getLogger(__name__)
-
     out_dir = settings.RESP_TRANSFORM_DIR
     os.makedirs(out_dir, exist_ok=True)
 

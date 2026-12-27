@@ -94,6 +94,7 @@ _SPECIAL_CASES = [
     # Response transforms
     (r"^/resp-transforms/reorder$", "PUT", "reorder_response_transforms", "response_transform", None),
     (r"^/resp-transforms/validate$", "POST", "validate_response_transform", None, None),
+    (r"^/resp-transforms/preview$", "POST", "preview_response_transform", None, None),
     # Settings
     (r"^/settings/geoip/download$", "POST", "download_geoip", "setting", None),
     (r"^/settings/maxmind/license-key$", "PUT", "set_maxmind_license_key", "setting", None),
@@ -188,6 +189,7 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/risk-rules/validate$"),
     ("POST", r"^/verified-bots/test$"),
     ("POST", r"^/resp-transforms/validate$"),
+    ("POST", r"^/resp-transforms/preview$"),
     ("POST", r"^/mcp/policies/validate$"),
     ("POST", r"^/mcp/validate-regex$"),
     # --- Cache flush (operational, no config change) ---

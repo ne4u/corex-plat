@@ -21,6 +21,7 @@ pub mod leak_watch;
 pub mod lists;
 pub mod logic;
 pub mod logins;
+pub mod masking;
 pub(crate) mod page;
 pub mod page_protect;
 pub(crate) mod params;
