@@ -3399,6 +3399,22 @@
     "events": {
       "allActions": "كل الإجراءات",
       "allMethods": "كل الطرق",
+      "actions": {
+        "allow": "مسموح",
+        "deny": "مرفوض",
+        "dlp_blocked": "DLP محظور",
+        "guardrail_blocked": "الحاجز محظور",
+        "blocked": "الإكمال محظور",
+        "rate_limited": "محدود بالمعدل",
+        "ip_rate_limited": "عنوان IP محدود بالمعدل",
+        "approval_pending": "بانتظار الموافقة",
+        "auth_failed": "فشلت المصادقة",
+        "invalid_origin": "مصدر غير صالح",
+        "gateway_disabled": "البوابة معطلة",
+        "invalid_request": "طلب غير صالح",
+        "error": "خطأ",
+        "notification": "إشعار"
+      },
       "searchPlaceholder": "Search request ID, tool, method...",
       "count": "{{count}} حدث",
       "showingRange": "(عرض {{from}}-{{to}} من {{total}})",

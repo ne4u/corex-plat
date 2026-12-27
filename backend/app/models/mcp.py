@@ -270,7 +270,7 @@ class McpEvent(Base):
     tool = Column(String, nullable=True)
     resource_uri = Column(String, nullable=True)
     prompt = Column(String, nullable=True)
-    action = Column(String, nullable=True)  # allow|deny|dlp_block|dlp_redact|guardrail_block|upstream_error
+    action = Column(String, nullable=True)  # allow|deny|dlp_blocked|guardrail_blocked|..., see protocol.rs
     status = Column(String, nullable=True)
     latency_ms = Column(Integer, nullable=True)
     error = Column(Text, nullable=True)

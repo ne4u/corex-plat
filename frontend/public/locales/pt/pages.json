@@ -3399,6 +3399,22 @@
     "events": {
       "allActions": "Todas as ações",
       "allMethods": "Todos os métodos",
+      "actions": {
+        "allow": "Permitido",
+        "deny": "Negado",
+        "dlp_blocked": "DLP bloqueado",
+        "guardrail_blocked": "Guardrail bloqueado",
+        "blocked": "Completion bloqueado",
+        "rate_limited": "Limitado por taxa",
+        "ip_rate_limited": "IP limitado por taxa",
+        "approval_pending": "Aprovação pendente",
+        "auth_failed": "Falha na autenticação",
+        "invalid_origin": "Origem inválida",
+        "gateway_disabled": "Gateway desativado",
+        "invalid_request": "Solicitação inválida",
+        "error": "Erro",
+        "notification": "Notificação"
+      },
       "searchPlaceholder": "Buscar ID, ferramenta, método...",
       "count": "{{count}} evento(s)",
       "showingRange": "(mostrando {{from}}-{{to}} de {{total}})",

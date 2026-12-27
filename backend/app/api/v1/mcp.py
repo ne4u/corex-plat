@@ -2329,6 +2329,18 @@ def export_skill(
 # ==================== Events ====================
 
 
+def _visible_events(q, db: Session, user: User):
+    """Limit a query on McpEvent to the events that the user may see.
+
+    Admins see all of them. Events from before authentication (`auth_failed`,
+    `ip_rate_limited`, ...) have no team, so a team filter would hide them.
+    Others see their teams' events only, so without a team they see none.
+    """
+    if user.is_admin or user.role == "admin":
+        return q
+    return q.filter(McpEvent.team_id.in_(get_user_team_ids(db, user)))
+
+
 @router.get("/events", response_model=McpEventListResponse)
 def list_events(
     from_ts: str | None = Query(None, alias="from"),
@@ -2350,7 +2362,6 @@ def list_events(
     name (written by the gateway into the NDJSON) is preferred; the joined
     name is a fallback for old events that predate the name columns.
     """
-    team_ids = get_user_team_ids(db, user)
     q = (
         db.query(
             McpEvent,
@@ -2362,8 +2373,7 @@ def list_events(
         .outerjoin(Team, McpEvent.team_id == Team.id)
         .outerjoin(McpServer, McpEvent.server_id == McpServer.id)
     )
-    if team_ids:
-        q = q.filter(McpEvent.team_id.in_(team_ids))
+    q = _visible_events(q, db, user)
     if from_ts:
         try:
             q = q.filter(McpEvent.captured_at >= datetime.fromisoformat(from_ts.replace("Z", "+00:00")))
@@ -2626,6 +2636,14 @@ def regenerate_config(
 
 # ==================== Alerts ====================
 
+# Event actions, as the gateway writes them (protocol.rs), that the alert
+# history shows. `deny` is what the gateway's alerter counts as `policy_denied`,
+# and `blocked` is a DLP or guardrail block of completion/complete.
+# Not here: `approval_pending`, because the call is waiting and not refused, and
+# `ip_rate_limited`, because the gateway does not alert on it and one address
+# could push everything else out of the list.
+ALERT_ACTIONS = ("guardrail_blocked", "dlp_blocked", "blocked", "deny", "auth_failed", "rate_limited")
+
 
 @router.get("/alerts/config", response_model=AlertConfigResponse)
 def get_alert_config(
@@ -2683,11 +2701,7 @@ def alert_history(
 ):
     """Get recent alert history."""
     # Alerts are logged as McpEvent entries with specific actions
-    team_ids = get_user_team_ids(db, user)
-    alert_actions = ["guardrail_blocked", "dlp_blocked", "policy_denied", "auth_failed", "rate_limited"]
-    q = db.query(McpEvent).filter(McpEvent.action.in_(alert_actions))
-    if team_ids:
-        q = q.filter(McpEvent.team_id.in_(team_ids))
+    q = _visible_events(db.query(McpEvent).filter(McpEvent.action.in_(ALERT_ACTIONS)), db, user)
     events = q.order_by(McpEvent.captured_at.desc()).limit(limit).all()
     return [
         AlertHistoryItem(

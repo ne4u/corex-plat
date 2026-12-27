@@ -4,6 +4,7 @@ import { RefreshCw, Bell, Activity, Zap, AlertTriangle, Gauge, Clock, ServerCras
 import { mcp } from '../../services/api'
 import { Badge } from '../ui'
 import { useDateTime } from '../../contexts/DateTimeContext'
+import { eventActionKey } from './eventActions'
 
 interface AlertConfig {
   webhook_url: string | null
@@ -385,7 +386,7 @@ export default function McpDashboardTab() {
               {alertHistory.map(a => (
                 <div key={a.id} className="text-xs rounded border border-border px-2 py-1 flex items-center justify-between">
                   <div>
-                    <span className="font-mono">{a.event_type}</span>
+                    <span className="font-medium">{t(eventActionKey(a.event_type), { defaultValue: a.event_type })}</span>
                     <span className="text-muted-foreground ms-2">{a.message}</span>
                   </div>
                   <div className="flex items-center gap-2">

@@ -3399,6 +3399,22 @@
     "events": {
       "allActions": "所有操作",
       "allMethods": "所有方法",
+      "actions": {
+        "allow": "已允许",
+        "deny": "已拒绝",
+        "dlp_blocked": "DLP 已阻止",
+        "guardrail_blocked": "护栏已阻止",
+        "blocked": "补全已阻止",
+        "rate_limited": "速率受限",
+        "ip_rate_limited": "IP 速率受限",
+        "approval_pending": "待审批",
+        "auth_failed": "身份验证失败",
+        "invalid_origin": "来源无效",
+        "gateway_disabled": "网关已禁用",
+        "invalid_request": "请求无效",
+        "error": "错误",
+        "notification": "通知"
+      },
       "searchPlaceholder": "搜索请求 ID、工具、方法...",
       "count": "{{count}}个事件",
       "showingRange": "(显示 {{from}}-{{to}} / {{total}})",

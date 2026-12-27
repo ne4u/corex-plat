@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, Search } from 'lucide-react'
 import { mcp } from '../../services/api'
 import { Badge } from '../ui'
 import { useDateTime } from '../../contexts/DateTimeContext'
+import { EVENT_ACTIONS, eventActionKey } from './eventActions'
 
 interface McpEvent {
   id: number
@@ -30,17 +31,6 @@ interface McpEvent {
   guardrail_hits: any[] | null
 }
 
-const ACTION_COLORS: Record<string, 'success' | 'error' | 'warning' | 'default' | 'info'> = {
-  allow: 'success',
-  deny: 'error',
-  dlp_block: 'error',
-  dlp_redact: 'warning',
-  guardrail_block: 'error',
-  guardrail_redact: 'warning',
-  upstream_error: 'error',
-  rate_limited: 'warning',
-}
-
 const TIME_RANGES = [
   { label: '15m', minutes: 15 },
   { label: '1h', minutes: 60 },
@@ -48,8 +38,6 @@ const TIME_RANGES = [
   { label: '1d', minutes: 1440 },
   { label: '7d', minutes: 10080 },
 ]
-
-const ACTIONS = ['', 'allow', 'deny', 'dlp_block', 'dlp_redact', 'guardrail_block', 'guardrail_redact', 'upstream_error', 'rate_limited']
 
 export default function McpEventsTab() {
   const { t } = useTranslation(['pages', 'common'])
@@ -102,8 +90,9 @@ export default function McpEventsTab() {
             </button>
           ))}
         </div>
-        <select className="input w-40 text-sm" value={actionFilter} onChange={e => { setActionFilter(e.target.value); setOffset(0) }}>
-          {ACTIONS.map(a => <option key={a} value={a}>{a || t('pages:mcpGateway.events.allActions')}</option>)}
+        <select className="input w-48 text-sm" value={actionFilter} onChange={e => { setActionFilter(e.target.value); setOffset(0) }}>
+          <option value="">{t('pages:mcpGateway.events.allActions')}</option>
+          {Object.keys(EVENT_ACTIONS).map(a => <option key={a} value={a}>{t(eventActionKey(a))}</option>)}
         </select>
         <select className="input w-44 text-sm" value={methodFilter} onChange={e => { setMethodFilter(e.target.value); setOffset(0) }}>
           <option value="">{t('pages:mcpGateway.events.allMethods')}</option>
@@ -147,7 +136,7 @@ export default function McpEventsTab() {
                   {expandedId === e.id ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                 </span>
                 <span className="text-xs text-muted-foreground w-36 shrink-0">{formatDateTime(e.captured_at)}</span>
-                {e.action && <Badge variant={ACTION_COLORS[e.action] || 'default'} size="sm">{e.action}</Badge>}
+                {e.action && <Badge variant={EVENT_ACTIONS[e.action] || 'default'} size="sm">{t(eventActionKey(e.action), { defaultValue: e.action })}</Badge>}
                 <span className="text-sm font-mono truncate flex-1">{e.jsonrpc_method || '-'}</span>
                 <span className="text-sm text-muted-foreground truncate max-w-32">{e.tool || e.resource_uri || e.prompt || '-'}</span>
                 {e.server_name && <span className="text-xs text-muted-foreground truncate max-w-28">{e.server_name}</span>}

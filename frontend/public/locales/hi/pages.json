@@ -3399,6 +3399,22 @@
     "events": {
       "allActions": "सभी क्रियाएं",
       "allMethods": "सभी विधियां",
+      "actions": {
+        "allow": "अनुमत",
+        "deny": "अस्वीकृत",
+        "dlp_blocked": "DLP अवरुद्ध",
+        "guardrail_blocked": "गार्डरेल अवरुद्ध",
+        "blocked": "कंप्लीशन अवरुद्ध",
+        "rate_limited": "दर सीमित",
+        "ip_rate_limited": "IP दर सीमित",
+        "approval_pending": "स्वीकृति लंबित",
+        "auth_failed": "प्रमाणीकरण विफल",
+        "invalid_origin": "अमान्य ओरिजिन",
+        "gateway_disabled": "गेटवे अक्षम",
+        "invalid_request": "अमान्य अनुरोध",
+        "error": "त्रुटि",
+        "notification": "सूचना"
+      },
       "searchPlaceholder": "Search request ID, tool, method...",
       "count": "{{count}} इवेंट",
       "showingRange": "({{from}}-{{to}} / {{total}} दिखा रहा है)",

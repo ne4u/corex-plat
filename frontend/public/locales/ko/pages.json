@@ -3399,6 +3399,22 @@
     "events": {
       "allActions": "모든 작업",
       "allMethods": "모든 메서드",
+      "actions": {
+        "allow": "허용됨",
+        "deny": "거부됨",
+        "dlp_blocked": "DLP 차단됨",
+        "guardrail_blocked": "가드레일 차단됨",
+        "blocked": "자동 완성 차단됨",
+        "rate_limited": "속도 제한됨",
+        "ip_rate_limited": "IP 속도 제한됨",
+        "approval_pending": "승인 대기",
+        "auth_failed": "인증 실패",
+        "invalid_origin": "잘못된 Origin",
+        "gateway_disabled": "게이트웨이 비활성화됨",
+        "invalid_request": "잘못된 요청",
+        "error": "오류",
+        "notification": "알림"
+      },
       "searchPlaceholder": "Search request ID, tool, method...",
       "count": "{{count}}개 이벤트",
       "showingRange": "({{from}}-{{to}} / {{total}} 표시 중)",

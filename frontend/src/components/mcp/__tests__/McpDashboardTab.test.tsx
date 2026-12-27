@@ -4,13 +4,13 @@ import { render, screen } from '@testing-library/react'
 import { vi } from 'vitest'
 import McpDashboardTab from '../McpDashboardTab'
 
-const h = vi.hoisted(() => ({ status: vi.fn() }))
+const h = vi.hoisted(() => ({ status: vi.fn(), history: vi.fn() }))
 
 vi.mock('../../../services/api', () => ({
   mcp: {
     servers: { list: async () => ({ data: [] }) },
     gateway: { status: h.status },
-    alerts: { getConfig: async () => ({ data: { webhook_url: '', thresholds: {} } }), history: async () => ({ data: [] }) },
+    alerts: { getConfig: async () => ({ data: { webhook_url: '', thresholds: {} } }), history: h.history },
   },
 }))
 
@@ -24,6 +24,18 @@ const answer = {
 }
 
 describe('McpDashboardTab', () => {
+  beforeEach(() => { h.history.mockResolvedValue({ data: [] }) })
+
+  it('shows a policy denial in the recent alerts', async () => {
+    h.status.mockResolvedValue({ data: answer })
+    h.history.mockResolvedValue({ data: [
+      { id: 1, event_type: 'deny', message: 'Policy denied: no-delete', created_at: '2026-12-20T10:00:00', webhook_sent: false, webhook_status: null },
+    ] })
+    render(<McpDashboardTab />)
+    expect(await screen.findByText('Policy denied: no-delete')).toBeInTheDocument()
+    expect(screen.getByText('Denied')).toBeInTheDocument()
+  })
+
   it('shows that and why the gateway rejected its configuration', async () => {
     h.status.mockResolvedValue({ data: { ...answer, config_rejected: true, config_error: 'DLP rule cards: invalid regex' } })
     render(<McpDashboardTab />)
