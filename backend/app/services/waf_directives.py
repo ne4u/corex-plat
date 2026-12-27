@@ -61,6 +61,12 @@ def _scope_check_lines(primary: WafRule) -> list[str]:
     return lines
 
 
+# Content types of the responses whose body the CRS reads, as in
+# modsecurity.conf-recommended. Without the directive the engine reads every
+# type, and the CRS takes minified JavaScript for leaked PHP or Ruby errors
+# (953100, 956100). Custom rules can add a type: the directive accumulates.
+_RESPONSE_BODY_TYPES = "text/plain text/html text/xml"
+
 _OP_MAP = {
     "equals": "@streq",
     "contains": "@contains",
@@ -383,6 +389,7 @@ def _app_directives(
         from .crs_downloader import _agent_crs_path, _crs_dir, get_active_crs_version
 
         lines.extend(["SecRequestBodyAccess On", "SecResponseBodyAccess On"])
+        lines.append(f"SecResponseBodyMimeType {_RESPONSE_BODY_TYPES}")
         active_crs = get_active_crs_version(db)
         if active_crs and os.path.exists(_crs_dir(active_crs)):
             crs_path = _agent_crs_path(active_crs)
