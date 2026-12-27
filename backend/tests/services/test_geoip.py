@@ -169,3 +169,10 @@ def test_editions_include_city_db():
     assert "GeoLite2-Country" in edition_ids
     assert "GeoLite2-ASN" in edition_ids
     assert "GeoLite2-City" in edition_ids
+
+
+def test_readable_only_for_a_database(tmp_path):
+    broken = tmp_path / "broken.mmdb"
+    broken.write_text("not a database")
+    assert geoip.readable(str(broken)) is False
+    assert geoip.readable(str(tmp_path / "missing.mmdb")) is False

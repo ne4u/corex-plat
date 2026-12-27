@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..models.logging import VectorSink
 from ..schemas.vector import SECRET_MASK, SECRET_OPTIONS, VALID_SOURCES
+from . import geoip
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -722,6 +723,20 @@ if .module == "governance" {
 }
 """
 
+# Where the client is, for request logs and WAF events. An address that the
+# database does not know, such as a private one, gets neither field.
+_CLIENT_LOCATION = r"""
+# --- client location ---
+client_ip = to_string(.client_ip) ?? ""
+if client_ip != "" {
+  place, err = get_enrichment_table_record("client_location", {"ip": client_ip}, ["country", "city"])
+  if err == null {
+    if place.country.iso_code != null { .country = place.country.iso_code }
+    if place.city.names.en != null { .city = place.city.names.en }
+  }
+}
+"""
+
 _MCP_PARSE_JSON = r"""
 # MCP Gateway event log — one JSON object per line (events.ndjson).
 parsed, err = parse_json(.message)
@@ -827,8 +842,33 @@ def _source_blocks(sources: dict[str, bool]) -> str:
     return "\n".join(parts)
 
 
+def _location_db() -> str | None:
+    """The GeoIP database for Vector to read, or None.
+
+    Vector does not start with a file that is missing or broken, and then no
+    logs arrive at all. It only sees the data folder that its config is in. Once
+    it runs, it loads a new version of the file by itself.
+    """
+    data_dir = os.path.dirname(os.path.dirname(os.path.abspath(settings.VECTOR_CONFIG_PATH)))
+    # The country database has no cities, but is better than nothing.
+    for path in (settings.GEOIP_CITY_DB_PATH, settings.GEOIP_DB_PATH):
+        path = os.path.abspath(path)
+        if path.startswith(data_dir + os.sep) and geoip.readable(path):
+            return path
+    return None
+
+
 def _transform_blocks(sources: dict[str, bool]) -> str:
     parts: list[str] = []
+    location_db = _location_db() if sources.get("corex") or sources.get("waf") else None
+    location = _CLIENT_LOCATION if location_db else ""
+    if location_db:
+        parts.append(
+            "# Country and city of client addresses.\n"
+            "[enrichment_tables.client_location]\n"
+            'type = "mmdb"\n'
+            f"path = {_toml_str(location_db)}\n"
+        )
     if sources.get("corex"):
         # Single remap: parse JSON + JA4 + req_fp + finalize (was four chained
         # transforms; one hop cuts Vector remap overhead per access log line).
@@ -839,6 +879,7 @@ def _transform_blocks(sources: dict[str, bool]) -> str:
             + "\n"
             + _DECODE_REQ_FP.strip()
             + "\n"
+            + location.lstrip()
             + _COREX_FINALIZE.strip()
             + "\n"
         )
@@ -853,7 +894,7 @@ def _transform_blocks(sources: dict[str, bool]) -> str:
             "[transforms.waf_parse_json]\n"
             'type = "remap"\n'
             'inputs = ["waf_file"]\n'
-            f"source = '''{_WAF_PARSE_JSON}'''\n"
+            f"source = '''{_WAF_PARSE_JSON}{location}'''\n"
         )
     if sources.get("mcp"):
         parts.append(
