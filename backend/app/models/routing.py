@@ -82,6 +82,8 @@ class ResponseHeader(Base):
     __tablename__ = "response_headers"
 
     id = Column(Integer, primary_key=True, index=True)
+    backend_ids = Column(JSON, default=list, nullable=True)  # [] = all
+    # From before the rules were for backends: only what comes through these.
     listener_id = Column(Integer, ForeignKey("listeners.id"), nullable=True)
     listener_ids = Column(JSON, default=list, nullable=True)
     name = Column(String, nullable=False)

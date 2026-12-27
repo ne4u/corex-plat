@@ -440,6 +440,8 @@ export const responseHeaders = {
   create: (data: Record<string, unknown>) => api.post('/response-headers', data),
   update: (id: number, data: Record<string, unknown>) => api.put(`/response-headers/${id}`, data),
   remove: (id: number) => api.delete(`/response-headers/${id}`),
+  /** The Strict-Transport-Security header of several backends at once. */
+  setHsts: (data: Record<string, unknown>) => api.put('/response-headers/hsts', data),
 }
 
 export const requestHeaders = {

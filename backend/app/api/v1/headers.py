@@ -1,7 +1,10 @@
+from contextlib import contextmanager
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ...schemas.headers import (
+    HstsPolicy,
     RequestHeaderCreate,
     RequestHeaderResponse,
     RequestHeaderUpdate,
@@ -16,12 +19,21 @@ from ...services.headers import (
     delete_response_header,
     list_request_headers,
     list_response_headers,
+    set_hsts,
     update_request_header,
     update_response_header,
 )
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
 router = APIRouter()
+
+
+@contextmanager
+def _bad_value_is_400():
+    try:
+        yield
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/response-headers", response_model=list[ResponseHeaderResponse])
@@ -40,7 +52,22 @@ def create_response_header_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    return create_response_header(db, r_in)
+    with _bad_value_is_400():
+        return create_response_header(db, r_in)
+
+
+@router.put("/response-headers/hsts")
+def set_hsts_endpoint(
+    policy: HstsPolicy,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Give several backends the same Strict-Transport-Security header, which
+    the gateway sends over HTTPS, and turn it off for others."""
+    with _bad_value_is_400():
+        set_hsts(db, policy)
+    return {"status": "ok"}
 
 
 @router.put("/response-headers/{rid}", response_model=ResponseHeaderResponse)
@@ -51,7 +78,8 @@ def update_response_header_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    obj = update_response_header(db, rid, r_in)
+    with _bad_value_is_400():
+        obj = update_response_header(db, rid, r_in)
     if not obj:
         raise HTTPException(status_code=404, detail="Header not found")
     return obj
@@ -85,7 +113,8 @@ def create_request_header_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    return create_request_header(db, r_in)
+    with _bad_value_is_400():
+        return create_request_header(db, r_in)
 
 
 @router.put("/request-headers/{rid}", response_model=RequestHeaderResponse)
@@ -96,7 +125,8 @@ def update_request_header_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    obj = update_request_header(db, rid, r_in)
+    with _bad_value_is_400():
+        obj = update_request_header(db, rid, r_in)
     if not obj:
         raise HTTPException(status_code=404, detail="Header not found")
     return obj

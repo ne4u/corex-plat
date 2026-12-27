@@ -45,7 +45,9 @@
     "publish": "Publish",
     "rollback": "Rollback",
     "details": "Details",
-    "importing": "Importing..."
+    "importing": "Importing...",
+    "saveAndAdd": "Save and add another",
+    "duplicate": "Duplicate"
   },
   "status": {
     "enabled": "Enabled",
@@ -126,5 +128,10 @@
     "kilobytes": "KB",
     "megabytes": "MB",
     "gigabytes": "GB"
+  },
+  "scope": {
+    "all": "All",
+    "some": "Only some",
+    "search": "Search {{label}}"
   }
 }

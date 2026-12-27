@@ -1880,30 +1880,23 @@
   "headers": {
     "responseHeaders": "ترويسات الاستجابة",
     "requestHeaders": "ترويسات الطلب",
-    "addHeader": "إضافة ترويسة",
+    "addResponse": "إضافة ترويسة",
+    "addRequest": "إضافة ترويسة",
     "tableHeaders": {
       "header": "الترويسة",
-      "listener": "المستمع",
-      "backend": "الخادم الخلفي",
-      "value": "القيمة",
-      "action": "الإجراء"
+      "value": "القيمة"
     },
-    "actionOverride": "تجاوز",
-    "actionAdd": "إضافة",
-    "actionDelete": "حذف",
-    "all": "الكل",
+    "actions": {
+      "add": "إضافة"
+    },
     "modal": {
       "editResponseTitle": "تعديل ترويسة الاستجابة",
       "addResponseTitle": "إضافة ترويسة استجابة",
       "editRequestTitle": "تعديل ترويسة الطلب",
       "addRequestTitle": "إضافة ترويسة طلب",
-      "listenersNoneAll": "المستمعون (لا شيء = الكل)",
-      "backendsNoneAll": "الخوادم الخلفية (لا شيء = الكل)",
       "action": "الإجراء",
       "header": "الترويسة",
-      "value": "القيمة",
-      "conditionOptional": "الشرط (اختياري)",
-      "save": "حفظ"
+      "value": "القيمة"
     }
   },
   "rateLimits": {

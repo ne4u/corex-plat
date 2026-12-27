@@ -2513,47 +2513,178 @@
     "confirmDelete": "Delete the FastCGI app \"{{name}}\"? Backends that use it will be left without one."
   },
   "headers": {
-    "hsts": "HSTS",
-    "hstsHint": "Strict-Transport-Security is sent only on HTTPS responses for the selected site. An explicit Response Header rule for Strict-Transport-Security on that listener takes precedence.",
     "responseHeaders": "Response Headers",
     "requestHeaders": "Request Headers",
-    "addHeader": "Add Header",
+    "responseHelp": "What visitors get besides the page itself, such as rules for the browser. If several rules set the same header, one for some backends or with a condition wins over a general one.",
+    "requestHelp": "What a backend gets with each request. If several rules set the same header, one for some backends or with a condition wins over a general one.",
+    "noResponse": "No response headers yet. Add one to protect your sites in the browser, or to remove what a backend says about itself.",
+    "noRequest": "No request headers yet. Add one when a backend needs something that visitors do not send.",
+    "addResponse": "Add Header",
+    "addRequest": "Add Header",
     "tableHeaders": {
       "header": "Header",
-      "listener": "Listener",
-      "backend": "Backend",
-      "site": "Site",
+      "value": "Value"
+    },
+    "when": "When",
+    "always": "Always",
+    "onlyIf": "Only if…",
+    "and": "and",
+    "or": "or",
+    "backends": "Backends",
+    "noBackends": "There are no HTTP backends yet.",
+    "andMore": "{{names}} and {{count}} more",
+    "added": "Saved {{header}}. You can add another one.",
+    "confirmDelete": "Delete the rule for {{header}}?",
+    "replaced": "Another rule for this header is used instead.",
+    "does": {
+      "override": "Set to",
+      "add": "Add",
+      "del": "Remove"
+    },
+    "actions": {
+      "override": "Set",
+      "add": "Add",
+      "del": "Remove"
+    },
+    "actionHelp": {
+      "response": {
+        "override": "Also replaces the header if the backend sends it.",
+        "add": "Sent in addition to what the backend sends.",
+        "del": "Visitors no longer see what the backend sends."
+      },
+      "request": {
+        "override": "Also replaces the header if the visitor sends it.",
+        "add": "Added to what the visitor sends, after a comma.",
+        "del": "The backend no longer sees what the visitor sends."
+      }
+    },
+    "presets": "Common headers",
+    "removePreset": "Remove {{header}}",
+    "about": {
+      "X-Frame-Options": "Whether other sites can show yours in a frame.",
+      "X-Content-Type-Options": "Browsers do not guess the type of a file.",
+      "Referrer-Policy": "How much of the address other sites see when a visitor follows a link.",
+      "Permissions-Policy": "What pages can use, such as the camera. () means nobody.",
+      "Content-Security-Policy": "What pages can load, and who can show them. Page Protect can write one for you. If both are on, browsers follow both.",
+      "Server": "Names the software of the server.",
+      "X-Powered-By": "Names the software behind the site, such as PHP."
+    },
+    "fields": {
+      "path": "Path",
+      "host": "Host",
+      "method": "Method",
+      "parameter": "Query parameter",
+      "query": "Query string",
+      "requestHeader": "Request header",
+      "cookie": "Cookie",
+      "userAgent": "User agent",
+      "referer": "Referer",
+      "address": "IP address",
+      "https": "HTTPS",
+      "status": "Status code",
+      "contentType": "Content type",
+      "responseHeader": "Response header"
+    },
+    "operators": {
+      "is": "is",
+      "isNot": "is not",
+      "oneOf": "is one of",
+      "notOneOf": "is none of",
+      "startsWith": "starts with",
+      "notStartsWith": "does not start with",
+      "endsWith": "ends with",
+      "notEndsWith": "does not end with",
+      "contains": "contains",
+      "notContains": "does not contain",
+      "matches": "matches regex",
+      "notMatches": "does not match regex",
+      "atLeast": "is at least",
+      "atMost": "is at most",
+      "exists": "exists",
+      "missing": "does not exist",
+      "https": {
+        "exists": "is used",
+        "missing": "is not used"
+      }
+    },
+    "condition": {
+      "groups": {
+        "request": "Request",
+        "visitor": "Visitor",
+        "response": "Response"
+      },
+      "field": "Look at",
+      "name": "Name",
+      "operator": "Comparison",
       "value": "Value",
-      "action": "Action",
-      "enabled": "Enabled",
-      "maxAge": "Max Age",
-      "includeSubdomains": "Include Subdomains",
-      "preload": "Preload"
+      "list": "one, two, three",
+      "join": "How many have to match",
+      "all": "All of these",
+      "any": "Any of these",
+      "add": "Add condition",
+      "remove": "Remove condition",
+      "useText": "Write as text",
+      "useRows": "Use the builder",
+      "text": "Condition as text",
+      "textHelp": "The same language as in Security Rules, for example with parentheses.",
+      "onlyText": "This condition is too complex for the builder, or not complete."
     },
-    "hstsModal": {
-      "editTitle": "Edit HSTS",
-      "enabled": "HSTS (Strict-Transport-Security)",
-      "maxAge": "HSTS Max Age",
-      "includeSubdomains": "Include Subdomains",
-      "preload": "Preload",
-      "save": "Save"
+    "limit": {
+      "only": "only through listener {{names}}",
+      "explain": "This rule is from before headers were for backends. It only applies to what comes through listener {{names}}.",
+      "useBackends": "Use its backends"
     },
-    "actionOverride": "Override",
-    "actionAdd": "Add",
-    "actionDelete": "Delete",
-    "all": "All",
+    "hsts": {
+      "title": "HTTPS only (Strict-Transport-Security)",
+      "explain": "Browsers that saw this header only use HTTPS for the site, even if somebody types http://. It is sent over HTTPS only.",
+      "age": "Browsers remember it for",
+      "ageHelp": "The time starts again with each visit. Try a day first if you are not sure that everything works with HTTPS.",
+      "forget": "Browsers forget it with the next visit over HTTPS.",
+      "ages": {
+        "day": "1 day",
+        "month": "1 month",
+        "halfYear": "6 months",
+        "year": "1 year",
+        "twoYears": "2 years",
+        "custom": "Other…"
+      },
+      "seconds": "Seconds",
+      "inSeconds": "{{count}} seconds",
+      "subdomains": "Also for all subdomains",
+      "subdomainsHelp": "Every subdomain then needs HTTPS, also those that are not behind coreX.",
+      "preload": "Allow the preload list of browsers",
+      "preloadHelp": "Only counts if you also send in the domain at hstspreload.org. It takes months to undo.",
+      "preloadNeeds": "Needs at least 1 year and all subdomains.",
+      "sent": "Header:",
+      "newBackends": "New backends start with 1 year and all subdomains.",
+      "moved": "This replaces the policy of {{names}}.",
+      "turnedOff": "This turns the header off for {{names}}.",
+      "words": "Browsers only use HTTPS for {{age}}",
+      "when": "Over HTTPS",
+      "off": "Not sent",
+      "confirmOff": "Turn off Strict-Transport-Security for {{names}}? Browsers that know it keep using HTTPS until the time is over.",
+      "byRule": "Used instead of the policy of the backends.",
+      "hasSettings": "This header has settings of its own, for each backend.",
+      "open": "Open them"
+    },
+    "errors": {
+      "header": "Enter the name of a header.",
+      "empty": "Enter a value. To take the header away, choose Remove.",
+      "backend": "Choose at least one backend, or all of them.",
+      "condition": "Enter a condition, or choose Always.",
+      "name": "Enter the name of the header, cookie or parameter in each condition. It has only letters, digits, - and _.",
+      "value": "Enter a value in each condition.",
+      "status": "A status code has three digits, such as 404.",
+      "age": "Enter how many seconds browsers remember it."
+    },
     "modal": {
       "editResponseTitle": "Edit Response Header",
       "addResponseTitle": "Add Response Header",
       "editRequestTitle": "Edit Request Header",
       "addRequestTitle": "Add Request Header",
-      "listenersNoneAll": "Listeners (none = all)",
-      "backendsNoneAll": "Backends (none = all)",
       "action": "Action",
       "header": "Header",
-      "value": "Value",
-      "conditionOptional": "Condition (optional)",
-      "save": "Save"
+      "value": "Value"
     }
   },
   "rateLimits": {
@@ -2658,7 +2789,6 @@
     "rewritesHelp": "Change the path or query string that the backend gets. The address in the browser stays the same. All rewrites that match are applied, one after the other.",
     "noRewrites": "No rewrites yet. Add one when the backend expects another path than visitors use.",
     "addRewrite": "Add Rewrite",
-    "failedToSave": "Could not save. Try again.",
     "added": "Saved {{name}}. You can add another one.",
     "confirmDeleteRedirect": "Delete the redirect \"{{name}}\"?",
     "confirmDeleteRewrite": "Delete the rewrite \"{{name}}\"?",
@@ -2674,7 +2804,6 @@
     "drag": "Drag to change the order",
     "moveUp": "Move up",
     "moveDown": "Move down",
-    "duplicate": "Duplicate",
     "all": "All",
     "onHost": "only on {{host}}",
     "match": {
@@ -2780,12 +2909,9 @@
       "host": "Only for this host",
       "hostHelp": "Leave empty for all hosts.",
       "listeners": "Listeners",
-      "allListeners": "All",
-      "someListeners": "Only some",
       "noListeners": "There are no HTTP listeners.",
       "name": "Name",
-      "nameHelp": "Leave empty to use the suggested name.",
-      "saveAndAdd": "Save and add another"
+      "nameHelp": "Leave empty to use the suggested name."
     }
   },
   "responseTransforms": {

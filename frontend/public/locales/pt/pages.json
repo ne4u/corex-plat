@@ -1880,30 +1880,23 @@
   "headers": {
     "responseHeaders": "Cabeçalhos de Resposta",
     "requestHeaders": "Cabeçalhos de Requisição",
-    "addHeader": "Adicionar Cabeçalho",
+    "addResponse": "Adicionar Cabeçalho",
+    "addRequest": "Adicionar Cabeçalho",
     "tableHeaders": {
       "header": "Cabeçalho",
-      "listener": "Listener",
-      "backend": "Backend",
-      "value": "Valor",
-      "action": "Ação"
+      "value": "Valor"
     },
-    "actionOverride": "Sobrescrever",
-    "actionAdd": "Adicionar",
-    "actionDelete": "Excluir",
-    "all": "Todos",
+    "actions": {
+      "add": "Adicionar"
+    },
     "modal": {
       "editResponseTitle": "Editar Cabeçalho de Resposta",
       "addResponseTitle": "Adicionar Cabeçalho de Resposta",
       "editRequestTitle": "Editar Cabeçalho de Requisição",
       "addRequestTitle": "Adicionar Cabeçalho de Requisição",
-      "listenersNoneAll": "Listeners (nenhum = todos)",
-      "backendsNoneAll": "Backends (nenhum = todos)",
       "action": "Ação",
       "header": "Cabeçalho",
-      "value": "Valor",
-      "conditionOptional": "Condição (opcional)",
-      "save": "Salvar"
+      "value": "Valor"
     }
   },
   "rateLimits": {

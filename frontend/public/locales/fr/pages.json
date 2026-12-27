@@ -1880,30 +1880,23 @@
   "headers": {
     "responseHeaders": "En-têtes de réponse",
     "requestHeaders": "En-têtes de requête",
-    "addHeader": "Ajouter un en-tête",
+    "addResponse": "Ajouter un en-tête",
+    "addRequest": "Ajouter un en-tête",
     "tableHeaders": {
       "header": "En-tête",
-      "listener": "Listener",
-      "backend": "Backend",
-      "value": "Valeur",
-      "action": "Action"
+      "value": "Valeur"
     },
-    "actionOverride": "Remplacer",
-    "actionAdd": "Ajouter",
-    "actionDelete": "Supprimer",
-    "all": "Tous",
+    "actions": {
+      "add": "Ajouter"
+    },
     "modal": {
       "editResponseTitle": "Modifier l'en-tête de réponse",
       "addResponseTitle": "Ajouter un en-tête de réponse",
       "editRequestTitle": "Modifier l'en-tête de requête",
       "addRequestTitle": "Ajouter un en-tête de requête",
-      "listenersNoneAll": "Listeners (aucun = tous)",
-      "backendsNoneAll": "Backends (aucun = tous)",
       "action": "Action",
       "header": "En-tête",
-      "value": "Valeur",
-      "conditionOptional": "Condition (optionnel)",
-      "save": "Enregistrer"
+      "value": "Valeur"
     }
   },
   "rateLimits": {

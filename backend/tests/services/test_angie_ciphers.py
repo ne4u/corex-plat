@@ -105,9 +105,13 @@ def test_explicit_response_header_wins(db):
         header="Strict-Transport-Security", value="max-age=999"))
     db.flush()
     cfg = angie.generate_config(db)
-    assert "more_set_headers" not in cfg
-    # the explicit rule still emits its own add_header
-    assert 'add_header  Strict-Transport-Security "max-age=999" always;' in cfg
+    # headers_more goes through its lines in order, and add_header comes last.
+    policy, cleared, rule = (cfg.index(line) for line in (
+        'more_set_headers  "Strict-Transport-Security: ',
+        "more_clear_headers  Strict-Transport-Security;",
+        'add_header  Strict-Transport-Security "max-age=999" always;',
+    ))
+    assert policy < cleared < rule
 
 
 def test_hsts_does_not_require_cipher_suite(db):
@@ -149,14 +153,14 @@ def test_hsts_mixed_sites_on_shared_tls_listener(db):
     db.flush()
     cfg = angie.generate_config(db)
     assert 'more_set_headers  "Strict-Transport-Security: $cx_hsts";' in cfg
-    assert 'set $cx_hsts "max-age=31536000; includeSubDomains";' in cfg
-    assert 'set $cx_hsts "";' in cfg
-    hsts_route = cfg.find("# hsts for backend rule")
-    redirect = cfg.find("return 301")
-    assert hsts_route != -1
-    assert redirect != -1
-    assert hsts_route < redirect
-    assert "$cx_hsts_br" in cfg
+    assert re.search(
+        r"map \$cx_site \$cx_hsts \{\n"
+        rf'\s+{secure.id} "max-age=31536000; includeSubDomains";\n'
+        r"\s+default \$sent_http_strict_transport_security;\n", cfg)
+    # The redirect answers before the location of the backend could say which one it is.
+    site_route = cfg.index("# site of backend rule")
+    assert cfg.index(f'set  $cx_site  "{secure.id}";') < site_route < cfg.index("return 301")
+    assert f'set  $cx_site  "{plain.id}";' in cfg[site_route:cfg.index("return 301")]
 
 
 def test_hsts_of_a_host_is_set_once_in_its_server_block(db):
@@ -178,7 +182,7 @@ def test_hsts_of_a_host_is_set_once_in_its_server_block(db):
     assert "server_name  plain.example;" in own
     assert "Strict-Transport-Security" not in own
     assert 'more_set_headers  "Strict-Transport-Security: max-age=31536000; includeSubDomains";' in default
-    assert "$cx_hsts" not in default
+    assert "$cx_hsts" not in default and "$cx_site" not in default
 
 
 def test_default_cipher_suite_is_ssl_labs_a_and_quantum_safe(db):
@@ -307,7 +311,8 @@ def test_custom_alt_svc_value_and_response_header_override(db, tmp_path):
     db.add(ResponseHeader(name="alt", listener_id=listener.id, header="Alt-Svc", value="custom"))
     db.flush()
     cfg = angie.generate_config(db)
-    assert "automatic QUIC advertisement skipped" in cfg
+    automatic, cleared = cfg.index('more_set_headers  "Alt-Svc: $cx_alt_svc'), cfg.index("more_clear_headers  Alt-Svc;")
+    assert automatic < cleared < cfg.index('add_header  Alt-Svc "custom" always;')
 
 
 def test_http_zero_rtt_enables_tickets_and_replay_guard(db, tmp_path):
@@ -777,6 +782,8 @@ def test_tcp_backend_does_not_inherit_hsts_from_a_site(db, tcp_is_default):
 
     assert 'more_set_headers  "Strict-Transport-Security: $cx_hsts";' in cfg
     assert "Strict-Transport-Security: max-age" not in cfg
-    policies = {name: cfg.split(f"proxy_pass  http://{name};")[0].rsplit("set $cx_hsts ", 1)[1].split(";\n")[0]
-                for name in ("site", "pool")}
-    assert policies == {"site": '"max-age=31536000; includeSubDomains"', "pool": '""'}
+    [policies] = re.findall(r"map \$cx_site \$cx_hsts \{\n(.*?)\n\s*\}", cfg, re.S)
+    assert [line.split()[0] for line in policies.splitlines()] == [str(site.id), "default"]
+    for backend in (site, pool):
+        location = cfg.split(f"proxy_pass  http://{backend.name};")[0].rsplit("location ", 1)[1]
+        assert f'set  $cx_site  "{backend.id}";' in location

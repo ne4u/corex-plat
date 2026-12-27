@@ -1880,30 +1880,23 @@
   "headers": {
     "responseHeaders": "응답 헤더",
     "requestHeaders": "요청 헤더",
-    "addHeader": "헤더 추가",
+    "addResponse": "헤더 추가",
+    "addRequest": "헤더 추가",
     "tableHeaders": {
       "header": "헤더",
-      "listener": "리스너",
-      "backend": "백엔드",
-      "value": "값",
-      "action": "작업"
+      "value": "값"
     },
-    "actionOverride": "재정의",
-    "actionAdd": "추가",
-    "actionDelete": "삭제",
-    "all": "모두",
+    "actions": {
+      "add": "추가"
+    },
     "modal": {
       "editResponseTitle": "응답 헤더 편집",
       "addResponseTitle": "응답 헤더 추가",
       "editRequestTitle": "요청 헤더 편집",
       "addRequestTitle": "요청 헤더 추가",
-      "listenersNoneAll": "리스너 (없음 = 모두)",
-      "backendsNoneAll": "백엔드 (없음 = 모두)",
       "action": "작업",
       "header": "헤더",
-      "value": "값",
-      "conditionOptional": "조건 (선택 사항)",
-      "save": "저장"
+      "value": "값"
     }
   },
   "rateLimits": {

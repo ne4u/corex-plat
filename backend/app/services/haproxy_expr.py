@@ -1,9 +1,8 @@
 """Translate HAProxy ACL expressions into the shared expression AST.
 
-Conditions of request and response headers are authored as raw HAProxy
-ACL conditions, and compile to ``map`` blocks from the shared AST.
-``RateLimit.expression`` (``limit_type=advanced``) has the syntax of
-Security Rules now, but a row from before can still hold a condition.
+Header rules and ``RateLimit.expression`` (``limit_type=advanced``) have
+the syntax of Security Rules now, but a row from before can still hold a
+HAProxy condition, and the API of header rules still takes them.
 
 Supported surface (everything the old docs/tooltips advertised):
   - ``{ ... }`` brace terms, implicit AND between terms, ``!`` negation

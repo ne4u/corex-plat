@@ -126,5 +126,8 @@
     "kilobytes": "КБ",
     "megabytes": "МБ",
     "gigabytes": "ГБ"
+  },
+  "scope": {
+    "all": "Все"
   }
 }

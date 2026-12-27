@@ -1880,30 +1880,23 @@
   "headers": {
     "responseHeaders": "响应头",
     "requestHeaders": "请求头",
-    "addHeader": "添加头部",
+    "addResponse": "添加头部",
+    "addRequest": "添加头部",
     "tableHeaders": {
       "header": "头部",
-      "listener": "监听器",
-      "backend": "后端",
-      "value": "值",
-      "action": "操作"
+      "value": "值"
     },
-    "actionOverride": "覆盖",
-    "actionAdd": "添加",
-    "actionDelete": "删除",
-    "all": "全部",
+    "actions": {
+      "add": "添加"
+    },
     "modal": {
       "editResponseTitle": "编辑响应头",
       "addResponseTitle": "添加响应头",
       "editRequestTitle": "编辑请求头",
       "addRequestTitle": "添加请求头",
-      "listenersNoneAll": "监听器（无 = 全部）",
-      "backendsNoneAll": "后端（无 = 全部）",
       "action": "操作",
       "header": "头部",
-      "value": "值",
-      "conditionOptional": "条件（可选）",
-      "save": "保存"
+      "value": "值"
     }
   },
   "rateLimits": {

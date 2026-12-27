@@ -85,7 +85,7 @@ def test_conditional_server_rule_keeps_angie_header_when_unmatched(db, action, m
 
     rule, keep = _server_rule_maps(angie.generate_config(db))
 
-    assert re.search(r"~\S+ " + re.escape(matched) + ";", rule)
+    assert f"1 {matched};" in rule
     assert re.search(r'default "\$cx_rh_\d+_keep";', rule)
     assert '"" "Angie";' in keep
     assert "default $sent_http_server;" in keep
@@ -101,12 +101,14 @@ def test_conditional_server_rule_fallback_follows_listener_server_tokens(db):
     assert '"" "Angie/$angie_version";' in keep
 
 
-def test_other_headers_keep_hide_and_add(db):
+def test_other_headers_replace_what_the_backend_sent(db):
+    """Not with `proxy_hide_header`: a rule with a condition could not send it on."""
     _header(db, _listener(db), "X-Frame-Options", "DENY")
 
     cfg = angie.generate_config(db)
 
-    assert "proxy_hide_header  X-Frame-Options;" in cfg
+    assert "more_clear_headers  X-Frame-Options;" in cfg
+    assert "proxy_hide_header" not in cfg
     assert 'add_header  X-Frame-Options "DENY" always;' in cfg
 
 

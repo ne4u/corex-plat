@@ -20,7 +20,7 @@ agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 - **Certificate management** — Let's Encrypt (HTTP-01 and DNS challenges for common providers), custom uploads, custom CA bundles, automatic renewal. DNS-01 reuses saved DNS accounts instead of retyping provider secrets.
 - **DNS management** — saved provider accounts list zones and edit live records (A, AAAA, CNAME, MX, TXT, and other types the provider supports). Add domain opens a domain that already exists at the provider, including one the zone list did not return. Account secrets are encrypted with `DNS_SECRETS_KEY`, or with `SECRET_KEY` when that is unset. Rotating the key that encrypted them makes the accounts unreadable until the credentials are entered again.
 - **Cipher suite baselines** (FIPS, FedRAMP, PCI, Modern, Custom)
-- **Per-site HSTS** on the Headers page, sent only over HTTPS
+- **Request and response headers** — set, add, or remove headers for all or some backends, with a condition builder. HSTS is part of the same list, with one entry for each policy, and is sent only over HTTPS
 
 ### Security
 - **WAF** — OWASP CRS-compatible rule engine in the policy agent: rule management, exceptions, per-path/method/content-type rules, snapshots and restore

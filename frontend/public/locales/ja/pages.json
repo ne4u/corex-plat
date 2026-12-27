@@ -1880,30 +1880,23 @@
   "headers": {
     "responseHeaders": "レスポンスヘッダー",
     "requestHeaders": "リクエストヘッダー",
-    "addHeader": "ヘッダーを追加",
+    "addResponse": "ヘッダーを追加",
+    "addRequest": "ヘッダーを追加",
     "tableHeaders": {
       "header": "ヘッダー",
-      "listener": "リスナー",
-      "backend": "バックエンド",
-      "value": "値",
-      "action": "アクション"
+      "value": "値"
     },
-    "actionOverride": "上書き",
-    "actionAdd": "追加",
-    "actionDelete": "削除",
-    "all": "すべて",
+    "actions": {
+      "add": "追加"
+    },
     "modal": {
       "editResponseTitle": "レスポンスヘッダーを編集",
       "addResponseTitle": "レスポンスヘッダーを追加",
       "editRequestTitle": "リクエストヘッダーを編集",
       "addRequestTitle": "リクエストヘッダーを追加",
-      "listenersNoneAll": "リスナー（なし = すべて）",
-      "backendsNoneAll": "バックエンド（なし = すべて）",
       "action": "アクション",
       "header": "ヘッダー",
-      "value": "値",
-      "conditionOptional": "条件（任意）",
-      "save": "保存"
+      "value": "値"
     }
   },
   "rateLimits": {

@@ -1880,30 +1880,23 @@
   "headers": {
     "responseHeaders": "Заголовки ответа",
     "requestHeaders": "Заголовки запроса",
-    "addHeader": "Добавить заголовок",
+    "addResponse": "Добавить заголовок",
+    "addRequest": "Добавить заголовок",
     "tableHeaders": {
       "header": "Заголовок",
-      "listener": "Слушатель",
-      "backend": "Бэкенд",
-      "value": "Значение",
-      "action": "Действие"
+      "value": "Значение"
     },
-    "actionOverride": "Переопределить",
-    "actionAdd": "Добавить",
-    "actionDelete": "Удалить",
-    "all": "Все",
+    "actions": {
+      "add": "Добавить"
+    },
     "modal": {
       "editResponseTitle": "Изменить заголовок ответа",
       "addResponseTitle": "Добавить заголовок ответа",
       "editRequestTitle": "Изменить заголовок запроса",
       "addRequestTitle": "Добавить заголовок запроса",
-      "listenersNoneAll": "Слушатели (нет = все)",
-      "backendsNoneAll": "Бэкенды (нет = все)",
       "action": "Действие",
       "header": "Заголовок",
-      "value": "Значение",
-      "conditionOptional": "Условие (необязательно)",
-      "save": "Сохранить"
+      "value": "Значение"
     }
   },
   "rateLimits": {

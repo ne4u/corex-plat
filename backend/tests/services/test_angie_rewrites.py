@@ -331,6 +331,6 @@ def test_header_conditions_can_have_any_character(db, model):
     owner = {"backend_ids": [listener.default_backend_id]} if model is RequestHeader else {"listener_ids": [listener.id]}
     db.add(model(name="h", header="X-Page", value="yes", action="set", condition='{ path "/a;b c" }', **owner))
     db.flush()
-    [entry] = re.findall(r'\{\s+"~((?:[^"\\]|\\.)*)" "yes";', angie.generate_config(db))
+    [entry] = re.findall(r'map \$uri \$cx_if_\d+ \{\s+default 0;\s+"~((?:[^"\\]|\\.)*)" 1;', angie.generate_config(db))
     pattern = re.compile(entry.replace("\\\\", "\\"))
     assert pattern.search("/a;b c") and not pattern.search("/a")

@@ -1,8 +1,8 @@
-import { ReactNode, useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, ArrowLeftRight, Plus } from 'lucide-react'
+import { ArrowLeftRight, Plus } from 'lucide-react'
 import { errorPages, getErrorDetail, listeners, redirects, rewrites } from '../services/api'
-import { SecondLine, TabHeader } from '../components/pageProtect/layout'
+import { Problem, SecondLine, TabHeader } from '../components/pageProtect/layout'
 import { ListenerOption } from '../components/redirects/ListenerField'
 import RedirectDialog from '../components/redirects/RedirectDialog'
 import RewriteDialog from '../components/redirects/RewriteDialog'
@@ -25,15 +25,6 @@ interface Data {
 }
 
 type Dialog = { isNew: boolean } & ({ kind: 'redirect'; rule?: Redirect } | { kind: 'rewrite'; rule?: Rewrite })
-
-/** What is wrong with a rule. */
-function Problem({ children }: { children: ReactNode }) {
-  return (
-    <p className="mt-1 flex items-start gap-1 text-xs text-amber-400">
-      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /> <span>{children}</span>
-    </p>
-  )
-}
 
 const Code = ({ children }: { children: string }) => <span className="font-mono text-xs [overflow-wrap:anywhere]">{children}</span>
 

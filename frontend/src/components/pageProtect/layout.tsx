@@ -64,6 +64,15 @@ export function Warning({ children, action }: { children: ReactNode; action?: Re
   )
 }
 
+/** What is wrong with the row of a table. */
+export function Problem({ children }: { children: ReactNode }) {
+  return (
+    <p className="mt-1 flex items-start gap-1 text-xs text-amber-400">
+      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /> <span>{children}</span>
+    </p>
+  )
+}
+
 /** Last row of a dialog form. */
 export function FormButtons({ saving, disabled, onCancel }: { saving: boolean; disabled: boolean; onCancel: () => void }) {
   const { t } = useTranslation('common')

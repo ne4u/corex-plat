@@ -1880,30 +1880,23 @@
   "headers": {
     "responseHeaders": "रिस्पॉन्स हेडर",
     "requestHeaders": "रिक्वेस्ट हेडर",
-    "addHeader": "हेडर जोड़ें",
+    "addResponse": "हेडर जोड़ें",
+    "addRequest": "हेडर जोड़ें",
     "tableHeaders": {
       "header": "हेडर",
-      "listener": "Listener",
-      "backend": "Backend",
-      "value": "मान",
-      "action": "क्रिया"
+      "value": "मान"
     },
-    "actionOverride": "ओवरराइड",
-    "actionAdd": "जोड़ें",
-    "actionDelete": "हटाएं",
-    "all": "सभी",
+    "actions": {
+      "add": "जोड़ें"
+    },
     "modal": {
       "editResponseTitle": "रिस्पॉन्स हेडर संपादित करें",
       "addResponseTitle": "रिस्पॉन्स हेडर जोड़ें",
       "editRequestTitle": "रिक्वेस्ट हेडर संपादित करें",
       "addRequestTitle": "रिक्वेस्ट हेडर जोड़ें",
-      "listenersNoneAll": "Listeners (कोई नहीं = सभी)",
-      "backendsNoneAll": "Backends (कोई नहीं = सभी)",
       "action": "क्रिया",
       "header": "हेडर",
-      "value": "मान",
-      "conditionOptional": "शर्त (वैकल्पिक)",
-      "save": "सहेजें"
+      "value": "मान"
     }
   },
   "rateLimits": {

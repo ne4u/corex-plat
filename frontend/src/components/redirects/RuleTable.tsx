@@ -67,7 +67,7 @@ export default function RuleTable<T extends { id: number; name: string }>({ rule
                 <IconButton icon={ArrowUp} aria-label={t('pages:redirects.moveUp')} disabled={busy || i === 0} onClick={() => move(i, i - 1)} />
                 <IconButton icon={ArrowDown} aria-label={t('pages:redirects.moveDown')} disabled={busy || i === rules.length - 1} onClick={() => move(i, i + 1)} />
                 <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => onEdit(rule)} />
-                <IconButton icon={Copy} aria-label={t('pages:redirects.duplicate')} onClick={() => onCopy(rule)} />
+                <IconButton icon={Copy} aria-label={t('common:actions.duplicate')} onClick={() => onCopy(rule)} />
                 <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => onDelete(rule)} />
               </div>
             </td>

@@ -126,5 +126,8 @@
     "kilobytes": "केबी",
     "megabytes": "एमबी",
     "gigabytes": "जीबी"
+  },
+  "scope": {
+    "all": "सभी"
   }
 }

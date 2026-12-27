@@ -628,7 +628,7 @@ AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
         "waf_event_threshold",
         "waf_window_seconds",
     },
-    "response_header": {"name"},
+    "response_header": {"backend_ids", "name"},
     "request_header": {"name"},
     "redirect": {"error_page_id", "error_page_query"},
     "response_transform": {
