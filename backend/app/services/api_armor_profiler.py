@@ -302,7 +302,8 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
         db.query(ApiProfile).filter(ApiProfile.method == method).filter(ApiProfile.path == normalized_path).first()
     )
 
-    # The agent denied it for another version of the profile. That is nothing to learn from.
+    # The agent denied it for another version of the profile, or a check after
+    # that one did. That is nothing to learn from.
     if entry.get("denied") and not (profile and profile.learned):
         return
 

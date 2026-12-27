@@ -670,12 +670,17 @@ impl Armor {
     /// (`write_profiling_log` parity; the backend profiler tails it).
     /// Takes what the decision was based on once it is made: the log's own
     /// thread makes the line. Without room there, the sample is dropped.
-    /// `uid` is the ID of the request in the access log.
-    pub fn learn(&self, req: &Request, data: ArmorData, listener: Option<i64>, uid: &str) {
+    /// `uid` is the ID of the request in the access log. Nothing is learned from a
+    /// request that was `blocked`, by whatever check: it is only logged for the list
+    /// of anomalies, if it differs from its profile.
+    pub fn learn(&self, req: &Request, data: ArmorData, listener: Option<i64>, uid: &str, blocked: bool) {
         if !self.profiling || self.profiling_path.is_empty() || !data.armored {
             return;
         }
-        // Denied and unauthenticated traffic is not a learning sample.
+        if blocked && !data.profile_anomaly {
+            return;
+        }
+        // Unauthenticated traffic is not a learning sample.
         if data.policy_matched && !data.auth_valid {
             return;
         }
@@ -701,6 +706,7 @@ impl Armor {
             sender: data
                 .profile_anomaly
                 .then(|| (req.get_ip("src-ip").map(|ip| ip.to_string()), uid.to_string())),
+            blocked,
             data,
             path: Arc::clone(&self.profiling_path),
             max_bytes: self.profiling_max_bytes,
@@ -1170,8 +1176,7 @@ fn profiling_record(sample: &samples::Sample) -> Json {
         entry["client_ip"] = serde_json::json!(client_ip);
         entry["request_id"] = serde_json::json!(request_id);
     }
-    let denied = data.profile_anomaly && data.profile_enforce;
-    if denied {
+    if sample.blocked {
         entry["denied"] = Json::Bool(true);
     }
     if let Some(g) = &data.gql {
@@ -1195,8 +1200,8 @@ fn profiling_record(sample: &samples::Sample) -> Json {
             keys.sort();
             entry["body_structure"] = serde_json::json!({"is_json": true, "top_keys": keys});
         }
-        // No schema is to be learned from what was denied.
-        if !denied {
+        // No schema is to be learned from what was blocked.
+        if !sample.blocked {
             entry["body_sample"] = serde_json::json!({
                 "__armor_shape": true,
                 "node": structural_shape(json, 0, sample.max_body),
@@ -1258,6 +1263,7 @@ mod samples {
         pub listener: Option<i64>,
         /// The client's address and the ID of the request, if it differs from the profile.
         pub sender: Option<(Option<String>, String)>,
+        pub blocked: bool,
         pub data: ArmorData,
         /// The log, and when it is rotated.
         pub path: Arc<str>,

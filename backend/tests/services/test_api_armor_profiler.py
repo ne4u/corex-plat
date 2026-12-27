@@ -343,3 +343,45 @@ def test_anomalies_stay_small_and_few(db):
     drop_oldest_anomalies(db, keep=3)
     db.commit()
     assert [a.id for a in db.query(ApiAnomaly).order_by(ApiAnomaly.id)] == newest
+
+
+def test_the_migration_lets_anomalies_outlive_their_listener(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, text
+
+    versions = Path(__file__).resolve().parents[2] / "app" / "db" / "versions"
+    spec = importlib.util.spec_from_file_location("m", versions / "a1n2o3m4l5i6_anomalies_outlive_listeners.py")
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = create_engine(f"sqlite:///{tmp_path}/anomalies.db")
+
+    def run(step):
+        with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+            step()
+
+    def rows(*statements):
+        with engine.begin() as conn:
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+            for statement in statements:
+                conn.execute(text(statement))
+            return conn.execute(text("SELECT id, listener_id FROM api_anomalies ORDER BY id")).all()
+
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE listeners (id INTEGER PRIMARY KEY)"))
+        conn.execute(
+            text(
+                "CREATE TABLE api_anomalies (id INTEGER PRIMARY KEY, listener_id INTEGER, "
+                "FOREIGN KEY(listener_id) REFERENCES listeners (id))"
+            )
+        )
+        conn.execute(text("INSERT INTO listeners VALUES (1)"))
+        conn.execute(text("INSERT INTO api_anomalies VALUES (1, 1)"))
+
+    run(migration.upgrade)
+    assert rows("INSERT INTO api_anomalies VALUES (2, 99)", "INSERT INTO listeners VALUES (2)") == [(1, 1), (2, 99)]
+    run(migration.downgrade)
+    assert rows() == [(1, 1), (2, None)]

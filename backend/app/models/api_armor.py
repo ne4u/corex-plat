@@ -176,7 +176,8 @@ class ApiAnomaly(Base):
     __tablename__ = "api_anomalies"
 
     id = Column(Integer, primary_key=True, index=True)
-    listener_id = Column(Integer, ForeignKey("listeners.id"), nullable=True)
+    # Not a foreign key: this is a log, and the listener may be deleted by now.
+    listener_id = Column(Integer, nullable=True)
     method = Column(String, nullable=False)
     path = Column(String, nullable=False)
     dimension = Column(String, nullable=False)  # which dimension was anomalous
