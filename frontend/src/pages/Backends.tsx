@@ -9,6 +9,7 @@ import Modal from '../components/Modal'
 import { IconButton } from '../components/ui'
 import LabelWithTooltip from '../components/LabelWithTooltip'
 import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
+import HealthCheckActions from '../components/loadBalancing/HealthCheckActions'
 
 const initialBackend = { name: '', mode: 'http', protocol: 'http', algorithm: 'roundrobin', sticky_sessions: false, cookie_name: '', balance_args: '', health_check_enabled: true, health_check_interval: 2000, health_check_uri: '/', health_check_method: 'GET', health_check_expect_status: '', health_check_expect_body: '', retries: 3, redispatch: false, timeout_queue: null, timeout_check: null, timeout_tunnel: null, http_reuse: null as any, fullconn: null, stick_table: false, stick_table_size: '1m', stick_table_expire: '30m', stick_table_type: 'ip', resolvers: '', host_header: '', restore_client_ip: false, client_ip_header: 'X-Forwarded-For', upstream_tls_enabled: false, upstream_tls_verify: 'none', upstream_tls_ca_certificate_id: null as number | null, upstream_tls_sni: '', upstream_tls_client_certificate_id: null as number | null, upstream_tls_ciphers: '', upstream_tls_alpn: '', fcgi_app_id: null as number | null, options: { compression_algorithm: 'none' } as any, haproxy_options: [] as CorexOption[] }
 const initialServer = { name: '', address: '127.0.0.1', port: 80, weight: 100, maxconn: 1000, check: true, backup: false, inter: null, rise: null, fall: null, slowstart: null, maxqueue: null, ssl: false, verify: 'none', verifyhost: '', ca_certificate_id: null as number | null, client_certificate_id: null as number | null, ciphers: '', alpn: '', sni: '', check_ssl: false, check_sni: '', check_port: null, send_proxy: false, send_proxy_v2: false, resolve: false, init_addr: '', agent_check: false, agent_port: null, track: '', protocol: 'http' }
@@ -44,6 +45,8 @@ export default function Backends() {
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<number | null>(null)
   const [form, setForm] = useState<any>(initialBackend)
+  const [picked, setPicked] = useState<number[]>([])
+  const selected = items.filter((b: any) => picked.includes(b.id))
 
   const [managerOpen, setManagerOpen] = useState(false)
   const [serverFormOpen, setServerFormOpen] = useState(false)
@@ -219,8 +222,20 @@ export default function Backends() {
       )}
       {loading ? <p>{t('pages:backends.loading')}</p> : (
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
+          {items.length > 0 && <HealthCheckActions selected={selected} onDone={() => { setPicked([]); reload() }} />}
           <table className="w-full text-sm text-start">
-            <thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:backends.tableHeaders.name')}</th><th>{t('pages:backends.tableHeaders.mode')}</th><th>{t('pages:backends.tableHeaders.algorithm')}</th><th>{t('pages:backends.tableHeaders.fcgiApp')}</th><th>{t('pages:backends.tableHeaders.sticky')}</th><th>{t('pages:backends.tableHeaders.servers')}</th><th>{t('pages:backends.tableHeaders.cache')}</th><th></th></tr></thead>
+            <thead className="text-muted-foreground border-b border-border"><tr><th className="w-8">
+              {items.length > 0 && (
+                <input
+                  type="checkbox"
+                  className="align-middle"
+                  aria-label={t('pages:backends.healthChecks.selectAll')}
+                  checked={selected.length === items.length}
+                  ref={(el) => { if (el) el.indeterminate = selected.length > 0 && selected.length < items.length }}
+                  onChange={(e) => setPicked(e.target.checked ? items.map((b: any) => b.id) : [])}
+                />
+              )}
+            </th><th>{t('pages:backends.tableHeaders.name')}</th><th>{t('pages:backends.tableHeaders.mode')}</th><th>{t('pages:backends.tableHeaders.algorithm')}</th><th>{t('pages:backends.tableHeaders.fcgiApp')}</th><th>{t('pages:backends.tableHeaders.sticky')}</th><th>{t('pages:backends.tableHeaders.servers')}</th><th>{t('pages:backends.tableHeaders.healthChecks')}</th><th>{t('pages:backends.tableHeaders.cache')}</th><th></th></tr></thead>
             <tbody>
               {[...items].sort((a: any, b: any) => (a.name || '').localeCompare(b.name || '')).map((b: any) => {
                 const cc = cacheConfigs[b.id]
@@ -235,7 +250,16 @@ export default function Backends() {
                 ) : <span className="text-muted-foreground">-</span>
                 return (
                 <tr key={b.id} className="border-b border-border last:border-0">
-                  <td className="py-2">{b.name}</td><td>{b.mode}</td><td>{b.algorithm}</td><td>{fcgiAppList.find((f: any) => f.id === b.fcgi_app_id)?.name || '-'}</td><td>{b.sticky_sessions ? 'Yes' : 'No'}</td><td>{(b.servers || []).length}</td><td>{cacheBadge}</td>
+                  <td className="py-2">
+                    <input
+                      type="checkbox"
+                      className="align-middle"
+                      aria-label={t('pages:backends.healthChecks.select', { name: b.name })}
+                      checked={picked.includes(b.id)}
+                      onChange={(e) => setPicked(e.target.checked ? [...picked, b.id] : picked.filter((id) => id !== b.id))}
+                    />
+                  </td>
+                  <td>{b.name}</td><td>{b.mode}</td><td>{b.algorithm}</td><td>{fcgiAppList.find((f: any) => f.id === b.fcgi_app_id)?.name || '-'}</td><td>{b.sticky_sessions ? 'Yes' : 'No'}</td><td>{(b.servers || []).length}</td><td>{t(b.health_check_enabled ? 'common:status.on' : 'common:status.off')}</td><td>{cacheBadge}</td>
                   <td>
                     <div className="flex gap-1">
                       <IconButton icon={Pencil} aria-label="Edit" onClick={() => openEdit(b)} />

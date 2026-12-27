@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from ...schemas.backends import (
     BackendCreate,
+    BackendHealthChecks,
     BackendResponse,
     BackendRuleCreate,
     BackendRuleReorder,
@@ -25,6 +26,7 @@ from ...services.backends import (
     list_backend_rules,
     list_backends,
     reorder_backend_rules,
+    set_health_checks,
     update_backend,
     update_backend_rule,
     update_server,
@@ -68,6 +70,23 @@ def get_backend_endpoint(
     if not b:
         raise HTTPException(status_code=404, detail="Backend not found")
     return b
+
+
+@router.put("/backends/health-checks")
+def set_health_checks_endpoint(
+    change: BackendHealthChecks,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Turn the active health checks of several backends on or off. Without
+    them, servers that are marked down get visitors again after the next apply,
+    and Angie only notices a dead server when requests to it fail."""
+    try:
+        set_health_checks(db, change)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok"}
 
 
 @router.put("/backends/{bid}", response_model=BackendResponse)

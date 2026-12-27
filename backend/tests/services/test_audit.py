@@ -113,6 +113,12 @@ def test_derive_action_update_backend():
     assert rid == "5"
 
 
+def test_derive_action_health_checks_of_several_backends():
+    action, rtype, rid = derive_action("PUT", "/api/v1/backends/health-checks")
+    assert (action, rtype, rid) == ("update_health_checks", "backend", None)
+    assert is_config_change("PUT", "/api/v1/backends/health-checks")
+
+
 def test_derive_action_delete_backend():
     action, rtype, rid = derive_action("DELETE", "/api/v1/backends/5")
     assert action == "delete_backend"

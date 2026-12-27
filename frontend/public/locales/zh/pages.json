@@ -863,7 +863,22 @@
       "fcgiApp": "FCGI 应用",
       "sticky": "粘性",
       "servers": "服务器",
+      "healthChecks": "健康检查",
       "cache": "缓存"
+    },
+    "healthChecks": {
+      "selectAll": "选择所有后端",
+      "select": "选择 {{name}}",
+      "hint": "选择后端以开启或关闭其健康检查。",
+      "selected": "已选择：{{number}}",
+      "turnOn": "开启健康检查",
+      "turnOff": "关闭健康检查",
+      "confirmOn": "要为以下后端开启健康检查吗？{{names}}\n\n下次应用配置后，未通过检查的服务器将不再接收访问者。",
+      "confirmOff": "要为以下后端关闭健康检查吗？{{names}}\n\n下次应用配置后，标记为宕机的服务器将重新接收访问者。此后，只有当发往某台服务器的请求失败时，Angie 才会发现它已宕机。",
+      "turnedOn": "健康检查已开启",
+      "turnedOff": "健康检查已关闭",
+      "applyHint": "应用配置后生效。",
+      "failed": "无法更改健康检查"
     },
     "cacheBadges": {
       "memoryDisk": "内存 + 磁盘",

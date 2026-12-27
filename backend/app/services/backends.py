@@ -6,6 +6,7 @@ from ..models.models import Backend, BackendRule, Server
 from ..schemas.backends import (
     BackendBase,
     BackendCreate,
+    BackendHealthChecks,
     BackendRuleCreate,
     BackendRuleUpdate,
     BackendUpdate,
@@ -94,6 +95,18 @@ def update_backend(db: Session, bid: int, b_in: BackendUpdate):
     db.commit()
     db.refresh(b)
     return b
+
+
+def set_health_checks(db: Session, change: BackendHealthChecks) -> None:
+    """All or nothing, so that nobody has to find out which backends changed."""
+    ids = set(change.backend_ids)
+    found = db.query(Backend).filter(Backend.id.in_(ids)).all()
+    missing = sorted(ids - {backend.id for backend in found})
+    if missing:
+        raise ValueError(f"There is no backend with the ID {', '.join(map(str, missing))}.")
+    for backend in found:
+        backend.health_check_enabled = change.enabled
+    db.commit()
 
 
 def delete_backend(db: Session, bid: int):

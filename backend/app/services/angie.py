@@ -666,8 +666,11 @@ def _server_params(
     # config load, matching HAProxy's init-addr behavior.
     # http{} upstreams use xngin `peer-down`/`peer-up` at runtime (a static
     # `down` in config would prevent `peer-up` from lifting it); only the
-    # others write probe-driven `down` flags into config.
+    # others write probe-driven `down` flags into config. Not for a server that
+    # is no longer checked: the agent reports its old state until it has the new
+    # config, and health_sync would never take the flag away.
     if (stream or not upstream_allows_peer_control(backend)) \
+            and backend.health_check_enabled and srv.check \
             and f"{backend.name}/{srv.name}" in _agent_down_servers():
         parts.append("down")
     return " ".join(parts)

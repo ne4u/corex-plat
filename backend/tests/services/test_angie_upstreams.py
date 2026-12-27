@@ -772,3 +772,24 @@ def test_directives_that_angie_does_not_have_are_left_out(db):
 def test_a_tcp_pool_gets_no_http_options(db):
     backend = _backend(db, protocol="tcp", haproxy_options=_raw(keepalive="64", ip_hash=""))
     assert [line for line in _lines(backend) if line.startswith(("keepalive", "ip_hash"))] == []
+
+
+@pytest.mark.parametrize("off", ["backend", "server"])
+def test_stream_server_without_a_health_check_is_not_marked_down(db, monkeypatch, off):
+    """The agent still reports the old state while the config is written. Without
+    the check nobody would take the flag away again."""
+    monkeypatch.setattr(angie, "_agent_down_servers", lambda: {"pool/origin"})
+    backend = make_backend(db, name="pool", protocol="tcp", mode="tcp")
+    srv = make_server(db, backend.id, name="origin", address="10.0.0.9", port=5432)
+    make_listener(db, backend=backend, name="pool_in", protocol="tcp", mode="tcp", bind_port=5432)
+    db.flush()
+    db.refresh(backend)
+    assert _server_line(angie.generate_stream_section(db), "10.0.0.9").endswith(" down;")
+
+    if off == "backend":
+        backend.health_check_enabled = False
+    else:
+        srv.check = False
+    db.flush()
+
+    assert " down" not in _server_line(angie.generate_stream_section(db), "10.0.0.9")

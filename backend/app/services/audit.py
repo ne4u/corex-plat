@@ -60,6 +60,7 @@ _SPECIAL_CASES = [
     (r"^/config/snapshots/max$", "PUT", "update_max_snapshots", "setting", None),
     (r"^/config/snapshots/(\d+)/rollback$", "POST", "rollback_snapshot", "config_snapshot", 1),
     (r"^/response-headers/hsts$", "PUT", "update_hsts", "backend", None),
+    (r"^/backends/health-checks$", "PUT", "update_health_checks", "backend", None),
     # Certificate actions
     (r"^/certificates/(\d+)/issue$", "POST", "issue_certificate", "certificate", 1),
     (r"^/certificates/(\d+)/upload$", "POST", "upload_certificate", "certificate", 1),

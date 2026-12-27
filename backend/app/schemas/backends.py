@@ -197,6 +197,13 @@ class BackendCreate(BackendBase):
 BackendUpdate = _optional_update(BackendBase)
 
 
+class BackendHealthChecks(BaseModel):
+    """Active health checks of several backends at once."""
+
+    backend_ids: list[int] = Field(min_length=1, description="The backends to change.")
+    enabled: bool = Field(description="Whether the policy agent checks the servers of these backends.")
+
+
 class BackendResponse(BackendBase):
     upstream_tls_verify: str = Field(default="none", pattern="^(none|required|optional)$")
     id: int
@@ -255,6 +262,7 @@ class BackendRuleReorder(BaseModel):
 __all__ = [
     "BackendBase",
     "BackendCreate",
+    "BackendHealthChecks",
     "BackendResponse",
     "BackendRuleBase",
     "BackendRuleCondition",
