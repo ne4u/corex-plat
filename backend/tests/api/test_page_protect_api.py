@@ -548,8 +548,12 @@ def test_approving_what_changed_meanwhile_is_refused(client, db):
     db.commit()
     r = client.post(f"/api/v1/page-protect/scripts/{s.id}/approve", json={"hash": "older"})
     assert r.status_code == 409
+    assert "changed again" in r.json()["detail"]
+    r = client.post(f"/api/v1/page-protect/scripts/{s.id}/approve", json={"note": "fine"})
+    assert r.status_code == 409
+    assert "with its hash" in r.json()["detail"]
     db.refresh(s)
-    assert s.hash_changed is True
+    assert (s.hash_changed, s.notes) == (True, None)
     assert client.post("/api/v1/page-protect/scripts/99999/approve", json={}).status_code == 404
 
 

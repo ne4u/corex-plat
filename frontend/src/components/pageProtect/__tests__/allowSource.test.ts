@@ -16,6 +16,8 @@ describe('sourceFor', () => {
     ['script-src', 'eval', null],
     ['frame-ancestors', 'https://other.example.com/', null],
     ['script-src', '', null],
+    // Of a kind the browser did not name: default-src would allow it for every kind.
+    ['default-src', 'https://cdn.example.com/lib/a.js', null],
   ])('%s %s', (directive, blocked, expected) => {
     expect(sourceFor(directive, blocked)).toBe(expected)
   })

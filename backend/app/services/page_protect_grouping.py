@@ -206,14 +206,15 @@ def upsert_inventory(
     Returns None when an exclusion rule with the ``drop`` action covers the URL.
     Rows added manually are never affected by exclusions.
     """
-    script = _upsert_inventory(db, url, resource_type, domain, source)
+    script, counted = _upsert_inventory(db, url, resource_type, domain, source)
     if script is None:
         return None
     clients_before = len(script.client_keys or [])
     if backend_name or client_ip:
         record_sighting(script, backend_name, client_ip)
         db.flush()
-    _alert_first_sighting(db, script, clients_before, client_ip)
+    if counted:
+        _alert_first_sighting(db, script, clients_before, client_ip)
     return script
 
 
@@ -266,7 +267,8 @@ def _reset_for_new_representative(group: PageProtectScript) -> None:
 
 def _upsert_inventory(
     db: Session, url: str, resource_type: str, domain: str | None, source: str
-) -> PageProtectScript | None:
+) -> tuple[PageProtectScript | None, bool]:
+    """The row for ``url``, and whether this sighting was counted (not for what an exclusion covers)."""
     now = _now()
     key = compute_key(db, url, resource_type)
     excluded = match_exclusion(db, url, resource_type)
@@ -274,7 +276,7 @@ def _upsert_inventory(
     script = db.query(PageProtectScript).filter(PageProtectScript.url == url).first()
     if script is not None:
         if excluded and not _is_manual(script):
-            return script  # frozen until purged: no further counting or variants
+            return script, False  # frozen until purged: no further counting or variants
         script.last_seen = now
         script.occurrence_count = (script.occurrence_count or 0) + 1
         if domain and not script.domain:
@@ -286,7 +288,7 @@ def _upsert_inventory(
             variant.last_seen = now
             variant.occurrence_count = (variant.occurrence_count or 0) + 1
         db.flush()
-        return script
+        return script, True
 
     group = None
     if key != url:
@@ -294,19 +296,19 @@ def _upsert_inventory(
     if group is None:
         if excluded and source != "manual":
             if excluded.action == "drop":
-                return None
+                return None, False
             script = _new_script(url, key, resource_type, domain, source, now)
             script.ignored = True
             db.add(script)
             db.flush()
-            return script
+            return script, False
         script = _new_script(url, key, resource_type, domain, source, now)
         db.add(script)
         db.flush()
-        return script
+        return script, True
 
     if not _is_manual(group) and (excluded or match_exclusion(db, group.url, group.resource_type)):
-        return group  # an excluded group stays frozen; a new variant must not replace its URL
+        return group, False  # an excluded group stays frozen; a new variant must not replace its URL
 
     # Another variant of a known asset.
     group.last_seen = now
@@ -316,7 +318,7 @@ def _upsert_inventory(
         existing.last_seen = now
         existing.occurrence_count = (existing.occurrence_count or 0) + 1
         db.flush()
-        return group
+        return group, True
 
     ensure_variant(db, group)  # keep the outgoing representative's baseline
     try:
@@ -327,14 +329,14 @@ def _upsert_inventory(
                 )
             )
     except IntegrityError:  # concurrent insert of the same variant
-        return group
+        return group, True
     group.url = url
     group.variant_count = (group.variant_count or 1) + 1
     group.last_variant_at = now
     _reset_for_new_representative(group)
     db.flush()
     _prune_variants(db, group)
-    return group
+    return group, True
 
 
 def list_variants(db: Session, script: PageProtectScript) -> list[dict[str, Any]]:

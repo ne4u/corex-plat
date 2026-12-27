@@ -299,7 +299,7 @@ function GroupDetails({ group: g, onAllow }: { group: ViolationGroup; onAllow: (
         </div>
       ) : (
         <p className="text-xs text-muted-foreground">
-          {t(['inline', 'eval', 'wasm-eval'].includes(g.blocked) ? 'pageProtect.allow.notForCode' : 'pageProtect.allow.notPossible')}
+          {t(`pageProtect.allow.${['inline', 'eval', 'wasm-eval'].includes(g.blocked) ? 'notForCode' : g.directive === 'default-src' ? 'kindUnknown' : 'notPossible'}`)}
         </p>
       )}
       <ul className="max-h-72 divide-y divide-border/60 overflow-y-auto text-xs">

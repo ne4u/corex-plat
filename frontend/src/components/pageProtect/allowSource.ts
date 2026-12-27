@@ -22,6 +22,8 @@ const FALLBACK: Record<string, string[]> = {
 export function sourceFor(directive: string, blocked: string): string | null {
   // The report names the page that was embedded, not the one that embeds it.
   if (directive === 'frame-ancestors') return null
+  // The browser did not say what kind of resource it is. A source in default-src would be allowed for every kind.
+  if (directive === 'default-src') return null
   if (blocked in SCHEME_DIRECTIVES) return SCHEME_DIRECTIVES[blocked].includes(directive) ? `${blocked}:` : null
   return originOf(blocked)
 }

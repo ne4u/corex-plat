@@ -61,11 +61,14 @@ function outcomeOf(reports: CspReport[]): Outcome {
   return reported ? 'reported' : 'unknown'
 }
 
+/** What the resource is, as in "img-src". Older browsers name the fallback that applied (default-src) as violated. */
+const directiveOf = (r: CspReport) => directiveName(r.effective_directive || r.violated_directive)
+
 /** Group reports, given newest first. The group with the most recent report comes first. */
 export function groupViolations(reports: CspReport[]): ViolationGroup[] {
   const groups = new Map<string, CspReport[]>()
   for (const r of reports) {
-    const key = `${directiveName(r.violated_directive ?? r.effective_directive)} ${withoutQuery(r.blocked_uri ?? '')}`
+    const key = `${directiveOf(r)} ${withoutQuery(r.blocked_uri ?? '')}`
     const list = groups.get(key)
     if (list) list.push(r)
     else groups.set(key, [r])
@@ -74,7 +77,7 @@ export function groupViolations(reports: CspReport[]): ViolationGroup[] {
     const [first] = list
     return {
       key,
-      directive: directiveName(first.violated_directive ?? first.effective_directive),
+      directive: directiveOf(first),
       blocked: withoutQuery(first.blocked_uri ?? ''),
       lastSeen: first.captured_at,
       pages: [...new Set(list.flatMap(r => r.document_uri ? [pageLabel(r.document_uri)] : []))],

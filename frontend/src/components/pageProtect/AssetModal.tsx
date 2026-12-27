@@ -151,7 +151,7 @@ export default function AssetModal({ script: s, onClose, onChanged }: AssetModal
             {changesError
               ? <p className="text-red-400" role="alert">{changesError}</p>
               : changes
-                ? <Changes changes={changes} />
+                ? <Changes changes={changes} script={s} />
                 : <p className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> {text('comparing')}</p>}
           </Part>
         )}
@@ -226,10 +226,12 @@ const LINE_STYLE = {
   gap: { sign: '…', className: 'text-muted-foreground opacity-60' },
 }
 
-function Changes({ changes: c }: { changes: ScriptChanges }) {
+function Changes({ changes: c, script: s }: { changes: ScriptChanges; script: PageProtectScript }) {
   const { t } = useTranslation('pages')
   const comparable = c.before.available && c.after.available
   const nothingNew = c.behaviors_added.length === 0 && c.hosts_added.length === 0
+  const listed = [c.before, c.after].find(v => v.hash === s.last_hash)
+  const otherScore = s.analysis_risk_score != null && listed?.risk_score != null && listed.risk_score !== s.analysis_risk_score
 
   return (
     <div className="space-y-3">
@@ -247,6 +249,7 @@ function Changes({ changes: c }: { changes: ScriptChanges }) {
           {c.after.risk_level && <RiskBadge score={c.after.risk_score} level={c.after.risk_level} />}
         </p>
       )}
+      {otherScore && <p className="text-xs text-muted-foreground">{t('pageProtect.review.riskByCode')}</p>}
       {comparable && nothingNew && <p>{t('pageProtect.review.nothingNew')}</p>}
       {c.behaviors_added.length > 0 && (
         <div>

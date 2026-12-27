@@ -360,7 +360,7 @@ families:
   `enabled`; add a user rule for the same domain to override them.
 - Review: scripts, frames and plugins nobody has seen before have `review_status` `new`
   (filter `list_page_protect_scripts` by it). `approve_page_protect_script` approves a new
-  or changed one with the content it has now: pass the `hash` you looked at.
+  or changed one with the content it has now: pass the `hash` you looked at (a must for a change).
   `approve_page_protect_scripts` approves several new ones. `list_page_protect_script_pages`
   lists the pages that load one. Approve only what the user told you to.
 - Baselines/recommendations: `get_page_protect_baseline`, `start_page_protect_baseline`,

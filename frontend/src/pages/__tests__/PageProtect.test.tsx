@@ -812,6 +812,20 @@ describe('PageProtect review', () => {
     await waitFor(() => expect(pageProtect.scripts.approve).toHaveBeenCalledWith(12, { hash: 'p3', note: '' }))
   })
 
+  it('says when the scores of a comparison are not those of the inventory', async () => {
+    vi.mocked(pageProtect.scripts.list).mockResolvedValue({ data: [{ ...changed, analysis_risk_score: 95, analysis_risk_level: 'critical' }] } as never)
+    const user = userEvent.setup()
+    const { unmount } = renderPage('?tab=inventory')
+    await user.click(await screen.findByRole('button', { name: 'See what changed' }))
+    expect(await screen.findByText(/rated by their code alone/)).toBeInTheDocument()
+    unmount()
+    vi.mocked(pageProtect.scripts.changes).mockResolvedValue({ data: { ...changes, after: version('p2', { risk_score: 95 }) } } as never)
+    renderPage('?tab=inventory')
+    await user.click(await screen.findByRole('button', { name: 'See what changed' }))
+    await screen.findByText('steal();')
+    expect(screen.queryByText(/rated by their code alone/)).not.toBeInTheDocument()
+  })
+
   it('cannot approve before the comparison is there, and compares again when it was outdated', async () => {
     let show: (v: unknown) => void = () => {}
     vi.mocked(pageProtect.scripts.changes).mockReturnValueOnce(new Promise(r => { show = r }) as never)
@@ -917,6 +931,15 @@ describe('PageProtect allowing a source', () => {
     vi.mocked(pageProtect.domainRules.test).mockResolvedValue({ data: { host: 'cdn.example.com', rule: { pattern: 'example.com', trust: 'bad' } } } as never)
     await openDialog([report])
     expect(await screen.findByText(/list of known-bad domains/)).toBeInTheDocument()
+  })
+
+  it('does not offer to widen default-src when the browser did not name the kind', async () => {
+    vi.mocked(pageProtect.reports.list).mockResolvedValue({ data: [{ ...report, violated_directive: 'default-src', effective_directive: null }] } as never)
+    const user = userEvent.setup()
+    renderPage('?tab=violations')
+    await user.click(await screen.findByRole('button', { name: 'Details for a.js' }))
+    expect(screen.getByText(/did not say what kind of resource/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Allow this source…' })).not.toBeInTheDocument()
   })
 
   it('offers no source for inline code, and filters by outcome', async () => {

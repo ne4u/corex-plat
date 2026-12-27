@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from typing import Any
 
+from sqlalchemy import case
 from sqlalchemy.orm import Session
 
 from ..models.models import PageProtectAssetContent, PageProtectScript, PageProtectScriptAnalysis
@@ -37,7 +38,18 @@ MAX_HOSTS = 50
 
 
 class ContentChanged(Exception):
-    """The asset has other content now than the one that was looked at."""
+    """The asset has other content now than the one that was looked at, or nobody said which one that was."""
+
+
+def _approved(approved_by: str | None, note: str | None) -> dict[Any, Any]:
+    values: dict[Any, Any] = {
+        PageProtectScript.review_status: "approved",
+        PageProtectScript.reviewed_at: datetime.now(UTC).replace(tzinfo=None),
+        PageProtectScript.reviewed_by: approved_by,
+    }
+    if note is not None:
+        values[PageProtectScript.notes] = note.strip() or None
+    return values
 
 
 def approve(
@@ -52,27 +64,46 @@ def approve(
     """Approve an asset with the content it has now. The caller commits.
 
     ``expected_hash`` / ``expected_client_hash`` are what the person was shown.
-    Content that changed since is not approved unseen. That browsers get other
-    content than the server is only approved along with ``expected_client_hash``.
+    Content that changed since is not approved unseen, and a change is only
+    approved along with ``expected_hash``. That browsers get other content than
+    the server is only approved along with ``expected_client_hash``.
+
+    One statement checks and writes, so that a version which the hash check
+    stores at the same moment is not approved with it.
     """
-    if (expected_hash and script.last_hash != expected_hash) or (
-        expected_client_hash and script.client_hash != expected_client_hash
-    ):
-        raise ContentChanged
-    now = datetime.now(UTC).replace(tzinfo=None)
-    script.review_status = "approved"
-    script.reviewed_at = now
-    script.reviewed_by = approved_by
-    if note is not None:
-        script.notes = note.strip() or None
-    if script.hash_changed:
-        script.first_hash = script.last_hash
-        script.first_hash_at = now if script.last_hash else None
-        script.hash_changed = False
-    script.previous_hash = None
+    row = PageProtectScript
+    was_changed = row.hash_changed.is_(True)
+    values = _approved(approved_by, note)
+    values |= {
+        row.first_hash: case((was_changed, row.last_hash), else_=row.first_hash),
+        row.first_hash_at: case((was_changed, values[row.reviewed_at]), else_=row.first_hash_at),
+        row.previous_hash: None,
+        row.hash_changed: False,
+    }
+    seen = [row.last_hash == expected_hash if expected_hash else row.hash_changed.isnot(True)]
     if expected_client_hash:
-        script.client_hash_mismatch = False
+        seen.append(row.client_hash == expected_client_hash)
+        values[row.client_hash_mismatch] = False
     db.flush()
+    if not db.query(row).filter(row.id == script.id, *seen).update(values, synchronize_session=False):
+        raise ContentChanged
+    db.refresh(script)
+
+
+def approve_new(db: Session, ids: set[int], *, approved_by: str | None, note: str | None = None) -> int:
+    """Approve those of ``ids`` that are new and have no change to look at. The caller commits."""
+    row = PageProtectScript
+    db.flush()
+    return (
+        db.query(row)
+        .filter(
+            row.id.in_(ids),
+            row.review_status == "new",
+            row.hash_changed.isnot(True),
+            row.client_hash_mismatch.isnot(True),
+        )
+        .update(_approved(approved_by, note), synchronize_session=False)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -193,15 +224,16 @@ def compare(db: Session, script: PageProtectScript) -> dict[str, Any]:
         )
 
     old, new = run(before), run(after)
-    # The inventory shows the stored analysis, which knows more than the code (and
-    # may be refined by a model), so the same version must not get another score here.
-    # Without one for the current version, both come from the code alone.
-    analysis = _stored_analysis(db, script, after)
-    old_risk = (analysis and _stored_analysis(db, script, before)) or old
+    # The inventory shows the stored analysis, which knows more than the code (and may
+    # be refined by a model). Next to a version without one it would compare two ways
+    # of rating rather than two versions, so then both are rated by their code alone.
+    old_stored, new_stored = _stored_analysis(db, script, before), _stored_analysis(db, script, after)
+    if before and after and not (old_stored and new_stored):
+        old_stored = new_stored = None
     result: dict[str, Any] = {
         "kind": kind,
-        "before": _side(before_hash, before, old_risk),
-        "after": _side(after_hash, after, analysis or new),
+        "before": _side(before_hash, before, old_stored or old),
+        "after": _side(after_hash, after, new_stored or new),
         "behaviors_added": [],
         "behaviors_removed": [],
         "hosts_added": [],

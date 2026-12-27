@@ -311,23 +311,12 @@ def approve_page_protect_scripts(
     _=Depends(rate_limit),
 ):
     """Approve several new assets at once. Those with a change to look at are left out."""
-    from ...services.page_protect_review import approve
+    from ...services.page_protect_review import approve_new
 
     ids = set(body.ids)
-    rows = (
-        db.query(PageProtectScript)
-        .filter(
-            PageProtectScript.id.in_(ids),
-            PageProtectScript.review_status == "new",
-            PageProtectScript.hash_changed.isnot(True),
-            PageProtectScript.client_hash_mismatch.isnot(True),
-        )
-        .all()
-    )
-    for row in rows:
-        approve(db, row, approved_by=getattr(user, "username", None), note=body.note)
+    approved = approve_new(db, ids, approved_by=getattr(user, "username", None), note=body.note)
     db.commit()
-    return PageProtectApproveManyResponse(approved=len(rows), skipped=len(ids) - len(rows))
+    return PageProtectApproveManyResponse(approved=approved, skipped=len(ids) - approved)
 
 
 @router.post("/page-protect/scripts/{sid}/approve", response_model=PageProtectScriptResponse)
@@ -341,8 +330,9 @@ def approve_page_protect_script(
     """Approve a new asset, or the changed content of a known one.
 
     ``hash`` and ``client_hash`` are what you looked at. If the asset has other
-    content by now, nothing is approved and the answer is 409. That visitors'
-    browsers get other content (``client_hash_mismatch``) needs ``client_hash``.
+    content by now, nothing is approved and the answer is 409. A change
+    (``hash_changed``) needs ``hash``. That visitors' browsers get other content
+    (``client_hash_mismatch``) needs ``client_hash``.
     """
     from ...services.page_protect_review import ContentChanged, approve
 
@@ -360,7 +350,10 @@ def approve_page_protect_script(
         )
     except ContentChanged:
         raise HTTPException(
-            status_code=409, detail="This asset changed again since you opened it. Look at the new version first."
+            status_code=409,
+            detail="This asset changed again since you opened it. Look at the new version first."
+            if body.hash or body.client_hash
+            else "This asset has changed. Look at the change first, then approve it with its hash.",
         ) from None
     db.commit()
     db.refresh(obj)

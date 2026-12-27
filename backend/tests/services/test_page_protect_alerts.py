@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from app.models.models import PageProtectAlert
+from app.models.models import PageProtectAlert, PageProtectExclusion
 from app.services import page_protect_alerts as alerts
 from app.services.agent_approvals import sign_webhook
 from app.services.page_protect import update_page_protect_settings
@@ -52,6 +52,18 @@ def _types(db):
 
 def _new(db, client=None, url="https://cdn.example.com/a.js", kind="script"):
     return upsert_inventory(db, url, kind, "cdn.example.com", "beacon", client_ip=client)
+
+
+@pytest.mark.parametrize("client", [None, "192.0.2."])
+def test_a_script_that_an_exclusion_covers_by_now_stays_quiet(db, hook, client):
+    """Its count stays at 1, which must not look like a first sighting each time."""
+    _new(db, client and client + "1")
+    before = _types(db)
+    db.add(PageProtectExclusion(match_type="domain", pattern="cdn.example.com", action="ignore"))
+    db.commit()
+    for n in range(2, 5):
+        _new(db, client and client + str(n))
+    assert _types(db) == before == ([] if client else ["script.new"])
 
 
 def test_nothing_is_stored_without_a_webhook(db):

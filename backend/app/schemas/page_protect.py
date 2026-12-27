@@ -147,7 +147,7 @@ class PageProtectScriptResponse(BaseModel):
 
 
 class PageProtectApproveRequest(BaseModel):
-    """What the person looked at. Content that changed since is not approved."""
+    """What the person looked at. Content that changed since is not approved, nor a change without its hash."""
 
     hash: str | None = None
     client_hash: str | None = None

@@ -29,6 +29,16 @@ describe('outcome of a group', () => {
 })
 
 describe('groupViolations', () => {
+  it('goes by what the resource is, not by the fallback an older browser names', () => {
+    const fallback = { violated_directive: "default-src 'self'", blocked_uri: 'https://cdn.example.com/a' }
+    const groups = groupViolations([
+      report({ id: 1, ...fallback, effective_directive: 'img-src' }),
+      report({ id: 2, ...fallback, effective_directive: 'script-src' }),
+      report({ id: 3, ...fallback, effective_directive: null }),
+    ])
+    expect(groups.map(g => g.directive)).toEqual(['img-src', 'script-src', 'default-src'])
+  })
+
   it('combines reports of one resource and directive, whatever the query or browser', () => {
     const groups = groupViolations([
       report({ id: 3, captured_at: '2026-12-26T12:00:00', violated_directive: 'script-src', blocked_uri: 'https://cdn.example.com/a.js?v=2', document_uri: 'https://shop.example.com/cart?id=1', client_ip: '192.0.2.1' }),
