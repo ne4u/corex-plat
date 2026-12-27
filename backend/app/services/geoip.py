@@ -163,6 +163,19 @@ def _open_reader(path: str, mtime_ns: int, size: int) -> geoip2.database.Reader:
     return geoip2.database.Reader(path)
 
 
+def readable(path: str) -> bool:
+    """Whether there is a database at ``path`` that can be used."""
+    try:
+        file = os.stat(path)
+        _open_reader(path, file.st_mtime_ns, file.st_size)
+        return True
+    except FileNotFoundError:
+        return False
+    except Exception as exc:
+        logger.warning("Could not read the GeoIP database %s: %s", path, exc)
+        return False
+
+
 def locate(ips: Iterable[str]) -> dict[str, dict[str, str]]:
     """City name, country code and ``AS<number>`` per address.
 

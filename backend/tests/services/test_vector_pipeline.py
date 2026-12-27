@@ -166,6 +166,65 @@ def test_waf_and_mcp_sources(db):
     assert '.corex_source = "mcp"' in toml_text
 
 
+@pytest.fixture
+def location_dbs(tmp_path, monkeypatch):
+    """Makes (city, country) databases of which only the named ones can be read."""
+    paths = {"city": tmp_path / "City.mmdb", "country": tmp_path / "Country.mmdb"}
+    monkeypatch.setattr(vp.settings, "GEOIP_CITY_DB_PATH", str(paths["city"]))
+    monkeypatch.setattr(vp.settings, "GEOIP_DB_PATH", str(paths["country"]))
+
+    def install(*names):
+        good = {str(paths[name]) for name in names}
+        monkeypatch.setattr(vp.geoip, "readable", lambda path: path in good)
+        return paths
+
+    return install
+
+
+def _location_table(db):
+    return tomllib.loads(vp.generate_vector_toml(db)[0]).get("enrichment_tables", {}).get("client_location")
+
+
+def test_requests_and_waf_events_get_the_client_location(db, location_dbs):
+    paths = location_dbs("city", "country")
+    for source in ("corex", "waf", "mcp"):
+        _make_sink(db, name=source, source=source, options={"bucket": "b", "region": "r"})
+    config = tomllib.loads(vp.generate_vector_toml(db)[0])
+    assert _location_table(db) == {"type": "mmdb", "path": str(paths["city"])}
+    lookup = 'get_enrichment_table_record("client_location"'
+    located = {name for name, t in config["transforms"].items() if lookup in t.get("source", "")}
+    # MCP Gateway events have no client address.
+    assert located == {"corex_finalize", "waf_parse_json"}
+    # Old WAF lines only have a client_ip once their "match" is flattened.
+    waf = config["transforms"]["waf_parse_json"]["source"]
+    assert waf.index(".client_ip = m.client") < waf.index(lookup)
+
+
+def test_client_location_falls_back_to_the_country_database(db, location_dbs):
+    paths = location_dbs("country")
+    _make_sink(db, options={"bucket": "b", "region": "r"})
+    assert _location_table(db)["path"] == str(paths["country"])
+
+
+def test_no_client_location_without_a_database_vector_can_read(db, location_dbs, monkeypatch, tmp_path):
+    """Vector would not start, and no logs would arrive."""
+    paths = location_dbs()
+    _make_sink(db, options={"bucket": "b", "region": "r"})
+    assert "client_location" not in vp.generate_vector_toml(db)[0]
+    # Readable here, but not in the folder that Vector gets.
+    location_dbs("city")
+    monkeypatch.setattr(vp.settings, "VECTOR_CONFIG_PATH", str(tmp_path / "other" / "vector" / "vector.toml"))
+    assert paths["city"].parent == tmp_path
+    assert "client_location" not in vp.generate_vector_toml(db)[0]
+
+
+def test_staging_config_has_the_table_its_transforms_use(db, location_dbs):
+    location_dbs("city")
+    _make_sink(db, options={"bucket": "b", "region": "r"})
+    text, _ = vp.generate_staging_sink_toml(db, "aws_s3", "corex", {"bucket": "b", "region": "r"}, False)
+    assert "client_location" in tomllib.loads(text)["enrichment_tables"]
+
+
 def test_multiple_sinks_same_source(db):
     """Two sinks with the same source each get their own sink block."""
     _make_sink(db, name="s3", source="corex", options={"bucket": "logs", "region": "us-east-1"})
