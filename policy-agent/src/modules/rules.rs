@@ -682,10 +682,22 @@ fn compile_ast_complete(node: &Json) -> CompileOut {
     }
 }
 
+/// The field that a leaf looks at. Asked for yes or no, the scheme stands for
+/// HTTPS: every request has one, so "not empty" would always be a yes.
+fn leaf_field(node: &Json) -> &str {
+    let field = node.get("field").and_then(Json::as_str).unwrap_or("");
+    let yes_or_no = node.get("type").and_then(Json::as_str) == Some("bool_field")
+        || node.get("value").is_some_and(Json::is_boolean);
+    if yes_or_no && field == "http.request.scheme" {
+        return "http.request.tls";
+    }
+    field
+}
+
 fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
     let t = node.get("type").and_then(Json::as_str).unwrap_or("");
     let negated = node.get("negated").and_then(Json::as_bool).unwrap_or(false);
-    let field = node.get("field").and_then(Json::as_str).unwrap_or("");
+    let field = leaf_field(node);
     match t {
         "literal" => (
             CompiledLeaf::Literal(node.get("value").and_then(Json::as_bool).unwrap_or(false)),
@@ -1666,6 +1678,32 @@ mod tests {
     }
 
     #[test]
+    fn a_scheme_without_a_comparison_asks_for_https() {
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None, logic: Default::default() };
+        let field = "http.request.scheme";
+        for (scheme, https) in [("https", true), ("http", false)] {
+            let r = req(&[("scheme", Value::Str(scheme.into()))], &[]);
+            for (node, expected) in [
+                (json!({"type":"bool_field","field":field}), https),
+                (json!({"type":"bool_field","field":field,"negated":true}), !https),
+                (json!({"type":"compare","field":field,"op":"=","value":true}), https),
+                (json!({"type":"compare","field":field,"op":"=","value":false}), !https),
+                (json!({"type":"compare","field":field,"op":"!=","value":true}), !https),
+                (json!({"type":"compare","field":field,"op":"=","value":"https"}), https),
+                (json!({"type":"compare","field":field,"op":"=","value":"http"}), !https),
+                (json!({"type":"compare","field":field,"op":"!=","value":"https"}), !https),
+                (json!({"type":"compare","field":field,"op":"=","value":"HTTPS"}), https),
+                (json!({"type":"compare","field":field,"op":"!=","value":"HTTP"}), https),
+                (json!({"type":"compare","field":field,"op":"!=","value":"Https"}), !https),
+                (json!({"type":"exists","field":field}), true),
+            ] {
+                assert_eq!(eval_prepared(&node, &r, &c, false), expected, "{scheme}: {node}");
+            }
+        }
+    }
+
+    #[test]
     fn missing_field_negation_semantics() {
         let (lists, geo) = ctx();
         let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None, logic: Default::default() };
@@ -2201,6 +2239,8 @@ mod tests {
         for (ast, want) in [
             (cmp("http.request.scheme", "=", "https"), true),
             (json!({"type":"bool_field","field":"http.request.tls"}), true),
+            (json!({"type":"bool_field","field":"http.request.scheme"}), true),
+            (json!({"type":"compare","field":"http.request.scheme","op":"=","value":false}), false),
             (cmp("http.request.full_uri", "starts_with", "https://"), true),
             (cmp("http.request.alpn", "=", "h2"), true),
             (exists("http.request.ja4h"), false),
@@ -2209,6 +2249,7 @@ mod tests {
         }
         let resp = req(&[("vars", vars("http", ""))], &[]);
         assert!(!holds(&resp, true, json!({"type":"bool_field","field":"http.request.tls"})));
+        assert!(!holds(&resp, true, json!({"type":"bool_field","field":"http.request.scheme"})));
         assert!(!holds(&resp, true, exists("http.request.alpn")));
 
         // Not the header of the same name that the response has.

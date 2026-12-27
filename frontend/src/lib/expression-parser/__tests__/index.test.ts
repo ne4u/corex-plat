@@ -240,11 +240,39 @@ describe('expression-parser', () => {
   })
 })
 
+describe('http.request.scheme', () => {
+  it.each([
+    ['http.request.scheme', 'http.request.scheme = "https"'],
+    ['not http.request.scheme', 'not http.request.scheme = "https"'],
+    ['(http.request.scheme) and http.host = "a"', 'http.request.scheme = "https" and http.host = "a"'],
+    ['http.request.scheme = "http"', 'http.request.scheme = "http"'],
+    ['http.request.scheme != "https"', 'http.request.scheme != "https"'],
+    ['http.request.scheme exists', 'http.request.scheme exists'],
+    ['http.request.scheme not exists', 'not http.request.scheme exists'],
+    ['http.request.scheme not in ["https"]', 'not http.request.scheme in ["https"]'],
+    ['http.request.tls', 'http.request.tls exists'],
+  ])('is written as it is meant: %s', (text, written) => {
+    expect(serializeGroups(parseToGroups(text))).toBe(written)
+  })
+})
+
+describe('not behind the field', () => {
+  it.each([
+    ['http.user_agent not exists', 'not http.user_agent exists'],
+    ['http.host = "a" and ip.src not in $network:office', 'http.host = "a" and not ip.src in $network:office'],
+    ['not http.user_agent not exists', 'http.user_agent exists'],
+  ])('is kept: %s', (text, written) => {
+    expect(serializeGroups(parseToGroups(text))).toBe(written)
+  })
+})
+
 describe('fitsBuilder', () => {
   it.each([
     '',
     'http.request.method = "HEAD"',
     'not http.request.method = "HEAD" and ip.src in ["10.0.0.1", "10.0.0.2"] or http.request.tls',
+    'not http.request.scheme and http.host = "a"',
+    'http.request.scheme not exists or ip.src not in ["10.0.0.1"]',
     '(http.request.method = "POST" and http.host = "a") or (http.host = "b")',
     '(http.request.method = "POST" or http.host = "a") or http.host = "b"',
     'http.request.headers["x-a"] exists and http.request.uri.path ~ "^/\\\\d{2}\\"$"',
@@ -258,7 +286,7 @@ describe('fitsBuilder', () => {
     '((http.host = "a" or http.host = "b")) and http.request.method = "HEAD"',
     'not (http.host = "a" and http.request.method = "HEAD")',
     'not not http.host = "a"',
-    'ip.src not in ["10.0.0.1"]',
+    'not ip.src not in ["10.0.0.1"]',
     '{ method HEAD }',
     '{ ssl_fc }',
   ])('leaves %s to the text editor', (text) => {

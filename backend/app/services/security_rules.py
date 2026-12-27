@@ -176,7 +176,7 @@ _BRACKET_FIELDS: dict[str, str] = {
 # Boolean fields (no operator — just existence)
 _BOOL_FIELDS: dict[str, str] = {
     "http.request.tls": "ssl_fc",
-    "http.request.scheme": "ssl_fc",  # handled specially for = "https"/"http"
+    "http.request.scheme": "ssl_fc",  # alone it asks for HTTPS; = and != take "https" or "http"
     # Risk Scoring metadata fields (set by lua.risk_capture)
     "http.request.keep_alive": "var(txn.risk_fp.keep_alive)",
     "http.request.geo_lang_mismatch": "var(txn.risk_fp.geo_lang_mismatch)",
@@ -539,15 +539,15 @@ def _translate_leaf(node: dict[str, Any], db: Session) -> str:
 
         # Special handling for http.request.scheme
         if field == "http.request.scheme":
-            if op == "=" and isinstance(value, str):
+            if op in ("=", "!=") and isinstance(value, str):
                 if value.lower() == "https":
                     cond = "{ ssl_fc }"
                 elif value.lower() == "http":
                     cond = "{ !ssl_fc }"
                 else:
                     raise ValueError(f"http.request.scheme can only be 'https' or 'http', got {value!r}")
-                return f"!{cond}" if negated else cond
-            raise ValueError("http.request.scheme only supports = 'https' or = 'http'")
+                return f"!{cond}" if negated != (op == "!=") else cond
+            raise ValueError("http.request.scheme only supports = and != with 'https' or 'http'")
 
         # Special handling for query params
         if fetch == "__query_param__":

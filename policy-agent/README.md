@@ -146,6 +146,7 @@ emits (note zentinel-modsec has no `@coraza.conf-recommended` /
    SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"\n\
    SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"\n\
    SecRequestBodyAccess On\nSecResponseBodyAccess On\n\
+   SecResponseBodyMimeType text/plain text/html text/xml\n\
    Include \"/abs/path/data/crs/4.20.0/crs-setup.conf.example\"\n\
    Include \"/abs/path/data/crs/4.20.0/rules/*.conf\"\n\
    SecRuleEngine On"}}
@@ -163,7 +164,9 @@ WAF verdicts follow the `crs_waf` sample: CRS v4 reports
 comes from the response NOTIFY, and the agent's own fail-closed 403s
 (truncated head/body, undecodable response body) apply only when
 `SecRuleEngine` is `On`. A response body phase 4 does not inspect is
-not decoded.
+not decoded. The control plane has it inspect `text/plain`, `text/html` and
+`text/xml`; `SecResponseBodyMimeType application/json` in the custom rules of a
+WAF rule adds a type.
 
 The rules only say what they would deny. The profile's `action`, from the WAF
 rule in the UI, decides what becomes of it:
