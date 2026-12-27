@@ -803,17 +803,12 @@
       "legacyForceHttpsHint": "레거시 평문 force-HTTPS 리스너입니다. 기존 구성은 리디렉션 전용으로 유지되지만 새 리디렉션은 TLS 리스너에서 구성해야 합니다."
     },
     "rules": {
-      "title": "라우팅 규칙",
-      "addRule": "규칙 추가",
-      "updateRule": "규칙 업데이트",
       "tableHeaders": {
         "condition": "조건",
         "backend": "백엔드",
         "enabled": "활성화"
       },
-      "conditionType": "조건 유형",
       "operator": "연산자",
-      "conditionName": "조건 이름",
       "value": "값",
       "join": "결합",
       "type": "유형",
@@ -846,16 +841,6 @@
       "quic": "이 리스너에서 QUIC/HTTP3을 활성화합니다.",
       "proxyProtocol": "PROXY 프로토콜을 보내는 로드 밸런서 뒤의 리스너에 사용합니다. 그러면 모든 연결은 방문자 주소가 담긴 PROXY 프로토콜 헤더로 시작해야 합니다. 이 주소는 전역 옵션의 신뢰할 수 있는 네트워크 목록에서 온 경우에만, 목록이 없으면 사설 네트워크에서 온 경우에만 인정됩니다.",
       "forceHttps": "TLS 리스너에서 이 리스너의 HTTPS 포트로 리디렉션하는 평문 HTTP 컴패니언을 생성합니다. 기존 평문 행은 레거시 리디렉션 전용 동작을 위해 편집할 수 있습니다.",
-      "conditionType": "요청을 일치시키는 데 사용되는 샘플 페치 (path, host, header, cookie 등).",
-      "operator": "샘플을 값과 비교하는 방법 (`beg`, `eq`, `reg` 등).",
-      "conditionName": "해당할 때 헤더, 쿠키 또는 URL 매개변수의 이름입니다.",
-      "ruleValue": "일치시킬 값 또는 패턴입니다.",
-      "join": "여러 조건을 결합하는 논리 연산자 (`and` / `or`).",
-      "additionalConditionType": "추가 조건에 대한 샘플 페치입니다.",
-      "additionalConditionName": "추가 조건에 대한 헤더/쿠키/매개변수 이름입니다.",
-      "additionalValue": "추가 조건에 대한 일치 값입니다.",
-      "ruleBackend": "규칙이 일치할 때 라우팅할 백엔드입니다.",
-      "ruleEnabled": "이 규칙이 구성에서 활성 상태인지 여부입니다.",
       "forceHttpsSourcePort": "생성된 리디렉션 컴패니언이 사용하는 평문 포트입니다. 비워 두면 80입니다."
     },
     "routingRules": "라우팅 규칙",

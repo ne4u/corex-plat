@@ -1,18 +1,23 @@
-import React, { useEffect, useState, useCallback } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { GripVertical, Pencil, Trash2 } from 'lucide-react'
-import { listeners, backends, certificates, ciphers, wafRules, backendRules, settings, apiArmor, getErrorDetail } from '../services/api'
+import { Pencil, Trash2 } from 'lucide-react'
+import { listeners, backends, certificates, ciphers, wafRules, settings, apiArmor, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
+import useConfirmedDelete from '../hooks/useConfirmedDelete'
+import { useNotifications } from '../contexts/NotificationContext'
 import Modal from '../components/Modal'
 import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
 import LabelWithTooltip from '../components/LabelWithTooltip'
 import InfoTooltip from '../components/InfoTooltip'
 import { IconButton } from '../components/ui'
+import RoutingRules from '../components/loadBalancing/RoutingRules'
 
 export default function Listeners() {
   const { t } = useTranslation(['pages', 'common'])
   const navigate = useNavigate()
+  const { addNotification } = useNotifications()
+  const confirmDelete = useConfirmedDelete()
   const { items, reload, loading } = useApiList(listeners.list)
   const { items: backendList } = useApiList(backends.list)
   const { items: certList, loading: certListLoading } = useApiList(certificates.list)
@@ -38,21 +43,6 @@ export default function Listeners() {
       .catch(() => setApiArmorEnabled(false))
   }, [])
 
-  const [ruleModal, setRuleModal] = useState(false)
-  const [ruleList, setRuleList] = useState<any[]>([])
-  const [ruleEditing, setRuleEditing] = useState<number | null>(null)
-  const [dragOverId, setDragOverId] = useState<number | null>(null)
-  const initialRule = { listener_id: '' as string | number, backend_id: '' as string | number, condition_type: 'path', condition_name: '', operator: 'beg', value: '', enabled: true, conditions: [] as any[] }
-  const [ruleForm, setRuleForm] = useState<any>(initialRule)
-
-  const reloadAllRules = useCallback(async () => {
-    const res = await backendRules.list()
-    setRuleList(res.data)
-  }, [])
-
-  useEffect(() => { reloadAllRules() }, [reloadAllRules])
-
-
   const getCertIds = (l: any) => {
     if (!l) return []
     let ids = l.certificate_ids
@@ -69,110 +59,14 @@ export default function Listeners() {
   const openAdd = () => { setEditing(null); setHttp2Chosen(false); setForm(initialForm); setSaveError(null); setOpen(true) }
   const openEdit = (l: any) => { setEditing(l.id); setHttp2Chosen(true); setSaveError(null); setForm({ ...l, cipher_suite_id: l.cipher_suite_id || null, options: { ...(l.options || {}), cipher_suite: l.options?.cipher_suite || '', compression_algorithm: l.options?.compression_algorithm || 'none', mcp_route_enabled: l.options?.mcp_route_enabled || false, api_armor: l.options?.api_armor || false, alt_svc: l.options?.alt_svc || '' }, haproxy_options: l.haproxy_options || [], certificate_ids: l.certificate_ids || (l.certificate_id ? [l.certificate_id] : []) }); setOpen(true) }
 
-  const openAddRule = () => {
-    setRuleEditing(null)
-    setRuleForm({ ...initialRule, listener_id: items.length > 0 ? String(items[0].id) : '' })
-    setRuleModal(true)
-  }
-
-  const openEditRule = (r: any) => {
-    setRuleEditing(r.id)
-    setRuleForm({ ...r, listener_id: r.listener_id ? String(r.listener_id) : '', backend_id: r.backend_id ? String(r.backend_id) : '', conditions: r.conditions || [] })
-    setRuleModal(true)
-  }
-
-  const conditionTypes = [
-    ['path', 'Path'], ['host', 'Host'], ['hdr', 'Header'],
-    ['cookie', 'Cookie'], ['url_param', 'URL Param'], ['src', 'Source IP'],
-  ] as const
-  const operators = ['beg', 'end', 'sub', 'dir', 'eq', 'found', 'reg', 'len'] as const
-  const namedCondition = (type: string) => ['hdr', 'cookie', 'url_param'].includes(type)
-
-  const normalizeRuleCondition = (condition: any) => ({
-    ...condition,
-    condition_name: namedCondition(condition.condition_type) ? (condition.condition_name || '') : '',
-    value: condition.operator === 'found' ? '' : (condition.value ?? ''),
-  })
-
-  const addCondition = () => {
-    if ((ruleForm.conditions || []).length >= 4) return
-    setRuleForm({
-      ...ruleForm,
-      conditions: [...(ruleForm.conditions || []), { condition_type: 'path', condition_name: '', operator: 'beg', value: '', join: 'and' }],
-    })
-  }
-
-  const updateCondition = (idx: number, field: string, value: any) => {
-    const next = [...(ruleForm.conditions || [])]
-    next[idx] = { ...next[idx], [field]: value }
-    if (field === 'condition_type' && !namedCondition(value)) next[idx].condition_name = ''
-    if (field === 'operator' && value === 'found') next[idx].value = ''
-    setRuleForm({ ...ruleForm, conditions: next })
-  }
-
-  const removeCondition = (idx: number) => {
-    const next = [...(ruleForm.conditions || [])]
-    next.splice(idx, 1)
-    setRuleForm({ ...ruleForm, conditions: next })
-  }
-
-  const setPrimaryConditionType = (value: string) => setRuleForm({
-    ...ruleForm,
-    condition_type: value,
-    condition_name: namedCondition(value) ? ruleForm.condition_name : '',
-  })
-
-  const setPrimaryOperator = (value: string) => setRuleForm({
-    ...ruleForm,
-    operator: value,
-    value: value === 'found' ? '' : ruleForm.value,
-  })
-
-  const submitRule = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const listenerId = Number(ruleForm.listener_id)
-    if (!listenerId) return
-    const sameListenerRules = ruleList.filter((r: any) => r.listener_id === listenerId)
-    const priority = ruleEditing ? ruleForm.priority : (sameListenerRules.length > 0 ? Math.max(...sameListenerRules.map((r: any) => r.priority ?? 0)) + 1 : 1)
-    const payload = {
-      ...normalizeRuleCondition(ruleForm),
-      conditions: (ruleForm.conditions || []).map(normalizeRuleCondition),
-      listener_id: listenerId,
-      backend_id: ruleForm.backend_id ? Number(ruleForm.backend_id) : null,
-      priority,
+  const toggleWaf = async (waf: any) => {
+    try {
+      await wafRules.update(waf.id, { enabled: !waf.enabled })
+    } catch (err) {
+      addNotification({ type: 'error', title: waf.name || t('pages:listeners.tableHeaders.waf'), message: getErrorDetail(err, t('common:errors.saveFailed')) })
     }
-    if (ruleEditing) await backendRules.update(ruleEditing, payload)
-    else await backendRules.create(payload)
-    setRuleEditing(null)
-    setRuleForm(initialRule)
-    setRuleModal(false)
-    await reloadAllRules()
+    reloadWaf()
   }
-
-  const deleteRule = async (id: number) => {
-    await backendRules.remove(id)
-    await reloadAllRules()
-  }
-
-  const reorderRules = async (draggedId: number, targetId: number) => {
-    if (draggedId === targetId) return
-    const dragged = ruleList.find(r => r.id === draggedId)
-    if (!dragged) return
-    const listenerId = dragged.listener_id
-    // Only reorder within the same listener group
-    const groupRules = ruleList
-      .filter(r => r.listener_id === listenerId)
-      .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
-    const from = groupRules.findIndex(r => r.id === draggedId)
-    const to = groupRules.findIndex(r => r.id === targetId)
-    if (from < 0 || to < 0) return
-    const newGroup = [...groupRules]
-    const [moved] = newGroup.splice(from, 1)
-    newGroup.splice(to, 0, moved)
-    await backendRules.reorder(newGroup.map((r: any) => r.id))
-    await reloadAllRules()
-  }
-
 
   const selectedCipherSuiteId = form.cipher_suite_id || cipherList.find((c: any) => c.name === form.options?.cipher_suite)?.id || ''
   const setCipherSuite = (value: string) => {
@@ -244,7 +138,7 @@ export default function Listeners() {
                     {waf ? (
                       <div className="flex items-center gap-2">
                         <button
-                          onClick={() => wafRules.update(waf.id, { enabled: !waf.enabled }).then(reloadWaf)}
+                          onClick={() => toggleWaf(waf)}
                           className={`text-xs ${waf.enabled ? 'text-green-400' : 'text-muted-foreground'} hover:underline`}
                           title={`${t('pages:waf.rules.fields.engine')}: ${waf.engine || t('common:status.enabled')}, ${t('pages:waf.rules.fields.action')}: ${waf.action}`}
                         >
@@ -259,7 +153,7 @@ export default function Listeners() {
                   <td className="text-end whitespace-nowrap">
                     <div className="flex gap-1 justify-end">
                       <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(l)} />
-                      <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => listeners.remove(l.id).then(reload)} />
+                      <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => confirmDelete(t('pages:listeners.confirmDelete', { name: l.name }), () => listeners.remove(l.id), reload)} />
                     </div>
                   </td>
                 </tr>
@@ -270,57 +164,8 @@ export default function Listeners() {
       )}
       </div>
 
-      {/* Routing Rules section */}
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{t('pages:listeners.routingRules')}</h2>
-          <button
-            onClick={openAddRule}
-            disabled={items.length === 0}
-            title={items.length === 0 ? t('pages:listeners.routingRulesNoListener') : undefined}
-            className={`btn-primary ${items.length === 0 ? 'opacity-50 cursor-not-allowed' : ''}`}
-          >{t('pages:listeners.routingRulesAdd')}</button>
-        </div>
-        <div className="space-y-4">
-          {ruleList.length === 0 ? (
-            <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
-              <p className="text-sm text-muted-foreground p-4">{items.length === 0 ? t('pages:listeners.routingRulesEmpty') : t('pages:listeners.routingRulesEmptyWithListener')}</p>
-            </div>
-          ) : (
-            items
-              .filter(l => ruleList.some(r => r.listener_id === l.id))
-              .map(l => {
-                const groupRules = ruleList
-                  .filter(r => r.listener_id === l.id)
-                  .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
-                return (
-                  <div key={l.id} className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
-                    <div className="px-3 py-2 border-b border-border font-semibold text-sm text-secondary-foreground">{l.name}</div>
-                    <table className="w-full text-sm text-start">
-                      <thead className="text-muted-foreground border-b border-border"><tr><th className="w-8"></th><th>{t('pages:listeners.rules.tableHeaders.condition')}</th><th>{t('pages:listeners.rules.tableHeaders.backend')}</th><th>{t('pages:listeners.rules.tableHeaders.enabled')}</th><th></th></tr></thead>
-                      <tbody>
-                        {groupRules.map((r: any) => (
-                          <tr key={r.id} className={`border-b border-border last:border-0 ${dragOverId === r.id ? 'bg-muted' : ''}`} draggable onDragStart={(e: any) => { e.dataTransfer.setData('text/plain', String(r.id)); e.dataTransfer.effectAllowed = 'move' }} onDragOver={(e: any) => { e.preventDefault(); setDragOverId(r.id) }} onDrop={(e: any) => { e.preventDefault(); const dragged = Number(e.dataTransfer.getData('text/plain')); if (dragged !== r.id) { setDragOverId(null); reorderRules(dragged, r.id) } }} onDragEnd={() => setDragOverId(null)}>
-                            <td className="py-2 w-8 cursor-grab"><GripVertical className="w-4 h-4 text-muted-foreground" /></td>
-                            <td>{r.condition_type} {r.condition_name} {r.operator} {r.value} {(r.conditions || []).map((c: any, idx: number) => <span key={`${r.id}-${idx}`} className="ms-2 text-muted-foreground">{c.join} {c.condition_type} {c.condition_name} {c.operator} {c.value}</span>)}</td>
-                            <td>{backendList.find((b: any) => b.id === r.backend_id)?.name || 'None'}</td>
-                            <td>{r.enabled ? t('common:actions.yes') : t('common:actions.no')}</td>
-                            <td className="text-end whitespace-nowrap">
-                              <div className="flex gap-1 justify-end">
-                                <IconButton icon={Pencil} aria-label="Edit" onClick={() => openEditRule(r)} />
-                                <IconButton icon={Trash2} variant="danger" aria-label="Delete" onClick={() => deleteRule(r.id)} />
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )
-              })
-          )}
-        </div>
-      </div>
+      {/* Loads again with the listeners: deleting one deletes its rules. */}
+      <RoutingRules listeners={items} backends={backendList} reloadKey={items} />
 
       <Modal open={open} onClose={() => setOpen(false)} title={editing ? t('pages:listeners.modal.editTitle') : t('pages:listeners.modal.addTitle')}>
         <form onSubmit={submit} className="space-y-3">
@@ -406,43 +251,6 @@ export default function Listeners() {
           <button className="btn-primary w-full">{t('pages:listeners.modal.save')}</button>
         </form>
       </Modal>
-
-      <Modal open={ruleModal} onClose={() => setRuleModal(false)} title={t('pages:listeners.rules.title')}>
-        <form onSubmit={submitRule} className="space-y-3">
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionType')} className="label">{t('pages:listeners.rules.listener')}</LabelWithTooltip><select className="input" value={ruleForm.listener_id} onChange={e => setRuleForm({ ...ruleForm, listener_id: e.target.value })}>{items.map((l: any) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></div>
-              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionType')} className="label">{t('pages:listeners.rules.conditionType')}</LabelWithTooltip><select className="input" value={ruleForm.condition_type} onChange={e => setPrimaryConditionType(e.target.value)}>{conditionTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
-                <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.operator')} className="label">{t('pages:listeners.rules.operator')}</LabelWithTooltip><select className="input" value={ruleForm.operator} onChange={e => setPrimaryOperator(e.target.value)}>{operators.map((op) => <option key={op} value={op}>{op}</option>)}</select></div>
-                {namedCondition(ruleForm.condition_type) && (
-                  <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionName')} className="label">{t('pages:listeners.rules.conditionName')}</LabelWithTooltip><input className="input" required value={ruleForm.condition_name || ''} onChange={e => setRuleForm({ ...ruleForm, condition_name: e.target.value })} /></div>
-                )}
-                <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.ruleValue')} className="label">{t('pages:listeners.rules.value')}</LabelWithTooltip><input type={ruleForm.operator === 'len' ? 'number' : 'text'} min={ruleForm.operator === 'len' ? 0 : undefined} max={ruleForm.operator === 'len' ? 65535 : undefined} required={ruleForm.operator !== 'found'} disabled={ruleForm.operator === 'found'} className="input" value={ruleForm.value || ''} onChange={e => setRuleForm({ ...ruleForm, value: e.target.value })} /></div>
-              </div>
-              {(ruleForm.conditions || []).map((c: any, idx: number) => (
-                <div key={idx} className="grid grid-cols-12 gap-3 items-end border-t border-border pt-3">
-                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.join')} className="label">{t('pages:listeners.rules.join')}</LabelWithTooltip><select className="input" value={c.join || 'and'} onChange={e => updateCondition(idx, 'join', e.target.value)}><option value="and">and</option><option value="or">or</option></select></div>
-                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.additionalConditionType')} className="label">{t('pages:listeners.rules.type')}</LabelWithTooltip><select className="input" value={c.condition_type || 'path'} onChange={e => updateCondition(idx, 'condition_type', e.target.value)}>{conditionTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
-                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.operator')} className="label">{t('pages:listeners.rules.operator')}</LabelWithTooltip><select className="input" value={c.operator || 'beg'} onChange={e => updateCondition(idx, 'operator', e.target.value)}>{operators.map((op) => <option key={op} value={op}>{op}</option>)}</select></div>
-                  {namedCondition(c.condition_type) && (
-                    <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.additionalConditionName')} className="label">{t('pages:listeners.rules.name')}</LabelWithTooltip><input className="input" required value={c.condition_name || ''} onChange={e => updateCondition(idx, 'condition_name', e.target.value)} /></div>
-                  )}
-                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.additionalValue')} className="label">{t('pages:listeners.rules.value')}</LabelWithTooltip><input type={c.operator === 'len' ? 'number' : 'text'} min={c.operator === 'len' ? 0 : undefined} max={c.operator === 'len' ? 65535 : undefined} required={(c.operator || 'beg') !== 'found'} disabled={(c.operator || 'beg') === 'found'} className="input" value={c.value || ''} onChange={e => updateCondition(idx, 'value', e.target.value)} /></div>
-                  <div className="col-span-2"><button type="button" onClick={() => removeCondition(idx)} className="text-red-400 hover:underline">{t('pages:listeners.rules.remove')}</button></div>
-                </div>
-              ))}
-              {(ruleForm.conditions || []).length < 4 && (
-                <button type="button" onClick={addCondition} className="btn-primary">{t('pages:listeners.rules.addCondition')}</button>
-              )}
-              <div className="grid grid-cols-2 gap-3">
-                <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.ruleBackend')} className="label">{t('pages:listeners.rules.backend')}</LabelWithTooltip><select className="input" value={ruleForm.backend_id || ''} onChange={e => setRuleForm({ ...ruleForm, backend_id: e.target.value })}><option value="">{t('pages:listeners.modal.none')}</option>{backendList.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
-              </div>
-            </div>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={ruleForm.enabled} onChange={e => setRuleForm({ ...ruleForm, enabled: e.target.checked })} /><span>{t('pages:listeners.rules.enabled')}</span><InfoTooltip content={t('pages:listeners.tooltips.ruleEnabled')} /></label>
-            <button className="btn-primary w-full">{ruleEditing ? t('pages:listeners.rules.updateRule') : t('pages:listeners.rules.addRule')}</button>
-          </form>
-      </Modal>
-
 
       <Modal open={certModal} onClose={() => { setCertModal(false); setCertModalListener(null) }} title={t('pages:listeners.certModal.title', { name: certModalListener?.name || '' })}>
         <div className="space-y-2">

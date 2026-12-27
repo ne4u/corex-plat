@@ -40,6 +40,8 @@ vi.mock('../../services/api', () => ({
   getErrorDetail: (err: any, fallback: string) => err?.response?.data?.detail || fallback,
 }))
 
+vi.mock('../../contexts/NotificationContext', () => ({ useNotifications: () => ({ addNotification: vi.fn() }) }))
+
 describe('UI parity guards', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -166,6 +168,20 @@ describe('UI parity guards', () => {
     expect(screen.getByText(/mixed v1\/v2 server rows collapse/)).toBeInTheDocument()
   })
 
+  it('shows the PROXY options of a TCP server after looking at the servers of another pool', async () => {
+    const pool = (id: number, protocol: string) => ({ id, name: `${protocol}-pool`, mode: protocol, protocol, servers: [{ id: id * 10, backend_id: id, name: `${protocol}-server`, address: '10.0.0.1', port: 1 }] })
+    apiMocks.backendsList.mockResolvedValue({ data: [pool(1, 'http'), pool(2, 'tcp')] })
+    const { container } = render(<MemoryRouter><Backends /></MemoryRouter>)
+
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Manage servers' }))[0])
+    await userEvent.click(container.querySelector('.fixed button')!)
+    const row = screen.getByText('tcp-server').closest('tr')!
+    await userEvent.click(within(row).getByRole('button', { name: 'Edit' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Show' }))
+
+    expect(screen.getByText('Send Proxy v2')).toBeInTheDocument()
+  })
+
   it('saves how long connections to a backend may stay silent', async () => {
     apiMocks.backendsList.mockResolvedValue({ data: [{ id: 1, name: 'chat', mode: 'http', protocol: 'http', algorithm: 'roundrobin', timeout_tunnel: 600000, servers: [] }] })
     render(<MemoryRouter><Backends /></MemoryRouter>)
@@ -236,38 +252,6 @@ describe('UI parity guards', () => {
 
     expect(screen.getByText('Cipher Suite')).toBeInTheDocument()
     expect(screen.queryByText(/TCP cipher selection, custom ALPN/)).not.toBeInTheDocument()
-  })
-
-
-  it('exposes the full backend-rule condition and operator matrix', async () => {
-    apiMocks.listenersList.mockResolvedValue({ data: [{ id: 1, name: 'http_in', bind_address: '0.0.0.0', bind_port: 80, protocol: 'http', mode: 'http', options: {} }] })
-    render(<MemoryRouter><Listeners /></MemoryRouter>)
-    await userEvent.click(await screen.findByRole('button', { name: 'Add Rule' }))
-
-    for (const label of ['Path', 'Host', 'Header', 'Cookie', 'URL Param', 'Source IP']) {
-      expect(screen.getByRole('option', { name: label })).toBeInTheDocument()
-    }
-    for (const op of ['beg', 'end', 'sub', 'dir', 'eq', 'found', 'reg', 'len']) {
-      expect(screen.getAllByRole('option', { name: op }).length).toBeGreaterThan(0)
-    }
-    expect(screen.queryByText(/Only single path rules/)).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '+ Add condition' })).toBeInTheDocument()
-  })
-
-  it('adds compound rule conditions with joins and found-value disabling', async () => {
-    apiMocks.listenersList.mockResolvedValue({ data: [{ id: 1, name: 'http_in', bind_address: '0.0.0.0', bind_port: 80, protocol: 'http', mode: 'http', options: {} }] })
-    const { container } = render(<MemoryRouter><Listeners /></MemoryRouter>)
-    await userEvent.click(await screen.findByRole('button', { name: 'Add Rule' }))
-    await userEvent.click(screen.getByRole('button', { name: '+ Add condition' }))
-
-    expect(screen.getByText('Join')).toBeInTheDocument()
-    expect(screen.getAllByRole('option', { name: 'and' }).length).toBeGreaterThan(0)
-    expect(screen.getAllByRole('option', { name: 'or' }).length).toBeGreaterThan(0)
-
-    const operatorSelects = Array.from(container.querySelectorAll('select')).filter((select) => select.value === 'beg')
-    fireEvent.change(operatorSelects[0], { target: { value: 'found' } })
-    const disabledInputs = Array.from(container.querySelectorAll('input[disabled]'))
-    expect(disabledInputs.length).toBeGreaterThan(0)
   })
 
   it('offers HTTPS Redirect on HTTP listeners and a source-port input on TLS listeners', async () => {

@@ -19,6 +19,7 @@ from .advanced_fields import (
     validate_server_standby,
 )
 from .backend_names import validate_backend_name
+from .references import raise_if_backend_used
 from .sticky_affinity import validate_sticky_affinity
 from .upstream_tls import validate_legacy_server_tls_write, validate_upstream_tls_profile
 
@@ -99,6 +100,7 @@ def delete_backend(db: Session, bid: int):
     b = get_backend(db, bid)
     if not b:
         return False
+    raise_if_backend_used(db, b)
     db.delete(b)
     db.commit()
     return True

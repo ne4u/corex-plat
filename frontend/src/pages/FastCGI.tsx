@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Pencil, Trash2 } from 'lucide-react'
 import { fcgiApps, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
+import useConfirmedDelete from '../hooks/useConfirmedDelete'
 import Modal from '../components/Modal'
 import LabelWithTooltip from '../components/LabelWithTooltip'
 import InfoTooltip from '../components/InfoTooltip'
@@ -20,6 +21,7 @@ const initialForm = {
 
 export default function FastCGI() {
   const { t } = useTranslation(['pages', 'common'])
+  const confirmDelete = useConfirmedDelete()
   const { items, reload, loading } = useApiList(fcgiApps.list)
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<number | null>(null)
@@ -94,7 +96,7 @@ export default function FastCGI() {
                   <td>{f.keep_conn ? t('common:actions.yes') : t('common:actions.no')}</td>
                   <td className="space-x-1">
                     <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(f)} />
-                    <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => fcgiApps.remove(f.id).then(reload)} />
+                    <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => confirmDelete(t('pages:fastcgi.confirmDelete', { name: f.name }), () => fcgiApps.remove(f.id), reload)} />
                   </td>
                 </tr>
               ))}

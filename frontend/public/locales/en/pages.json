@@ -1001,26 +1001,75 @@
       "httpForceHttpsHint": "This HTTP listener redirects to HTTPS. ACME challenges stay available on HTTP."
     },
     "rules": {
-      "title": "Routing Rules",
-      "addRule": "Add Rule",
-      "updateRule": "Update Rule",
       "tableHeaders": {
         "condition": "Condition",
         "backend": "Backend",
         "enabled": "Enabled"
       },
-      "conditionType": "Condition Type",
       "operator": "Operator",
-      "conditionName": "Condition Name",
       "value": "Value",
       "join": "Join",
       "type": "Type",
       "name": "Name",
       "backend": "Backend",
       "enabled": "Enabled",
-      "addCondition": "+ Add condition",
+      "addCondition": "Add condition",
       "remove": "Remove",
-      "listener": "Listener"
+      "listener": "Listener",
+      "addTitle": "Add Routing Rule",
+      "editTitle": "Edit Routing Rule",
+      "matchBy": "Match by",
+      "byHost": "Hostname",
+      "byOther": "Path or other condition",
+      "hosts": "Hostnames",
+      "hostsPlaceholder": "example.com, shop.example.com",
+      "hostsHelp": "Press Enter after each one, or paste a list. Upper and lower case and the port make no difference. *.example.com stands for everything below example.com.",
+      "savedAsSeveral": "Saved as {{count}} rules, because a rule holds up to {{max}} hostnames.",
+      "alsoWww": "Also match www.{{host}}",
+      "removeHost": "Remove {{host}}",
+      "sendTo": "Send to backend",
+      "selectBackend": "Select a backend…",
+      "and": "and",
+      "or": "or",
+      "mixedJoins": "\"and\" goes before \"or\": A or B and C means A, or both B and C.",
+      "types": {
+        "host": "Host",
+        "path": "Path",
+        "hdr": "Header",
+        "cookie": "Cookie",
+        "url_param": "URL parameter",
+        "src": "Source IP"
+      },
+      "operators": {
+        "eq": "is",
+        "beg": "starts with",
+        "end": "ends with",
+        "sub": "contains",
+        "dir": "contains path segment",
+        "reg": "matches regex",
+        "found": "is present",
+        "len": "has length"
+      },
+      "saveAndAdd": "Save and add another",
+      "added": "Rule for {{backend}} saved. Add the next one.",
+      "addedHosts": "Saved: {{hosts}} → {{backend}}. Add the next one.",
+      "duplicate": "Duplicate",
+      "confirmDelete": "Delete this routing rule to {{backend}}?",
+      "errors": {
+        "failedToSave": "Failed to save the routing rule",
+        "hostRequired": "Enter at least one hostname.",
+        "notAHost": "Not a hostname: {{value}}. For patterns, use \"Path or other condition\".",
+        "tooManyHosts": "A rule holds up to {{count}} hostnames. Move the rest to another rule."
+      },
+      "convert": {
+        "open": "Replace regex with hostnames",
+        "title": "Replace Regex with Hostnames",
+        "intro": "These rules use a regular expression just to name a site. Exact hostnames match the same requests, are easier to read, and are faster: Angie looks the host up instead of trying the rules one by one. Rules for the same backend are joined where that changes nothing. Nothing goes live until you apply the config.",
+        "goesTo": "to {{backend}}",
+        "staysOff": "stays off",
+        "summary": "Rules: {{before}} → {{after}}",
+        "confirm": "Replace"
+      }
     },
     "certModal": {
       "title": "Certificates - {{name}}",
@@ -1044,23 +1093,13 @@
       "quic": "Enable QUIC/HTTP3 on this listener.",
       "proxyProtocol": "For listeners behind a load balancer that sends the PROXY protocol. Every connection then has to start with its header, which carries the visitor's address. The address is only believed from the trusted network lists under Global Options or, without any, from private networks.",
       "forceHttps": "On an HTTP listener, redirect this port to HTTPS. On a TLS listener, also create a plaintext companion that redirects to this HTTPS port.",
-      "conditionType": "Sample fetch used to match the request (path, host, header, cookie, etc.).",
-      "operator": "How to compare the sample to the value (`beg`, `eq`, `reg`, etc.).",
-      "conditionName": "Name of the header, cookie, or URL parameter when applicable.",
-      "ruleValue": "Value or pattern to match against.",
-      "join": "Logical operator combining multiple conditions (`and` / `or`).",
-      "additionalConditionType": "Sample fetch for an additional condition.",
-      "additionalConditionName": "Header/cookie/parameter name for an additional condition.",
-      "additionalValue": "Match value for an additional condition.",
-      "ruleBackend": "Backend to route to when the rule matches.",
-      "ruleEnabled": "Whether this rule is active in the configuration.",
       "forceHttpsSourcePort": "Plaintext port used by the generated redirect companion. Leave blank for 80."
     },
     "routingRules": "Routing Rules",
     "routingRulesAdd": "Add Rule",
     "routingRulesEmpty": "No routing rules. Add a listener first, then create a rule.",
     "routingRulesEmptyWithListener": "No routing rules. Add a rule, or rely on the listener default backend.",
-    "routingRulesNoListener": "Add a listener first",
+    "routingRulesNoListener": "Add an HTTP listener first",
     "certificateNotIssued": "(not issued)",
     "issueCertificateFirst": "Issue a certificate before attaching it to a listener.",
     "forceHttpsPortConflict": "HTTPS Redirect uses port 80. Delete the existing HTTP listener first, or leave HTTPS Redirect off.",
@@ -1070,7 +1109,8 @@
     },
     "routingRulesTableHeaders": {
       "listener": "Listener"
-    }
+    },
+    "confirmDelete": "Delete the listener \"{{name}}\"? Its routing rules are deleted with it."
   },
   "backends": {
     "tabs": {
@@ -1384,7 +1424,9 @@
       "alpnHelp": "Space or comma-separated ALPN protocols for TCP upstream TLS. HTTP upstream ALPN is not configurable in Angie.",
       "requiredHint": "Required verification needs both a CA certificate and an SNI/verification hostname.",
       "optionalUnsupported": "optional (unsupported migrated value)"
-    }
+    },
+    "confirmDelete": "Delete the backend \"{{name}}\"? Its servers are deleted with it.",
+    "confirmDeleteServer": "Delete the server \"{{name}}\"?"
   },
   "caching": {
     "title": "Caching",
@@ -2456,7 +2498,8 @@
       "paramName": "Name of the FastCGI parameter passed to the application.",
       "paramValue": "Value or nginx variable expression, e.g. `$request_uri`.",
       "paramEnabled": "Whether this parameter is sent."
-    }
+    },
+    "confirmDelete": "Delete the FastCGI app \"{{name}}\"? Backends that use it will be left without one."
   },
   "headers": {
     "hsts": "HSTS",

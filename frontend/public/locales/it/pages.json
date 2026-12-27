@@ -803,17 +803,12 @@
       "legacyForceHttpsHint": "Listener force-HTTPS legacy in chiaro. Le configurazioni esistenti restano solo redirect, ma i nuovi redirect devono essere configurati sul listener TLS."
     },
     "rules": {
-      "title": "Regole di Routing",
-      "addRule": "Aggiungi Regola",
-      "updateRule": "Aggiorna Regola",
       "tableHeaders": {
         "condition": "Condizione",
         "backend": "Backend",
         "enabled": "Abilitato"
       },
-      "conditionType": "Tipo Condizione",
       "operator": "Operatore",
-      "conditionName": "Nome Condizione",
       "value": "Valore",
       "join": "Combinazione",
       "type": "Tipo",
@@ -846,16 +841,6 @@
       "quic": "Abilita QUIC/HTTP3 su questo listener.",
       "proxyProtocol": "Per i listener dietro un load balancer che invia il PROXY protocol. Ogni connessione deve allora iniziare con il suo header, che contiene l'indirizzo del visitatore. L'indirizzo viene accettato solo dalle liste di reti attendibili nelle opzioni globali o, senza liste, da reti private.",
       "forceHttps": "Su un listener TLS, genera un companion HTTP in chiaro che reindirizza alla porta HTTPS di questo listener. Le righe in chiaro esistenti restano modificabili per il comportamento legacy di solo redirect.",
-      "conditionType": "Sample fetch usato per corrispondere alla richiesta (path, host, header, cookie, ecc.).",
-      "operator": "Come confrontare il sample con il valore (`beg`, `eq`, `reg`, ecc.).",
-      "conditionName": "Nome dell'header, cookie o parametro URL quando applicabile.",
-      "ruleValue": "Valore o pattern da confrontare.",
-      "join": "Operatore logico che combina condizioni multiple (`and` / `or`).",
-      "additionalConditionType": "Sample fetch per una condizione aggiuntiva.",
-      "additionalConditionName": "Nome header/cookie/parametro per una condizione aggiuntiva.",
-      "additionalValue": "Valore di corrispondenza per una condizione aggiuntiva.",
-      "ruleBackend": "Backend a cui instradare quando la regola corrisponde.",
-      "ruleEnabled": "Se questa regola è attiva nella configurazione.",
       "forceHttpsSourcePort": "Porta in chiaro usata dal companion di redirect generato. Lasciare vuoto per 80."
     },
     "routingRules": "Regole di Routing",

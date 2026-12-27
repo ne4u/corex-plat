@@ -803,17 +803,12 @@
       "legacyForceHttpsHint": "Veralteter Force-HTTPS-Listener für Klartext. Bestehende Konfigurationen bleiben nur weiterleitend, neue Weiterleitungen sollten jedoch am TLS-Listener konfiguriert werden."
     },
     "rules": {
-      "title": "Routing-Regeln",
-      "addRule": "Regel hinzufügen",
-      "updateRule": "Regel aktualisieren",
       "tableHeaders": {
         "condition": "Bedingung",
         "backend": "Backend",
         "enabled": "Aktiviert"
       },
-      "conditionType": "Bedingungstyp",
       "operator": "Operator",
-      "conditionName": "Bedingungsname",
       "value": "Wert",
       "join": "Verknüpfung",
       "type": "Typ",
@@ -846,16 +841,6 @@
       "quic": "QUIC/HTTP3 auf diesem Listener aktivieren.",
       "proxyProtocol": "Für Listener hinter einem Load Balancer, der das PROXY-Protokoll sendet. Jede Verbindung muss dann mit dessen Header beginnen, der die Adresse des Besuchers enthält. Geglaubt wird die Adresse nur, wenn sie aus den vertrauenswürdigen Netzwerklisten in den globalen Optionen kommt, ohne Listen nur aus privaten Netzen.",
       "forceHttps": "Erzeugt auf einem TLS-Listener einen Klartext-HTTP-Begleitserver, der zum HTTPS-Port dieses Listeners weiterleitet. Vorhandene Klartext-Zeilen bleiben für das alte Nur-Weiterleitungsverhalten bearbeitbar.",
-      "conditionType": "Sample-Fetch, das zum Abgleich der Anfrage verwendet wird (Pfad, Host, Header, Cookie usw.).",
-      "operator": "Wie der Sample mit dem Wert verglichen wird (`beg`, `eq`, `reg` usw.).",
-      "conditionName": "Name des Headers, Cookies oder URL-Parameters, falls zutreffend.",
-      "ruleValue": "Wert oder Muster für den Abgleich.",
-      "join": "Logischer Operator zur Verknüpfung mehrerer Bedingungen (`and` / `or`).",
-      "additionalConditionType": "Sample-Fetch für eine zusätzliche Bedingung.",
-      "additionalConditionName": "Header-/Cookie-/Parametername für eine zusätzliche Bedingung.",
-      "additionalValue": "Abgleichswert für eine zusätzliche Bedingung.",
-      "ruleBackend": "Backend, an das weitergeleitet wird, wenn die Regel zutrifft.",
-      "ruleEnabled": "Ob diese Regel in der Konfiguration aktiv ist.",
       "forceHttpsSourcePort": "Klartext-Port des erzeugten Weiterleitungs-Begleitservers. Leer lassen für 80."
     },
     "routingRules": "Routing-Regeln",

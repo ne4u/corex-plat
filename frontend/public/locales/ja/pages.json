@@ -803,17 +803,12 @@
       "legacyForceHttpsHint": "従来の平文 force-HTTPS リスナーです。既存の設定はリダイレクト専用のままですが、新しいリダイレクトは TLS リスナーで設定してください。"
     },
     "rules": {
-      "title": "ルーティングルール",
-      "addRule": "ルールを追加",
-      "updateRule": "ルールを更新",
       "tableHeaders": {
         "condition": "条件",
         "backend": "バックエンド",
         "enabled": "有効"
       },
-      "conditionType": "条件タイプ",
       "operator": "演算子",
-      "conditionName": "条件名",
       "value": "値",
       "join": "結合",
       "type": "タイプ",
@@ -846,16 +841,6 @@
       "quic": "このリスナーでQUIC/HTTP3を有効にする。",
       "proxyProtocol": "PROXY protocol を送信するロードバランサーの背後にあるリスナー用です。すべての接続は、訪問者のアドレスを含む PROXY protocol ヘッダーで始まる必要があります。アドレスが信頼されるのは、グローバルオプションの信頼されたネットワークリストから届いた場合だけです。リストがない場合は、プライベートネットワークからのものだけが信頼されます。",
       "forceHttps": "TLS リスナーで、このリスナーの HTTPS ポートへリダイレクトする平文 HTTP コンパニオンを生成します。既存の平文行は従来のリダイレクト専用動作用に編集可能です。",
-      "conditionType": "リクエストを一致させるために使用するサンプルフェッチ（path、host、header、cookieなど）。",
-      "operator": "サンプルと値の比較方法（`beg`、`eq`、`reg`など）。",
-      "conditionName": "該当する場合のヘッダー、cookie、またはURLパラメータの名前。",
-      "ruleValue": "一致させる値またはパターン。",
-      "join": "複数の条件を組み合わせる論理演算子（`and` / `or`）。",
-      "additionalConditionType": "追加条件のサンプルフェッチ。",
-      "additionalConditionName": "追加条件のヘッダー/cookie/パラメータ名。",
-      "additionalValue": "追加条件の一致値。",
-      "ruleBackend": "ルールが一致した場合の転送先バックエンド。",
-      "ruleEnabled": "このルールが設定でアクティブかどうか。",
       "forceHttpsSourcePort": "生成されるリダイレクトコンパニオンが使用する平文ポート。空白の場合は 80 です。"
     },
     "routingRules": "ルーティングルール",

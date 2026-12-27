@@ -29,6 +29,7 @@ from ...services.backends import (
     update_backend_rule,
     update_server,
 )
+from ...services.references import InUseError
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
 router = APIRouter()
@@ -93,7 +94,11 @@ def delete_backend_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    if not delete_backend(db, bid):
+    try:
+        deleted = delete_backend(db, bid)
+    except InUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if not deleted:
         raise HTTPException(status_code=404, detail="Backend not found")
     return {"status": "ok"}
 

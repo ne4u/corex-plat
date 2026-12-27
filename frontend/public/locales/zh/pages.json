@@ -803,17 +803,12 @@
       "legacyForceHttpsHint": "旧式明文 force-HTTPS 监听器。现有配置仍仅执行重定向，但新的重定向应在 TLS 监听器上配置。"
     },
     "rules": {
-      "title": "路由规则",
-      "addRule": "添加规则",
-      "updateRule": "更新规则",
       "tableHeaders": {
         "condition": "条件",
         "backend": "后端",
         "enabled": "已启用"
       },
-      "conditionType": "条件类型",
       "operator": "运算符",
-      "conditionName": "条件名称",
       "value": "值",
       "join": "连接",
       "type": "类型",
@@ -846,16 +841,6 @@
       "quic": "在此监听器上启用 QUIC/HTTP3。",
       "proxyProtocol": "用于位于发送 PROXY 协议的负载均衡器之后的监听器。此时每个连接都必须以该协议头开始，其中包含访客的地址。只有来自全局选项中可信网络列表的地址才会被采信；没有列表时，只采信来自私有网络的地址。",
       "forceHttps": "在 TLS 监听器上生成一个明文 HTTP 伴随服务器，重定向到此监听器的 HTTPS 端口。现有明文行仍可编辑，以保留旧式仅重定向行为。",
-      "conditionType": "用于匹配请求的采样获取方式（路径、主机、头、cookie 等）。",
-      "operator": "如何将采样与值进行比较（`beg`、`eq`、`reg` 等）。",
-      "conditionName": "适用时的头、cookie 或 URL 参数名称。",
-      "ruleValue": "要匹配的值或模式。",
-      "join": "组合多个条件的逻辑运算符（`and` / `or`）。",
-      "additionalConditionType": "附加条件的采样获取方式。",
-      "additionalConditionName": "附加条件的头/cookie/参数名称。",
-      "additionalValue": "附加条件的匹配值。",
-      "ruleBackend": "规则匹配时路由到的后端。",
-      "ruleEnabled": "此规则是否在配置中处于活动状态。",
       "forceHttpsSourcePort": "生成的重定向伴随服务器使用的明文端口。留空表示 80。"
     },
     "routingRules": "路由规则",
