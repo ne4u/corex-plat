@@ -423,6 +423,7 @@ def test_is_config_change_validation_only():
     """Validation-only endpoints don't write to DB."""
     assert is_config_change("POST", "/api/v1/security-rules/validate") is False
     assert is_config_change("POST", "/api/v1/risk-rules/validate") is False
+    assert is_config_change("POST", "/api/v1/business-logic/validate-exemption") is False
     assert is_config_change("POST", "/api/v1/resp-transforms/validate") is False
     assert is_config_change("POST", "/api/v1/mcp/policies/validate") is False
     assert is_config_change("POST", "/api/v1/mcp/validate-regex") is False

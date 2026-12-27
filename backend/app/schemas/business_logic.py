@@ -410,6 +410,15 @@ class LogicRuleCreate(LogicRuleBase):
     pass
 
 
+class LogicExemption(BaseModel):
+    expression: str = Field(max_length=8192)
+
+
+class LogicExemptionCheck(BaseModel):
+    ok: bool
+    error: str | None = None
+
+
 class LogicRuleWarning(BaseModel):
     code: str
     items: list[str] = Field(default_factory=list)

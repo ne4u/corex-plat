@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 from ...models.business_logic import LogicEvent, LogicLogin, LogicRule
 from ...schemas.business_logic import (
     LogicEventResponse,
+    LogicExemption,
+    LogicExemptionCheck,
     LogicLoginCreate,
     LogicLoginResponse,
     LogicPages,
@@ -103,6 +105,21 @@ def delete_business_logic_rule(
     db.delete(rule)
     db.commit()
     return {"status": "ok"}
+
+
+@router.post("/business-logic/validate-exemption", response_model=LogicExemptionCheck)
+def validate_business_logic_exemption(
+    body: LogicExemption,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Whether a rule could be saved with this expression as its exemption."""
+    try:
+        svc.parse_exemption(db, body.expression)
+    except ValueError as exc:
+        return LogicExemptionCheck(ok=False, error=str(exc))
+    return LogicExemptionCheck(ok=True)
 
 
 @router.get("/business-logic/rules/{rule_id}/usage", response_model=LogicRuleUsage)

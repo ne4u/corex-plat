@@ -16,6 +16,7 @@ from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server
 
 URL = "/api/v1/business-logic/rules"
+CHECK = "/api/v1/business-logic/validate-exemption"
 
 
 def body(**over):
@@ -115,11 +116,15 @@ def test_exemption_is_parsed_and_limited(client, db):
     ):
         r = client.post(URL, json=body(name=bad, exempt_expression=bad))
         assert r.status_code == 400, bad
+        checked = client.post(CHECK, json={"expression": bad}).json()
+        assert (checked["ok"], checked["error"]) == (False, r.json()["detail"]), bad
     for pattern in ("(?=/api)", "["):
         r = client.post(URL, json=body(name="rx", exempt_expression=f'not http.request.uri.path ~ "{pattern}"'))
         assert r.status_code == 400 and "pattern" in r.json()["detail"], pattern
     r = client.post(URL, json=body(name="rx", exempt_expression='http.request.uri.path ~ "^/api/"'))
     assert r.status_code == 200, r.text
+    for fine in ('http.request.uri.path ~ "^/api/"', ""):
+        assert client.post(CHECK, json={"expression": fine}).json() == {"ok": True, "error": None}, fine
 
 
 def test_exemption_protects_the_list_it_reads(db):

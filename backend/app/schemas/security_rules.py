@@ -5,16 +5,17 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ._base import _optional_update
 
+_ACTION = (
+    "^(block|allow|redirect|custom_response|challenge|log|skip_rules|skip_rules_ratelimit|skip_rules_waf|skip_all)$"
+)
+
 
 class SecurityRuleBase(BaseModel):
     name: str
     enabled: bool = True
     listener_ids: list[int] | None = []
     expression: str
-    action: str = Field(
-        default="block",
-        pattern="^(block|allow|redirect|custom_response|challenge|log|skip_rules|skip_rules_ratelimit|skip_rules_waf|skip_all)$",
-    )
+    action: str = Field(default="block", pattern=_ACTION)
     log: bool = True
     no_log: bool = False
     status_code: int | None = Field(default=None, ge=100, le=599)
@@ -47,6 +48,11 @@ class SecurityRuleReorder(BaseModel):
 
 class SecurityRuleValidateRequest(BaseModel):
     expression: str
+
+
+class SecurityRuleCheckRequest(SecurityRuleValidateRequest):
+    # With it, the answer also says whether a rule with this action can be saved.
+    action: str | None = Field(default=None, pattern=_ACTION)
 
 
 class SecurityRuleValidateResponse(BaseModel):
@@ -160,6 +166,7 @@ __all__ = [
     "RiskRulesetUpdate",
     "RiskSeedBaselineResponse",
     "SecurityRuleBase",
+    "SecurityRuleCheckRequest",
     "SecurityRuleCreate",
     "SecurityRuleReorder",
     "SecurityRuleResponse",

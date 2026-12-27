@@ -150,6 +150,36 @@ class TestSecurityRulesAPI:
         assert data["ok"] is True
         assert data["ast"] is not None
 
+    @pytest.mark.parametrize(
+        "expression, action, ok",
+        [
+            ("http.response.status_code = 404", None, True),
+            ("http.response.status_code = 404", "block", True),
+            ("http.response.status_code = 404", "challenge", False),
+            ("http.response.status_code = 404 and risk.score > 5", "block", False),
+            ('http.host = "a"', "challenge", True),
+            ("", "challenge", True),
+        ],
+    )
+    def test_validate_with_the_action_says_whether_it_can_be_saved(self, client, expression, action, ok):
+        checked = client.post("/api/v1/security-rules/validate", json={"expression": expression, "action": action})
+        assert checked.json()["ok"] is ok
+        assert bool(checked.json()["error"]) is not ok
+        if expression and action:
+            body = {"name": "r", "expression": expression, "action": action}
+            saved = client.post("/api/v1/security-rules", json=body)
+            assert (saved.status_code == 200) is ok
+
+    def test_names_are_unique(self, client):
+        def body(name):
+            return {"name": name, "expression": 'http.host = "a"', "action": "block"}
+
+        client.post("/api/v1/security-rules", json=body("one"))
+        two = client.post("/api/v1/security-rules", json=body("two")).json()["id"]
+        assert client.post("/api/v1/security-rules", json=body("one")).status_code == 409
+        assert client.put(f"/api/v1/security-rules/{two}", json={"name": "one"}).status_code == 409
+        assert client.put(f"/api/v1/security-rules/{two}", json={"name": "two", "enabled": False}).status_code == 200
+
     def test_validate_invalid(self, client):
         resp = client.post("/api/v1/security-rules/validate", json={"expression": "http.host @"})
         assert resp.status_code == 200

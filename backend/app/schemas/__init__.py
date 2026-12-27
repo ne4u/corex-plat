@@ -184,6 +184,7 @@ __all__ = [
     "RiskRulesetUpdate",
     "RiskSeedBaselineResponse",
     "SecurityRuleBase",
+    "SecurityRuleCheckRequest",
     "SecurityRuleCreate",
     "SecurityRuleReorder",
     "SecurityRuleResponse",

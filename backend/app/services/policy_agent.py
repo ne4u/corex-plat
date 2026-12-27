@@ -549,24 +549,26 @@ def _risk(db: Session) -> dict[str, Any]:
         .all()
     )
     slug_by_id = {rs.id: rs.slug for rs in rulesets}
-    rules = [
-        {
+    rules = []
+    for r in (
+        db.query(RiskRule)
+        .filter(RiskRule.ruleset_id.in_(slug_by_id.keys() or [0]))
+        .order_by(RiskRule.priority)
+        .all()
+    ):
+        ast = current_ast(r)
+        rules.append({
             "id": r.id,
             "name": r.name or "",
             "ruleset": slug_by_id.get(r.ruleset_id, "default"),
             "points": r.points or 0,
             "log": bool(r.log),
-            "enabled": bool(r.enabled),
+            # One without an expression could be saved before. The agent would
+            # refuse the whole bundle for it.
+            "enabled": bool(r.enabled) and ast is not None,
             "listener_ids": r.listener_ids or [],
-            "expression_ast": current_ast(r),
-        }
-        for r in (
-            db.query(RiskRule)
-            .filter(RiskRule.ruleset_id.in_(slug_by_id.keys() or [0]))
-            .order_by(RiskRule.priority)
-            .all()
-        )
-    ]
+            "expression_ast": ast,
+        })
     return {"enabled": enabled, "rulesets": [rs.slug for rs in rulesets], "rules": rules}
 
 

@@ -3,8 +3,10 @@
 Mirrors the Security Rules router pattern. Provides CRUD, reorder, validate,
 and seed-baseline endpoints. Rules are scoped to a ruleset via ruleset_id.
 The total of matched rule points is clamped to [0, 99] at runtime by the
-Lua risk_compute action.
+policy agent.
 """
+
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -28,6 +30,25 @@ from ...services.risk_scoring import (
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
 router = APIRouter()
+
+
+def _checked_ast(expression: str, db: Session) -> dict[str, Any]:
+    """The AST of an expression that a rule can be saved with. The agent refuses
+    all of its configuration for an enabled rule without one."""
+    if not expression.strip():
+        raise HTTPException(status_code=400, detail="Expression is required")
+    ok, ast, error = validate_expression(expression, db)
+    if not ok or ast is None:
+        raise HTTPException(status_code=400, detail=error)
+    return ast
+
+
+def _check_name(name: str, ruleset_id: int, db: Session, rule_id: int | None = None) -> None:
+    query = db.query(RiskRule).filter(RiskRule.name == name, RiskRule.ruleset_id == ruleset_id)
+    if rule_id is not None:
+        query = query.filter(RiskRule.id != rule_id)
+    if query.first():
+        raise HTTPException(status_code=409, detail=f"This ruleset already has a rule named '{name}'")
 
 
 @router.get("/risk-rules", response_model=list[RiskRuleResponse])
@@ -55,10 +76,8 @@ def create_risk_rule(
     if not ruleset:
         raise HTTPException(status_code=400, detail=f"Ruleset {r.ruleset_id} not found")
 
-    # Validate expression
-    ok, ast, error = validate_expression(r.expression, db)
-    if not ok:
-        raise HTTPException(status_code=400, detail=error)
+    ast = _checked_ast(r.expression, db)
+    _check_name(r.name, r.ruleset_id, db)
 
     # Auto-derive category if not provided
     category = r.category
@@ -159,12 +178,12 @@ def update_risk_rule(
 
     # Re-parse expression if changed
     new_ast = obj.expression_ast
-    if "expression" in data and data["expression"] is not None:
-        ok, ast, error = validate_expression(data["expression"], db)
-        if not ok:
-            raise HTTPException(status_code=400, detail=error)
-        data["expression_ast"] = ast
-        new_ast = ast
+    if "expression" in data:
+        new_ast = data["expression_ast"] = _checked_ast(data["expression"], db)
+
+    name = data.get("name", obj.name)
+    if (name, ruleset_id) != (obj.name, obj.ruleset_id):
+        _check_name(name, ruleset_id, db, rule_id=rid)
 
     # Current points (for category derivation)
     new_points = data.get("points", obj.points)
