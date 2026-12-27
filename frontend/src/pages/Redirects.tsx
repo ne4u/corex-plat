@@ -1,216 +1,232 @@
-import React, { useState } from 'react'
+import { ReactNode, useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, ArrowLeftRight, Pencil, GripVertical, Trash2 } from 'lucide-react'
-import { redirects, rewrites, listeners, errorPages, getErrorDetail } from '../services/api'
-import useApiList from '../hooks/useApiList'
-import Modal from '../components/Modal'
-import { IconButton } from '../components/ui'
-import LabelWithTooltip from '../components/LabelWithTooltip'
-import InfoTooltip from '../components/InfoTooltip'
+import { AlertTriangle, ArrowLeftRight, Plus } from 'lucide-react'
+import { errorPages, getErrorDetail, listeners, redirects, rewrites } from '../services/api'
+import { SecondLine, TabHeader } from '../components/pageProtect/layout'
+import { ListenerOption } from '../components/redirects/ListenerField'
+import RedirectDialog from '../components/redirects/RedirectDialog'
+import RewriteDialog from '../components/redirects/RewriteDialog'
+import { RuleData } from '../components/redirects/RuleDialog'
+import RuleTable from '../components/redirects/RuleTable'
+import { Button } from '../components/ui'
+import { useNotifications } from '../contexts/NotificationContext'
+import useConfirmedDelete from '../hooks/useConfirmedDelete'
+import { notifyConfigChanged } from '../lib/configStatus'
+import {
+  describeRedirect, describeRewrite, Described, isPermanent, listenerIds, opensToAnyHost, Redirect, redirectLoops,
+  ResponsePage, Rewrite, sentCode,
+} from '../lib/redirects'
+
+interface Data {
+  redirects: Redirect[]
+  rewrites: Rewrite[]
+  listeners: ListenerOption[]
+  pages: ResponsePage[]
+}
+
+type Dialog = { isNew: boolean } & ({ kind: 'redirect'; rule?: Redirect } | { kind: 'rewrite'; rule?: Rewrite })
+
+/** What is wrong with a rule. */
+function Problem({ children }: { children: ReactNode }) {
+  return (
+    <p className="mt-1 flex items-start gap-1 text-xs text-amber-400">
+      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /> <span>{children}</span>
+    </p>
+  )
+}
+
+const Code = ({ children }: { children: string }) => <span className="font-mono text-xs [overflow-wrap:anywhere]">{children}</span>
 
 export default function Redirects() {
-  const { t } = useTranslation(['pages', 'common'])
+  const { t } = useTranslation(['pages', 'common', 'nav'])
+  const { addNotification } = useNotifications()
+  const confirmDelete = useConfirmedDelete()
+  const [data, setData] = useState<Data | null>(null)
+  const [loadError, setLoadError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [dialog, setDialog] = useState<Dialog | null>(null)
 
-  const redirectTooltips: Record<string, string> = {
-    name: t('pages:redirects.tooltips.name'),
-    listeners: t('pages:redirects.tooltips.listeners'),
-    source: t('pages:redirects.tooltips.source'),
-    customResponsePage: t('pages:redirects.tooltips.customResponsePage'),
-    target: t('pages:redirects.tooltips.target'),
-    code: t('pages:redirects.tooltips.code'),
-    responsePageQueryString: t('pages:redirects.tooltips.responsePageQueryString'),
-    type: t('pages:redirects.tooltips.type'),
-    preserveQuery: t('pages:redirects.tooltips.preserveQuery'),
-  }
-
-  const rewriteTooltips: Record<string, string> = {
-    name: t('pages:redirects.tooltips.rewriteName'),
-    listeners: t('pages:redirects.tooltips.rewriteListeners'),
-    hostMatch: t('pages:redirects.tooltips.hostMatch'),
-    regex: t('pages:redirects.tooltips.regex'),
-    target: t('pages:redirects.tooltips.rewriteTarget'),
-    type: t('pages:redirects.tooltips.rewriteType'),
-  }
-  const { items: reds, reload: rr } = useApiList(redirects.list)
-  const { items: rews, reload: rw } = useApiList(rewrites.list)
-  const { items: listenerList } = useApiList(listeners.list)
-  const { items: errorPageList } = useApiList(errorPages.list)
-  const [open, setOpen] = useState(false)
-  const [editing, setEditing] = useState<number | null>(null)
-  const initialForm = { name: '', listener_ids: [] as number[], source: '', target: '', type: 'permanent', code: 301, preserve_query: true, error_page_id: null as number | null, error_page_query: '' }
-  const [form, setForm] = useState<any>(initialForm)
-
-  const [wopen, setWopen] = useState(false)
-  const [wEditing, setWEditing] = useState<number | null>(null)
-  const initialWform = { name: '', listener_ids: [] as number[], host_match: '', source_regex: '', target: '', type: 'path' }
-  const [wform, setWform] = useState<any>(initialWform)
-  // Only one of the two dialogs is open at a time.
-  const [error, setError] = useState('')
-
-  const openAdd = () => { setError(''); setEditing(null); setForm(initialForm); setOpen(true) }
-  const openEdit = (r: any) => { setError(''); setEditing(r.id); setForm({ ...r, listener_ids: r.listener_ids || (r.listener_id ? [r.listener_id] : []), error_page_id: r.error_page_id || null, error_page_query: r.error_page_query || '' }); setOpen(true) }
-
-  const openWAdd = () => { setError(''); setWEditing(null); setWform(initialWform); setWopen(true) }
-  const openWEdit = (r: any) => { setError(''); setWEditing(r.id); setWform({ ...r, listener_ids: r.listener_ids || (r.listener_id ? [r.listener_id] : []), host_match: r.host_match || '' }); setWopen(true) }
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const payload = { ...form, target: form.error_page_id ? '' : form.target, code: form.error_page_id ? (errorPageList.find((ep: any) => ep.id === form.error_page_id)?.code || 403) : form.code, priority: editing ? form.priority : reds.length }
+  const load = useCallback(async () => {
     try {
-      if (editing) await redirects.update(editing, payload)
-      else await redirects.create(payload)
+      const [reds, rews, all, pages] = await Promise.all([redirects.list(), rewrites.list(), listeners.list(), errorPages.list()])
+      setData({ redirects: reds.data, rewrites: rews.data, listeners: all.data, pages: pages.data })
+      setLoadError('')
     } catch (err) {
-      setError(getErrorDetail(err, t('pages:redirects.failedToSave')))
-      return
+      setLoadError(getErrorDetail(err, t('common:errors.loadFailed')))
     }
-    setEditing(null)
-    setForm(initialForm)
-    setOpen(false)
-    rr()
+  }, [t])
+
+  useEffect(() => { void load() }, [load])
+
+  const changed = async () => {
+    await load()
+    void notifyConfigChanged()
   }
-  const wsubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const payload = { ...wform, priority: wEditing ? wform.priority : rews.length }
+
+  const save = async (api: typeof redirects, rules: { id: number; priority: number }[], id: number | undefined, fields: RuleData) => {
+    if (id !== undefined) await api.update(id, fields)
+    else await api.create({ ...fields, priority: Math.max(-1, ...rules.map((r) => r.priority)) + 1 })
+    await changed()
+  }
+
+  const reorder = async <T extends { id: number }>(kind: 'redirects' | 'rewrites', rules: T[]) => {
+    // At once, so that the list does not jump back until it is saved.
+    setData((prev) => prev && { ...prev, [kind]: rules })
+    setBusy(true)
     try {
-      if (wEditing) await rewrites.update(wEditing, payload)
-      else await rewrites.create(payload)
+      await (kind === 'redirects' ? redirects : rewrites).reorder(rules.map((r) => r.id))
     } catch (err) {
-      setError(getErrorDetail(err, t('pages:redirects.failedToSave')))
-      return
+      addNotification({ type: 'error', title: t('nav:items.redirects'), message: getErrorDetail(err, t('common:errors.saveFailed')) })
     }
-    setWEditing(null)
-    setWform(initialWform)
-    setWopen(false)
-    rw()
+    await changed()
+    setBusy(false)
   }
 
-  const handleDrop = async (type: 'redirect' | 'rewrite', fromId: number, toId: number) => {
-    const list = type === 'redirect' ? [...reds] : [...rews]
-    const fromIndex = list.findIndex((x: any) => x.id === fromId)
-    const toIndex = list.findIndex((x: any) => x.id === toId)
-    if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) return
-    const [moved] = list.splice(fromIndex, 1)
-    list.splice(toIndex, 0, moved)
-    const api = type === 'redirect' ? redirects : rewrites
-    const reload = type === 'redirect' ? rr : rw
-    await Promise.all(list.map((r: any, i: number) => api.update(r.id, { priority: i })))
-    reload()
+  const listenerNames = (rule: Redirect | Rewrite) => {
+    const ids = listenerIds(rule)
+    if (ids.length === 0) return <span className="text-muted-foreground">{t('pages:redirects.all')}</span>
+    return ids.map((id) => data?.listeners.find((l) => l.id === id)?.name ?? `#${id}`).join(', ')
   }
 
-  const renderRedirectTarget = (r: any) => {
-    if (r.error_page_id) {
-      const ep = errorPageList.find((p: any) => p.id === r.error_page_id)
-      return (
-        <span className="text-amber-400" title={t('pages:redirects.responsePageLabel', { code: ep?.code })}>
-          {t('pages:redirects.responsePageLabel', { code: ep ? ep.code : r.error_page_id })}
-          {r.error_page_query ? <span className="text-muted-foreground text-xs ms-1">?{r.error_page_query}</span> : null}
-        </span>
-      )
-    }
-    return r.target
-  }
-
-  // Expressions of HAProxy that Angie has nothing for, from before the change to Angie.
-  const renderTargetError = (r: any) => r.target_error && (
-    <span className="flex items-start gap-1 text-xs text-amber-400"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /> {r.target_error}</span>
+  const condition = ({ match, path }: Described) => (
+    <div className="min-w-44">
+      <div className="text-xs text-muted-foreground">{t(`pages:redirects.match.${match}`)}</div>
+      <Code>{path}</Code>
+    </div>
   )
 
-  const renderRedirectCode = (r: any) => {
-    if (r.error_page_id) {
-      const ep = errorPageList.find((p: any) => p.id === r.error_page_id)
-      return ep ? ep.code : r.code
+  const goesTo = (rule: Redirect) => {
+    if (rule.error_page_id) {
+      const page = data?.pages.find((p) => p.id === rule.error_page_id)
+      const values = [...new URLSearchParams(rule.error_page_query ?? '')]
+      return (
+        <>
+          {t('pages:redirects.responsePageLabel', { code: page?.code ?? rule.code })}
+          {values.length > 0 && <SecondLine className="whitespace-normal">{values.map(([name, value]) => `${name}: ${value}`).join(', ')}</SecondLine>}
+        </>
+      )
     }
-    return r.code
+    const { match, target } = describeRedirect(rule)
+    return (
+      <>
+        <Code>{target}</Code>
+        {match === 'below' && <SecondLine>{t('pages:redirects.withRest')}</SecondLine>}
+        {!rule.preserve_query && <SecondLine>{t('pages:redirects.withoutQuery')}</SecondLine>}
+        {rule.target_error && <Problem>{rule.target_error}</Problem>}
+        {redirectLoops(rule) && <Problem>{t('pages:redirects.loops')}</Problem>}
+        {rule.type === 'regex' && opensToAnyHost(rule.source, rule.target) && <Problem>{t('pages:redirects.opensToAnyHost')}</Problem>}
+      </>
+    )
   }
 
+  const status = (rule: Redirect) => {
+    if (rule.error_page_id) return data?.pages.find((p) => p.id === rule.error_page_id)?.code ?? rule.code
+    const code = sentCode(rule.code)
+    return (
+      <>
+        {code} <span className="text-muted-foreground">{t(isPermanent(code) ? 'pages:redirects.permanent' : 'pages:redirects.temporary')}</span>
+        {rule.type === 'temporary' && isPermanent(code) && <Problem>{t('pages:redirects.notTemporary')}</Problem>}
+      </>
+    )
+  }
+
+  const changesTo = (rule: Rewrite) => {
+    const { match, target } = describeRewrite(rule)
+    return (
+      <>
+        <div className="text-xs text-muted-foreground">{t(`pages:redirects.changes.${rule.type}`, { defaultValue: rule.type })}</div>
+        <Code>{target}</Code>
+        {match === 'below' && <SecondLine>{t('pages:redirects.withRest')}</SecondLine>}
+        {rule.target_error && <Problem>{rule.target_error}</Problem>}
+      </>
+    )
+  }
+
+  const names = (rules: { id: number; name: string }[]) =>
+    rules.filter((r) => dialog?.isNew || r.id !== dialog?.rule?.id).map((r) => r.name)
+  const close = () => setDialog(null)
+
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between"><h2 className="text-2xl font-bold flex items-center gap-2"><ArrowLeftRight className="h-5 w-5 text-primary" /> {t('pages:redirects.redirects')}</h2><button onClick={openAdd} className="btn-primary">{t('pages:redirects.addRedirect')}</button></div>
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
-        <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th className="w-6"></th><th>{t('pages:redirects.tableHeaders.name')}</th><th>{t('pages:redirects.tableHeaders.listener')}</th><th>{t('pages:redirects.tableHeaders.source')}</th><th>{t('pages:redirects.tableHeaders.target')}</th><th>{t('pages:redirects.tableHeaders.type')}</th><th>{t('pages:redirects.tableHeaders.code')}</th><th></th></tr></thead>
-          <tbody>{reds.map((r: any) => (<tr key={r.id} draggable onDragStart={(e: any) => { e.dataTransfer.setData('redirect', String(r.id)); e.dataTransfer.effectAllowed = 'move' }} onDragOver={(e: any) => e.preventDefault()} onDrop={(e: any) => { e.preventDefault(); const fromId = Number(e.dataTransfer.getData('redirect')); if (fromId && fromId !== r.id) handleDrop('redirect', fromId, r.id) }} className="border-b border-border last:border-0"><td className="py-2 pe-2 cursor-grab"><GripVertical className="h-4 w-4 text-muted-foreground" /></td><td className="py-2">{r.name}</td><td>{r.listener_ids?.length ? r.listener_ids.map((id: number) => listenerList.find((l: any) => l.id === id)?.name).filter(Boolean).join(', ') : (r.listener_id ? listenerList.find((l: any) => l.id === r.listener_id)?.name : t('pages:redirects.all'))}</td><td>{r.source}</td><td>{renderRedirectTarget(r)}{renderTargetError(r)}</td><td>{r.type}</td><td>{renderRedirectCode(r)}</td>
-            <td>
-              <div className="flex gap-1">
-                <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(r)} />
-                <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => redirects.remove(r.id).then(rr)} />
-              </div>
-            </td></tr>))}</tbody>
-        </table>
-      </div>
-      <div className="flex items-center justify-between"><h2 className="text-2xl font-bold flex items-center gap-2"><Pencil className="h-5 w-5 text-primary" /> {t('pages:redirects.rewrites')}</h2><button onClick={openWAdd} className="btn-primary">{t('pages:redirects.addRewrite')}</button></div>
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
-        <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th className="w-6"></th><th>{t('pages:redirects.tableHeaders.name')}</th><th>{t('pages:redirects.tableHeaders.listener')}</th><th>{t('pages:redirects.tableHeaders.host')}</th><th>{t('pages:redirects.tableHeaders.regex')}</th><th>{t('pages:redirects.tableHeaders.target')}</th><th>{t('pages:redirects.tableHeaders.type')}</th><th></th></tr></thead>
-          <tbody>{rews.map((r: any) => (<tr key={r.id} draggable onDragStart={(e: any) => { e.dataTransfer.setData('rewrite', String(r.id)); e.dataTransfer.effectAllowed = 'move' }} onDragOver={(e: any) => e.preventDefault()} onDrop={(e: any) => { e.preventDefault(); const fromId = Number(e.dataTransfer.getData('rewrite')); if (fromId && fromId !== r.id) handleDrop('rewrite', fromId, r.id) }} className="border-b border-border last:border-0"><td className="py-2 pe-2 cursor-grab"><GripVertical className="h-4 w-4 text-muted-foreground" /></td><td className="py-2">{r.name}</td><td>{r.listener_ids?.length ? r.listener_ids.map((id: number) => listenerList.find((l: any) => l.id === id)?.name).filter(Boolean).join(', ') : (r.listener_id ? listenerList.find((l: any) => l.id === r.listener_id)?.name : t('pages:redirects.all'))}</td><td>{r.host_match || '-'}</td><td>{r.source_regex}</td><td>{r.target}{renderTargetError(r)}</td><td>{r.type}</td>
-            <td>
-              <div className="flex gap-1">
-                <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openWEdit(r)} />
-                <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => rewrites.remove(r.id).then(rw)} />
-              </div>
-            </td></tr>))}</tbody>
-        </table>
-      </div>
-      <Modal open={open} onClose={() => setOpen(false)} title={editing ? t('pages:redirects.modal.editRedirectTitle') : t('pages:redirects.modal.addRedirectTitle')}>
-        <form onSubmit={submit} className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div><LabelWithTooltip tooltip={redirectTooltips.name} className="label">{t('pages:redirects.modal.name')}</LabelWithTooltip><input className="input" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></div>
-            <div><LabelWithTooltip tooltip={redirectTooltips.listeners} className="label">{t('pages:redirects.modal.listenersNoneAll')}</LabelWithTooltip><div className="input h-auto max-h-32 overflow-y-auto p-2 space-y-1 text-sm text-secondary-foreground">{listenerList.map((l: any) => (<label key={l.id} className="flex items-center gap-2"><input type="checkbox" className="rounded border-subtle bg-muted text-primary" checked={form.listener_ids.includes(l.id)} onChange={(e: any) => setForm({ ...form, listener_ids: e.target.checked ? [...form.listener_ids, l.id] : form.listener_ids.filter((id: number) => id !== l.id) })} /> {l.name}</label>))}</div></div>
-            <div><LabelWithTooltip tooltip={redirectTooltips.source} className="label">{t('pages:redirects.modal.source')}</LabelWithTooltip><input className="input" value={form.source} onChange={e => setForm({ ...form, source: e.target.value })} /></div>
-            <div>
-              <LabelWithTooltip tooltip={redirectTooltips.customResponsePage} className="label">{t('pages:redirects.modal.customResponsePage')}</LabelWithTooltip>
-              <select
-                className="input"
-                value={form.error_page_id || ''}
-                onChange={e => setForm({ ...form, error_page_id: e.target.value ? Number(e.target.value) : null, target: e.target.value ? '' : form.target })}
-              >
-                <option value="">{t('pages:redirects.modal.urlRedirect')}</option>
-                {errorPageList.map((ep: any) => (<option key={ep.id} value={ep.id}>HTTP {ep.code} — {ep.content_type}</option>))}
-              </select>
-            </div>
-            {!form.error_page_id && (
-              <>
-                <div><LabelWithTooltip tooltip={redirectTooltips.target} className="label">{t('pages:redirects.modal.target')}</LabelWithTooltip><input className="input" value={form.target} onChange={e => setForm({ ...form, target: e.target.value })} /></div>
-                <div><LabelWithTooltip tooltip={redirectTooltips.code} className="label">{t('pages:redirects.modal.code')}</LabelWithTooltip><input type="number" className="input" value={form.code} onChange={e => setForm({ ...form, code: Number(e.target.value) })} /></div>
-              </>
-            )}
-            {form.error_page_id && (
-              <div className="col-span-2 space-y-3">
-                <div>
-                  <LabelWithTooltip tooltip={redirectTooltips.responsePageQueryString} className="label">{t('pages:redirects.modal.responsePageQueryString')}</LabelWithTooltip>
-                  <input
-                    className="input"
-                    placeholder={t('pages:redirects.modal.responsePageQueryPlaceholder')}
-                    value={form.error_page_query}
-                    onChange={e => setForm({ ...form, error_page_query: e.target.value })}
-                  />
-                  <p className="text-xs text-muted-foreground mt-1">
-                    {t('pages:redirects.modal.responsePageQueryHelp')}
-                  </p>
-                </div>
-                <p className="p-2 rounded bg-muted/50 text-sm text-muted-foreground">
-                  {t('pages:redirects.modal.responsePageNote')}
-                </p>
-              </div>
-            )}
-          </div>
-          <div className="grid grid-cols-2 gap-3"><div><LabelWithTooltip tooltip={redirectTooltips.type} className="label">{t('pages:redirects.modal.type')}</LabelWithTooltip><select className="input" value={form.type} onChange={e => setForm({ ...form, type: e.target.value })}><option value="permanent">{t('pages:redirects.modal.typePermanent')}</option><option value="temporary">{t('pages:redirects.modal.typeTemporary')}</option><option value="regex">{t('pages:redirects.modal.typeRegex')}</option></select></div>{!form.error_page_id && <label className="flex items-center gap-2 mt-6"><input type="checkbox" checked={form.preserve_query} onChange={e => setForm({ ...form, preserve_query: e.target.checked })} /><span>{t('pages:redirects.modal.preserveQuery')}</span><InfoTooltip content={redirectTooltips.preserveQuery} /></label>}</div>
-          {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-          <button className="btn-primary w-full">{t('pages:redirects.modal.save')}</button>
-        </form>
-      </Modal>
-      <Modal open={wopen} onClose={() => setWopen(false)} title={wEditing ? t('pages:redirects.modal.editRewriteTitle') : t('pages:redirects.modal.addRewriteTitle')}>
-        <form onSubmit={wsubmit} className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div><LabelWithTooltip tooltip={rewriteTooltips.name} className="label">{t('pages:redirects.modal.name')}</LabelWithTooltip><input className="input" value={wform.name} onChange={e => setWform({ ...wform, name: e.target.value })} /></div>
-            <div><LabelWithTooltip tooltip={rewriteTooltips.listeners} className="label">{t('pages:redirects.modal.listenersNoneAll')}</LabelWithTooltip><div className="input h-auto max-h-32 overflow-y-auto p-2 space-y-1 text-sm text-secondary-foreground">{listenerList.map((l: any) => (<label key={l.id} className="flex items-center gap-2"><input type="checkbox" className="rounded border-subtle bg-muted text-primary" checked={wform.listener_ids.includes(l.id)} onChange={(e: any) => setWform({ ...wform, listener_ids: e.target.checked ? [...wform.listener_ids, l.id] : wform.listener_ids.filter((id: number) => id !== l.id) })} /> {l.name}</label>))}</div></div>
-            <div><LabelWithTooltip tooltip={rewriteTooltips.hostMatch} className="label">{t('pages:redirects.modal.hostMatch')}</LabelWithTooltip><input className="input" placeholder={t('pages:redirects.modal.hostMatchPlaceholder')} value={wform.host_match} onChange={e => setWform({ ...wform, host_match: e.target.value })} /></div>
-            <div><LabelWithTooltip tooltip={rewriteTooltips.regex} className="label">{t('pages:redirects.modal.regex')}</LabelWithTooltip><input className="input" value={wform.source_regex} onChange={e => setWform({ ...wform, source_regex: e.target.value })} /></div>
-            <div><LabelWithTooltip tooltip={rewriteTooltips.target} className="label">{t('pages:redirects.modal.target')}</LabelWithTooltip><input className="input" value={wform.target} onChange={e => setWform({ ...wform, target: e.target.value })} /></div>
-            <div><LabelWithTooltip tooltip={rewriteTooltips.type} className="label">{t('pages:redirects.modal.type')}</LabelWithTooltip><select className="input" value={wform.type} onChange={e => setWform({ ...wform, type: e.target.value })}><option value="path">{t('pages:redirects.modal.typePath')}</option><option value="query">{t('pages:redirects.modal.typeQuery')}</option><option value="both">{t('pages:redirects.modal.typeBoth')}</option></select></div>
-          </div>
-          {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-          <button className="btn-primary w-full">{t('pages:redirects.modal.save')}</button>
-        </form>
-      </Modal>
+    <div className="space-y-8">
+      <h2 className="flex items-center gap-2 text-2xl font-bold"><ArrowLeftRight className="h-5 w-5 text-primary" /> {t('nav:items.redirects')}</h2>
+
+      {loadError && <p role="alert" className="text-sm text-red-400">{loadError}</p>}
+      {!data && !loadError && <p className="text-sm text-muted-foreground">{t('common:actions.loading')}</p>}
+
+      {data && (
+        <>
+          <section className="space-y-3">
+            <TabHeader title={t('pages:redirects.redirects')} count={String(data.redirects.length)} description={t('pages:redirects.redirectsHelp')}>
+              <Button icon={Plus} onClick={() => setDialog({ kind: 'redirect', isNew: true })}>{t('pages:redirects.addRedirect')}</Button>
+            </TabHeader>
+            <RuleTable
+              rules={data.redirects}
+              columns={[
+                { header: t('pages:redirects.tableHeaders.path'), cell: (r) => condition(describeRedirect(r)) },
+                { header: t('pages:redirects.tableHeaders.target'), cell: goesTo },
+                { header: t('pages:redirects.tableHeaders.status'), cell: status },
+                { header: t('pages:redirects.tableHeaders.listener'), cell: listenerNames },
+              ]}
+              empty={t('pages:redirects.noRedirects')}
+              busy={busy}
+              onReorder={(rules) => void reorder('redirects', rules)}
+              onEdit={(rule) => setDialog({ kind: 'redirect', isNew: false, rule })}
+              onCopy={(rule) => setDialog({ kind: 'redirect', isNew: true, rule })}
+              onDelete={(rule) => void confirmDelete(t('pages:redirects.confirmDeleteRedirect', { name: rule.name }), () => redirects.remove(rule.id), changed)}
+            />
+          </section>
+
+          <section className="space-y-3">
+            <TabHeader title={t('pages:redirects.rewrites')} count={String(data.rewrites.length)} description={t('pages:redirects.rewritesHelp')}>
+              <Button icon={Plus} onClick={() => setDialog({ kind: 'rewrite', isNew: true })}>{t('pages:redirects.addRewrite')}</Button>
+            </TabHeader>
+            <RuleTable
+              rules={data.rewrites}
+              columns={[
+                {
+                  header: t('pages:redirects.tableHeaders.path'),
+                  cell: (r) => (
+                    <>
+                      {condition(describeRewrite(r))}
+                      {r.host_match && <SecondLine>{t('pages:redirects.onHost', { host: r.host_match })}</SecondLine>}
+                    </>
+                  ),
+                },
+                { header: t('pages:redirects.tableHeaders.change'), cell: changesTo },
+                { header: t('pages:redirects.tableHeaders.listener'), cell: listenerNames },
+              ]}
+              empty={t('pages:redirects.noRewrites')}
+              busy={busy}
+              onReorder={(rules) => void reorder('rewrites', rules)}
+              onEdit={(rule) => setDialog({ kind: 'rewrite', isNew: false, rule })}
+              onCopy={(rule) => setDialog({ kind: 'rewrite', isNew: true, rule })}
+              onDelete={(rule) => void confirmDelete(t('pages:redirects.confirmDeleteRewrite', { name: rule.name }), () => rewrites.remove(rule.id), changed)}
+            />
+          </section>
+        </>
+      )}
+
+      {data && dialog?.kind === 'redirect' && (
+        <RedirectDialog
+          rule={dialog.rule}
+          isNew={dialog.isNew}
+          listeners={data.listeners}
+          pages={data.pages}
+          taken={names(data.redirects)}
+          onSave={(fields) => save(redirects, data.redirects, dialog.isNew ? undefined : dialog.rule?.id, fields)}
+          onClose={close}
+        />
+      )}
+      {data && dialog?.kind === 'rewrite' && (
+        <RewriteDialog
+          rule={dialog.rule}
+          isNew={dialog.isNew}
+          listeners={data.listeners}
+          taken={names(data.rewrites)}
+          onSave={(fields) => save(rewrites, data.rewrites, dialog.isNew ? undefined : dialog.rule?.id, fields)}
+          onClose={close}
+        />
+      )}
     </div>
   )
 }

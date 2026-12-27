@@ -34,7 +34,7 @@ export function TableCard({ children, className }: { children: ReactNode; classN
 }
 
 export function Th({ children, className }: { children: ReactNode; className?: string }) {
-  return <th className={cn('py-2.5 pe-4 text-start font-medium', className)}>{children}</th>
+  return <th className={cn('py-2.5 pe-4 font-medium', className)}>{children}</th>
 }
 
 export function EmptyRow({ colSpan, children }: { colSpan: number; children: ReactNode }) {

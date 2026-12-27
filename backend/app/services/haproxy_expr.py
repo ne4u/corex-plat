@@ -327,9 +327,15 @@ def fill_rewrite_target(target: str, part: str) -> tuple[str, list[str]]:
     return path + question_mark + args, unknown + unknown_args
 
 
+# A `$` that starts neither `$1`, `$uri` nor `${uri}`.
+_BARE_DOLLAR = re.compile(r"\$(?!\w|\{\w+\})", re.ASCII)
+
+
 def target_error(target: str | None, rewrites: str | None = None) -> str | None:
     """Why a target cannot work. ``rewrites`` is the type of a rewrite; None is a redirect."""
     target = target or ""
+    if _BARE_DOLLAR.search(_EXPRESSION.sub("", target)):
+        return "A $ has to be followed by a number or the name of a variable, such as $1 or $uri."
     if rewrites is None:
         unknown = fill_redirect_target(target)[1]
     else:

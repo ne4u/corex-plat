@@ -268,7 +268,14 @@ def get_cache_metrics(
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):
-    """Get time-series cache metrics."""
+    """Get time-series cache metrics.
+
+    A backend has one cache, also with both memory and disk cache on. ``cache_*``
+    and ``hit_rate`` count its requests once. ``haproxy_*`` are the backends with
+    memory cache only, ``disk_*`` those with disk cache. ``memory_used`` is how
+    much of the index in memory is in use, ``disk_used`` what the stored
+    responses take, both in bytes.
+    """
     from ...services.cache_metrics import get_cache_metrics as _get_metrics
 
     return CacheMetricsResponse(**_get_metrics(db, from_ts=from_ts, to_ts=to_ts, step=step, backend_id=backend_id))

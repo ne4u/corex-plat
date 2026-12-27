@@ -4,6 +4,7 @@ these lines was checked in the real image."""
 import re
 
 import pytest
+from app.models.logging import CustomErrorPage
 from app.models.routing import Redirect, RequestHeader, ResponseHeader
 from app.services import angie
 from app.services.haproxy_expr import target_error
@@ -239,6 +240,86 @@ def test_captcha_is_answered_before_redirects_and_rewrites(db):
     cfg = angie.generate_config(db)
     guard = 'if ($uri ~ "^/_cap/") { break; }'
     assert cfg.count(guard) == 1 and cfg.index(guard) < cfg.index('rewrite "^/" "/cyber$uri";')
+
+
+# -- Rules that show a response page -------------------------------------------
+
+PAGES_GUARD = 'if ($uri ~ "^/_cx_ep/") { break; }'
+
+
+def _page(db, content="<p>{{message}}</p>", code=503, **kwargs):
+    page = CustomErrorPage(code=code, content=content, content_type="text/html", **kwargs)
+    db.add(page)
+    db.flush()
+    return page
+
+
+def _page_rule(db, listener, page, source, **kwargs):
+    rule = Redirect(**{"name": source, "listener_ids": [listener.id], "source": source, "target": "",
+                       "type": "permanent", "code": page.code, "error_page_id": page.id, **kwargs})
+    db.add(rule)
+    db.flush()
+    return rule
+
+
+def _file(listener, rule, page):
+    return (angie._errorfiles_dir(listener) / "_cx_ep" / f"r{rule.id}_{page.code}-{page.id}.html").read_text()
+
+
+def test_each_rule_shows_its_own_page(db):
+    """`error_page 503` was for the whole server: the second rule showed the
+    page of the first, or the one of the listener, and so did all other 503s."""
+    listener = _listener(db)
+    usual = _page(db, "usual", listener_ids=[listener.id])
+    page = _page(db, listener_ids=[999])
+    first, second = (_page_rule(db, listener, page, source) for source in ("/a", "/b"))
+    cfg = angie.generate_config(db)
+    for rule, source in ((first, "/a"), (second, "/b")):
+        assert f'if ($uri ~ "^{source}") {{ rewrite ^ /_cx_ep/http_in/r{rule.id} last; }}' in cfg
+        assert re.search(rf"location = /_cx_ep/http_in/r{rule.id} {{\s+internal;\s+"
+                         rf"error_page  503  /_cx_ep/http_in/r{rule.id}_503-{page.id}\.html;\s+return  503;", cfg)
+        assert cfg.count(f"location = /_cx_ep/http_in/r{rule.id}_503-{page.id}.html {{") == 1
+    # The other 503s of the listener keep their page.
+    assert re.findall(r"^ {8}error_page .*$", cfg, re.M) == [f"        error_page  503  /_cx_ep/http_in/503-{usual.id}.html;"]
+
+
+@pytest.mark.parametrize("query, content, expected", [
+    ("message=hello+world&foo=b%26r", "{{message}}, {{ foo }}", "hello world, b&amp;r"),
+    ("message=Back at 6 pm", "{{message}} ({{query}})", "Back at 6 pm (message=Back at 6 pm)"),
+    ("message=<!--# echo -->", "{{message}}", "&lt;!--# echo --&gt;"),
+    # Without a value: as in every other page.
+    ("message=", "[{{message}}] {{other}} {{client_ip}}", '[]  <!--# echo var="remote_addr" -->'),
+    (None, "[{{message}}]", "[]"),
+])
+def test_a_rule_fills_in_its_page(db, query, content, expected):
+    """The parameters never got there: Angie drops `$args` on the way to an error page."""
+    listener = _listener(db)
+    page = _page(db, content)
+    rule = _page_rule(db, listener, page, "/a", error_page_query=query)
+    angie.generate_config(db)
+    assert _file(listener, rule, page) == expected
+
+
+@pytest.mark.parametrize("add", [
+    lambda db, listener: _page_rule(db, listener, _page(db, listener_ids=[999]), "/"),
+    lambda db, listener: (_page(db), make_rewrite(db, listener_ids=[listener.id], source_regex="^/", target="/app$uri")),
+])
+def test_rules_for_all_paths_leave_response_pages_alone(db, add):
+    """Angie goes through the rules again on the way to a page. It was looked
+    for at the backend, or the rule for the page answered once more, without it."""
+    add(db, _listener(db))
+    cfg = angie.generate_config(db)
+    assert cfg.count(PAGES_GUARD) == 1
+    assert cfg.index(PAGES_GUARD) < cfg.index('"^/"')
+
+
+def test_rules_with_the_same_priority_go_by_their_age(db):
+    listener = _listener(db)
+    for name in ("b", "a"):
+        db.add(Redirect(name=name, listener_ids=[listener.id], source="/x", target=f"/{name}", type="permanent"))
+        db.flush()
+    cfg = angie.generate_config(db)
+    assert cfg.index('"/b$is_args$args"') < cfg.index('"/a$is_args$args"')
 
 
 # -- Conditions of header rules -----------------------------------------------

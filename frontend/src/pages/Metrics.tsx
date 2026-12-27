@@ -147,36 +147,22 @@ const PROXY_PALETTE = ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#a855f7', '#
 
 interface BandwidthSnapshot {
   timestamp: string
-  memory_cache_bytes_saved: number
+  /** Of the memory and the disk cache. */
+  cache_bytes_saved: number
   native_compression_bytes_saved: number
-  disk_cache_bytes_saved: number
   brotli_zstd_bytes_saved: number
   webp_bytes_saved: number
   total_bandwidth_saved: number
-  haproxy_cache_hit: number
-  haproxy_cache_miss: number
-  disk_cache_hit: number
-  disk_cache_miss: number
-  disk_cache_objects: number
-  haproxy_hit_rate: number | null
-  disk_hit_rate: number | null
 }
 
 interface BandwidthMetricData {
   snapshots: BandwidthSnapshot[]
   summary: {
-    total_memory_cache_bytes_saved: number
+    total_cache_bytes_saved: number
     total_native_compression_bytes_saved: number
-    total_disk_cache_bytes_saved: number
     total_brotli_zstd_bytes_saved: number
     total_webp_bytes_saved: number
     total_bandwidth_saved: number
-    total_haproxy_hits: number
-    total_haproxy_miss: number
-    total_disk_hits: number
-    total_disk_miss: number
-    haproxy_hit_rate: number | null
-    disk_hit_rate: number | null
   }
 }
 
@@ -671,18 +657,14 @@ export default function Metrics() {
           ) : (
             <div className="space-y-6">
               {/* Summary cards */}
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
                 <div className="rounded-lg border border-border bg-card shadow-sm p-3">
                   <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.totalSaved')}</p>
                   <p className="text-xl font-bold text-emerald-400">{fmtBytes(bandwidthData.summary.total_bandwidth_saved)}</p>
                 </div>
                 <div className="rounded-lg border border-border bg-card shadow-sm p-3">
-                  <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.memoryCache')}</p>
-                  <p className="text-xl font-semibold text-blue-400">{fmtBytes(bandwidthData.summary.total_memory_cache_bytes_saved)}</p>
-                </div>
-                <div className="rounded-lg border border-border bg-card shadow-sm p-3">
-                  <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.diskCache')}</p>
-                  <p className="text-xl font-semibold text-green-400">{fmtBytes(bandwidthData.summary.total_disk_cache_bytes_saved)}</p>
+                  <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.cache')}</p>
+                  <p className="text-xl font-semibold text-blue-400">{fmtBytes(bandwidthData.summary.total_cache_bytes_saved)}</p>
                 </div>
                 <div className="rounded-lg border border-border bg-card shadow-sm p-3">
                   <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.nativeCompression')}</p>
@@ -704,8 +686,7 @@ export default function Metrics() {
                 <ResponsiveContainer width="100%" height={300}>
                   <AreaChart data={bandwidthData.snapshots.map(s => ({
                     time: formatTimeCompact(s.timestamp),
-                    memory_cache: s.memory_cache_bytes_saved,
-                    disk_cache: s.disk_cache_bytes_saved,
+                    cache: s.cache_bytes_saved,
                     native_compression: s.native_compression_bytes_saved,
                     brotli_zstd: s.brotli_zstd_bytes_saved,
                     webp: s.webp_bytes_saved,
@@ -718,8 +699,7 @@ export default function Metrics() {
                       formatter={(v) => fmtBytes(Number(v))}
                     />
                     <Legend wrapperStyle={{ fontSize: 10 }} />
-                    <Area type="monotone" dataKey="memory_cache" name={t('pages:metrics.bandwidth.memoryCache')} stackId="bw" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.6} isAnimationActive={false} />
-                    <Area type="monotone" dataKey="disk_cache" name={t('pages:metrics.bandwidth.diskCache')} stackId="bw" stroke="#22c55e" fill="#22c55e" fillOpacity={0.6} isAnimationActive={false} />
+                    <Area type="monotone" dataKey="cache" name={t('pages:metrics.bandwidth.cache')} stackId="bw" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.6} isAnimationActive={false} />
                     <Area type="monotone" dataKey="native_compression" name={t('pages:metrics.bandwidth.nativeCompression')} stackId="bw" stroke="#a855f7" fill="#a855f7" fillOpacity={0.6} isAnimationActive={false} />
                     <Area type="monotone" dataKey="brotli_zstd" name={t('pages:metrics.bandwidth.brotliZstd')} stackId="bw" stroke="#06b6d4" fill="#06b6d4" fillOpacity={0.6} isAnimationActive={false} />
                     <Area type="monotone" dataKey="webp" name={t('pages:metrics.bandwidth.webp')} stackId="bw" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.6} isAnimationActive={false} />
@@ -730,8 +710,7 @@ export default function Metrics() {
               {/* Per-category line charts */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {([
-                  { key: 'memory_cache_bytes_saved', label: t('pages:metrics.bandwidth.memoryCache'), color: '#3b82f6' },
-                  { key: 'disk_cache_bytes_saved', label: t('pages:metrics.bandwidth.diskCache'), color: '#22c55e' },
+                  { key: 'cache_bytes_saved', label: t('pages:metrics.bandwidth.cache'), color: '#3b82f6' },
                   { key: 'native_compression_bytes_saved', label: t('pages:metrics.bandwidth.nativeCompression'), color: '#a855f7' },
                   { key: 'brotli_zstd_bytes_saved', label: t('pages:metrics.bandwidth.brotliZstd'), color: '#06b6d4' },
                   { key: 'webp_bytes_saved', label: t('pages:metrics.bandwidth.webp'), color: '#f59e0b' },

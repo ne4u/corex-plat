@@ -37,6 +37,7 @@ import base64
 import fcntl
 import hashlib
 import hmac
+import html
 import ipaddress
 import itertools
 import json
@@ -53,6 +54,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
+from urllib.parse import parse_qsl
 
 from sqlalchemy.orm import Session, object_session
 
@@ -2651,7 +2653,7 @@ def _safe_regex(value: str) -> str:
 
 # error_page codes emitted so far this generation, keyed
 # (listener_id, code) — duplicate `error_page N` would be a last-wins
-# conflict between a listener page and a redirect page.
+# conflict between two pages of a listener.
 
 
 _COND_FIELD_VARS = {
@@ -3036,7 +3038,8 @@ def _format_condition_source(raw: str | None) -> str | None:
 # HAProxy ran redirects in the request phase before use_backend —
 # server-level `if ($uri ~ ...) { return N ... }` reproduces that
 # ordering exactly (nginx `if` in server context allows return/set,
-# and `return` triggers error_page for error-page redirects).
+# and for a response page, `rewrite ... last` goes to a location of the
+# rule that returns its status with its own page).
 
 # Angie copies variables as they are. In a header or query string, a line break
 # from the decoded path would start a new line of the message.
@@ -3088,7 +3091,7 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     from app.models.routing import Redirect
 
     out: list[str] = []
-    for r in db.query(Redirect).order_by(Redirect.priority).all():
+    for r in db.query(Redirect).order_by(Redirect.priority, Redirect.id).all():
         if not _matches_listener(r, listener):
             continue
         src = _safe_regex(r.source)
@@ -3103,34 +3106,17 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
             ep = db.get(CustomErrorPage, r.error_page_id)
             if not ep:
                 continue
-            path = _write_error_page(listener, ep, ctx, prefix=f"r{r.id}_")
-            setargs = ""
-            if r.error_page_query:
-                q = _safe_token(str(r.error_page_query))
-                if q:
-                    setargs = f"set $args {_map_quote(q)}; "
-            uri = _ep_uri(listener, ep, prefix=f"r{r.id}_")
-            # `error_page` can't live inside `if` — emit it at server
-            # level; `return <code>` triggers it (same per-status
-            # semantics as HAProxy's http-error).
-            out.append(f'if ($uri ~ {_map_quote(pat)}) {{ {setargs}return {ep.code}; }}')
-            if (listener.id, ep.code) in ctx.err_codes:
-                out.append(
-                    f"# error_page {ep.code} already emitted — redirect '{r.name}' page not mapped")
-                continue
-            ctx.err_codes.add((listener.id, ep.code))
-            out.append(f"error_page  {ep.code}  {uri};")
+            prefix = f"r{r.id}_"
+            path = _write_error_page(listener, ep, ctx, prefix, _page_values(r.error_page_query))
+            uri = _ep_uri(listener, ep, prefix)
+            # An `error_page` for the whole server would show the page of this
+            # rule for every other response with that status, too.
+            gate = f"{_EP_PATH}{_safe_name(listener.name)}/r{r.id}"
+            out.append(f"if ($uri ~ {_map_quote(pat)}) {{ rewrite ^ {gate} last; }}")
             out.append(_block(
-                f"location = {uri}",
-                "\n".join([
-                    "internal;",
-                    "ssi  on;",
-                    f"alias  {path};",
-                    # empty types{} + default_type forces the stored
-                    # content_type over the .html mime lookup
-                    "types  { }",
-                    f'default_type  {_safe_token(ep.content_type) or "text/html"};',
-                ])))
+                f"location = {gate}",
+                f"internal;\nerror_page  {ep.code}  {uri};\nreturn  {ep.code};"))
+            out.append(_error_page_location(uri, path, ep))
             continue
         target, _ = fill_redirect_target(_safe_regex(r.target))
         if not target:
@@ -3156,7 +3142,7 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[tuple[
     from app.models.routing import Rewrite
 
     out: list[tuple[str, str]] = []
-    for rw in db.query(Rewrite).order_by(Rewrite.priority).all():
+    for rw in db.query(Rewrite).order_by(Rewrite.priority, Rewrite.id).all():
         if not _matches_listener(rw, listener):
             continue
         src = _safe_regex(rw.source_regex)
@@ -3237,17 +3223,33 @@ def _errorfiles_dir(listener: Listener) -> Path:
     return (_config_dir() / "errorfiles" / _safe_name(listener.name)).resolve()
 
 
+# Internal locations of the pages, and of the rules that show one.
+_EP_PATH = "/_cx_ep/"
+
+
 def _ep_uri(listener: Listener, ep, prefix: str = "") -> str:
-    return f"/_cx_ep/{_safe_name(listener.name)}/{prefix}{ep.code}-{ep.id}.html"
+    return f"{_EP_PATH}{_safe_name(listener.name)}/{prefix}{ep.code}-{ep.id}.html"
 
 
-def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "") -> str:
-    """Render `{{var}}` → SSI echo and write the page file."""
+def _page_values(query: str | None) -> dict[str, str]:
+    """What a rule fills into its response page: ``{{message}}`` for the
+    parameter ``message``, and ``{{query}}`` for all of them."""
+    query = str(query or "").strip().lstrip("?")
+    return {"query": query, **dict(parse_qsl(query, keep_blank_values=True))} if query else {}
+
+
+def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "",
+                      values: dict[str, str] | None = None) -> str:
+    """Render `{{var}}` → SSI echo, or its value if it is one of ``values``,
+    and write the page file."""
     content = (ep.content or "").replace("\r", "")
     lname = _safe_name(listener.name)
 
     def sub(m: re.Match) -> str:
         name = m.group(1)
+        if values and name in values:
+            # Escaped like the values that Angie fills in.
+            return html.escape(values[name])
         if name == "frontend_name":
             return lname
         var = _EP_SSI_VARS.get(name)
@@ -3259,6 +3261,18 @@ def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "") ->
     fname = f"{prefix}{ep.code}-{ep.id}.html"
     (d / fname).write_text(content)
     return str(d / fname)
+
+
+def _error_page_location(uri: str, path: str, ep) -> str:
+    # empty types{} + default_type forces the stored content_type over
+    # the .html mime lookup
+    return _block(f"location = {uri}", "\n".join([
+        "internal;",
+        "ssi  on;",
+        f"alias  {path};",
+        "types  { }",
+        f'default_type  {_safe_token(ep.content_type) or "text/html"};',
+    ]))
 
 
 def _emit_error_pages(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
@@ -3274,15 +3288,7 @@ def _emit_error_pages(listener: Listener, db: Session, ctx: _GenCtx) -> list[str
         path = _write_error_page(listener, ep, ctx)
         uri = _ep_uri(listener, ep)
         out.append(f"error_page  {ep.code}  {uri};")
-        out.append(_block(
-            f"location = {uri}",
-            "\n".join([
-                "internal;",
-                "ssi  on;",
-                f'alias  {path};',
-                "types  { }",
-                f'default_type  {_safe_token(ep.content_type) or "text/html"};',
-            ])))
+        out.append(_error_page_location(uri, path, ep))
     return out
 
 
@@ -3931,11 +3937,13 @@ def _own_path_patterns(listener: Listener, db: Session) -> list[str]:
     return patterns
 
 
-def _emit_own_paths_guard(listener: Listener, db: Session) -> list[str]:
+def _emit_own_paths_guard(listener: Listener, db: Session, pages: bool) -> list[str]:
     """Goes before the redirects and rewrites of the server. A rule for all
     paths would else answer for coreX's own, or send them to a backend: no
-    certificate could be issued, and no CAPTCHA solved."""
-    return [f"if ($uri ~ {_if_regex(pattern)}) {{ break; }}" for pattern in _own_path_patterns(listener, db)]
+    certificate could be issued, and no CAPTCHA solved. Angie goes through the
+    rules again on the way to a response page (``pages``)."""
+    patterns = [*([f"^{_EP_PATH}"] if pages else []), *_own_path_patterns(listener, db)]
+    return [f"if ($uri ~ {_if_regex(pattern)}) {{ break; }}" for pattern in patterns]
 
 
 def _emit_internal_path_guard(patterns: list[str]) -> list[str]:
@@ -4518,7 +4526,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     redirects = _emit_redirects(listener, db, ctx)
     rewrites = _emit_rewrites(listener, db, ctx)
     if redirects or rewrites:
-        redirects = [*_emit_own_paths_guard(listener, db), *redirects]
+        pages = any(f"location = {_EP_PATH}" in line for line in [*lines, *redirects])
+        redirects = [*_emit_own_paths_guard(listener, db, pages), *redirects]
     redirects = [*_emit_early_data_guard(listener), *redirects]
     ctx.cur_listener_rewrites = bool(rewrites)
     internal_patterns = _internal_route_patterns(listener, db) if rules else []

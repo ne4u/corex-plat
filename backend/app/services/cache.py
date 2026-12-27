@@ -59,8 +59,8 @@ def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
     + disk files managed by the cache manager), so a single zone PURGE covers
     ``memory_cleared`` and ``disk_cleared`` together.
 
-    Returns a summary dict with ``memory_cleared``, ``disk_cleared``, and
-    ``message`` keys.
+    Returns a summary dict with ``memory_cleared``, ``disk_cleared``,
+    ``message``, and ``failed`` (names of backends) keys.
     """
     backend = db.get(Backend, backend_id)
     if not backend:
@@ -73,6 +73,7 @@ def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
     memory_cleared = False
     disk_cleared = False
     messages = []
+    failed: list[str] = []
 
     # A backend switched to TCP keeps its cache config, but has no cache.
     if backend.protocol != "tcp" and (cc.disk_cache_enabled or cc.haproxy_enabled):
@@ -82,6 +83,7 @@ def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
             messages.append(f"Cache cleared for backend '{backend.name}'")
         else:
             messages.append(f"Cache clear failed for backend '{backend.name}'")
+            failed.append(backend.name)
 
     if not messages:
         messages.append("No cache enabled for this backend")
@@ -90,18 +92,20 @@ def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
         "memory_cleared": memory_cleared,
         "disk_cleared": disk_cleared,
         "message": "; ".join(messages),
+        "failed": failed,
     }
 
 
 def clear_all_caches(db: Session) -> dict[str, Any]:
     """Clear all caches for all backends.
 
-    Returns a summary dict with ``memory_cleared``, ``disk_cleared``, and
-    ``message`` keys.
+    Returns a summary dict with ``memory_cleared``, ``disk_cleared``,
+    ``message``, and ``failed`` (names of backends) keys.
     """
     memory_cleared = False
     disk_cleared = False
     messages = []
+    failures: list[str] = []
 
     configs = (
         db.query(CacheConfig)
@@ -113,7 +117,6 @@ def clear_all_caches(db: Session) -> dict[str, Any]:
         backends = {
             b.id: b for b in db.query(Backend).filter(Backend.id.in_(backend_ids)).all() if b.protocol != "tcp"
         }
-        failures = []
         for cc in configs:
             backend = backends.get(cc.backend_id)
             if not backend:
@@ -136,4 +139,5 @@ def clear_all_caches(db: Session) -> dict[str, Any]:
         "memory_cleared": memory_cleared,
         "disk_cleared": disk_cleared,
         "message": "; ".join(messages),
+        "failed": sorted(failures),
     }

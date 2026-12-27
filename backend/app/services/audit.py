@@ -87,6 +87,9 @@ _SPECIAL_CASES = [
     (r"^/risk-rules/seed-baseline$", "POST", "seed_baseline_risk_rules", "risk_rule", None),
     (r"^/verified-bots/test$", "POST", "test_verified_bot", None, None),
     # Risk rulesets
+    # Redirects and rewrites
+    (r"^/redirects/reorder$", "PUT", "reorder_redirects", "redirect", None),
+    (r"^/rewrites/reorder$", "PUT", "reorder_rewrites", "rewrite", None),
     # Response transforms
     (r"^/resp-transforms/reorder$", "PUT", "reorder_response_transforms", "response_transform", None),
     (r"^/resp-transforms/validate$", "POST", "validate_response_transform", None, None),

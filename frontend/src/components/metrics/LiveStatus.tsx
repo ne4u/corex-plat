@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Pause, Play, RefreshCw } from 'lucide-
 import { getLiveStats } from '../../services/api'
 import { useDateTime } from '../../contexts/DateTimeContext'
 import { Badge } from '../ui'
+import UsageBar from './UsageBar'
 import {
   LiveAlert,
   LivePeer,
@@ -48,18 +49,6 @@ function Bytes({ value }: { value: number }) {
     <span className={value ? undefined : 'text-muted-foreground'} title={t('metrics.status.exactBytes', { count: value.toLocaleString() })}>
       {formatBytes(value)}
     </span>
-  )
-}
-
-function UsageBar({ percent }: { percent: number }) {
-  const tone = percent >= 95 ? 'bg-red-500' : percent >= 80 ? 'bg-amber-500' : 'bg-emerald-500'
-  return (
-    <div className="flex items-center gap-2 min-w-[7rem]">
-      <div className="h-2 flex-1 rounded-full bg-muted overflow-hidden" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
-        <div className={`h-full ${tone}`} style={{ width: `${Math.min(100, percent)}%` }} />
-      </div>
-      <span className="text-xs tabular-nums w-9 text-end">{percent}%</span>
-    </div>
   )
 }
 
