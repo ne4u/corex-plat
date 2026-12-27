@@ -168,10 +168,11 @@ def test_waf_and_mcp_sources(db):
 
 @pytest.fixture
 def location_dbs(tmp_path, monkeypatch):
-    """Makes (city, country) databases of which only the named ones can be read."""
-    paths = {"city": tmp_path / "City.mmdb", "country": tmp_path / "Country.mmdb"}
+    """Makes (city, country, asn) databases of which only the named ones can be read."""
+    paths = {"city": tmp_path / "City.mmdb", "country": tmp_path / "Country.mmdb", "asn": tmp_path / "ASN.mmdb"}
     monkeypatch.setattr(vp.settings, "GEOIP_CITY_DB_PATH", str(paths["city"]))
     monkeypatch.setattr(vp.settings, "GEOIP_DB_PATH", str(paths["country"]))
+    monkeypatch.setattr(vp.settings, "ASN_DB_PATH", str(paths["asn"]))
 
     def install(*names):
         good = {str(paths[name]) for name in names}
@@ -200,6 +201,36 @@ def test_requests_and_waf_events_get_the_client_location(db, location_dbs):
     # Old WAF lines only have a client_ip once their "match" is flattened.
     waf = config["transforms"]["waf_parse_json"]["source"]
     assert waf.index(".client_ip = m.client") < waf.index(lookup)
+
+
+def test_requests_and_waf_events_get_the_client_network(db, location_dbs):
+    paths = location_dbs("city", "asn")
+    for source in ("corex", "waf", "mcp"):
+        _make_sink(db, name=source, source=source, options={"bucket": "b", "region": "r"})
+    config = tomllib.loads(vp.generate_vector_toml(db)[0])
+    assert config["enrichment_tables"] == {
+        "client_location": {"type": "mmdb", "path": str(paths["city"])},
+        "client_network": {"type": "mmdb", "path": str(paths["asn"])},
+    }
+    lookup = 'get_enrichment_table_record("client_network"'
+    located = {name for name, t in config["transforms"].items() if lookup in t.get("source", "")}
+    assert located == {"corex_finalize", "waf_parse_json"}
+    for field in ('.asn = "AS" +', ".asn_org ="):
+        assert all(field in config["transforms"][name]["source"] for name in located)
+    waf = config["transforms"]["waf_parse_json"]["source"]
+    assert waf.index(".client_ip = m.client") < waf.index(lookup)
+
+
+@pytest.mark.parametrize("installed, table", [("city", "client_location"), ("asn", "client_network")])
+def test_location_and_network_do_not_need_each_other(db, location_dbs, installed, table):
+    """A lookup in a table that is not there keeps Vector from starting."""
+    location_dbs(installed)
+    for source in ("corex", "waf"):
+        _make_sink(db, name=source, source=source, options={"bucket": "b", "region": "r"})
+    config = tomllib.loads(vp.generate_vector_toml(db)[0])
+    assert set(config["enrichment_tables"]) == {table}
+    other = ({"client_location", "client_network"} - {table}).pop()
+    assert other not in "".join(t.get("source", "") for t in config["transforms"].values())
 
 
 def test_client_location_falls_back_to_the_country_database(db, location_dbs):
