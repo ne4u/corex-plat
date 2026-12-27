@@ -17,6 +17,7 @@ from ..core.database import SessionLocal
 from ..core.valkey_client import cache
 from ..models.models import WafMetric
 from . import agent_events, business_logic, tail_state
+from .log_tail import drain_pair
 
 logger = logging.getLogger(__name__)
 
@@ -260,119 +261,90 @@ def _signal_agent_reopen() -> bool:
         return False
 
 
-def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Reader | None) -> int:
-    """Ingest new lines from ``path`` starting at ``offset``; returns new offset."""
-    current_size = os.path.getsize(path)
-    if current_size < offset:
-        # File was replaced/truncated under us — start over. The missed tail
-        # is only lost to the DB (Vector still tails the file itself).
-        logger.warning("WAF log %s shrank below sampler offset %d; resuming at 0", path, offset)
-        offset = 0
-    rows: list[WafMetric] = []
-    gov_rows = []
-    logic_rows = []
+def _captured_at(value: Any) -> datetime:
+    """When it happened, as a line may wait in the log while the database is down.
+    The present if the time of the line makes no sense."""
     now = datetime.now(UTC).replace(tzinfo=None)
-    with open(path, encoding="utf-8", errors="replace") as f:
-        f.seek(offset)
-        for line in f:
-            # Agent-governance decisions belong to the agent audit trail, not WAF metrics.
-            if '"module":"governance"' in line:
-                gov = agent_events.from_http_line(line)
-                if gov is not None:
-                    gov_rows.append(gov)
-                continue
-            # Neither do business-logic rule hits.
-            if '"module":"logic"' in line:
-                event = business_logic.event_from_line(line)
-                if event is not None:
-                    logic_rows.append(event)
-                continue
-            parsed = _parse_line(line)
-            if not parsed:
-                continue
-            # Skip log lines that don't represent an actual WAF decision.
-            # These are typically health-checks, startup noise, or plain
-            # audit messages that the parser could not classify.
-            if not parsed.get("action") or parsed["action"] == "unknown":
-                continue
-            parsed["country"] = _geo_country(parsed.get("client"), reader)
-            # One row per rule. Without an ID, each would count as a request.
-            rules = parsed.get("rules") if parsed.get("unique_id") else None
-            rows.extend(
-                WafMetric(
-                    captured_at=now,
-                    action=parsed["action"],
-                    rule_id=rule.get("rule_id"),
-                    severity=rule.get("severity"),
-                    msg=rule.get("msg"),
-                    client=parsed.get("client"),
-                    country=parsed.get("country"),
-                    uri=parsed.get("uri"),
-                    unique_id=parsed.get("unique_id") or None,
-                )
-                for rule in rules or [parsed]
-            )
-        new_offset = f.tell()
-    if rows:
-        db.bulk_save_objects(rows)
-        logger.info("Stored %d WAF rows from %s", len(rows), path)
-    if gov_rows:
-        db.bulk_save_objects(gov_rows)
-        logger.info("Stored %d HTTP agent-governance events from %s", len(gov_rows), path)
-    if logic_rows:
-        db.bulk_save_objects(logic_rows)
-        logger.info("Stored %d business-logic events from %s", len(logic_rows), path)
-    return new_offset
-
-
-def sample_waf_metrics() -> None:
-    if not getattr(settings, "WAF_ENABLED", True):
-        return
-
-    live = settings.POLICY_AGENT_LOG_PATH
-    rotated = _rotated_path()
-    if not os.path.exists(live) and not os.path.exists(rotated):
-        return
-
-    db = None
-    reader: geoip2.database.Reader | None = None
-    state: dict | None = None
     try:
-        state = tail_state.reconcile(_read_offsets(), live, rotated)
+        value = float(value)
+    except TypeError, ValueError:
+        pass
+    try:
+        time = agent_events._ts(value)
+    except OverflowError, ValueError, OSError:
+        return now
+    return time if now - timedelta(days=settings.WAF_METRICS_RETENTION_DAYS) < time < now else now
 
-        db = SessionLocal()
-        geo_path = os.path.abspath(settings.GEOIP_DB_PATH)
-        if os.path.exists(geo_path):
-            try:
-                reader = geoip2.database.Reader(geo_path)
-            except Exception:
-                pass
 
-        # Drain the rotated file first — it holds the lines that had not yet
-        # been sampled when the live file was renamed away — then the live file.
-        for path, key in ((rotated, "rotated"), (live, "live")):
-            if not os.path.exists(path):
-                state[key] = 0
-                continue
-            state[key] = _ingest_file(path, int(state.get(key, 0)), db, reader)
+def _rows(line: str, reader: geoip2.database.Reader | None) -> list[Any] | None:
+    """What to store of a line."""
+    # Agent-governance decisions belong to the agent audit trail, not WAF metrics.
+    if '"module":"governance"' in line:
+        event = agent_events.from_http_line(line)
+        return [event] if event is not None else None
+    # Neither do business-logic rule hits.
+    if '"module":"logic"' in line:
+        event = business_logic.event_from_line(line)
+        return [event] if event is not None else None
+    parsed = _parse_line(line)
+    # Skip log lines that don't represent an actual WAF decision.
+    # These are typically health-checks, startup noise, or plain
+    # audit messages that the parser could not classify.
+    if not parsed or not parsed.get("action") or parsed["action"] == "unknown":
+        return None
+    captured_at = _captured_at(parsed.get("time"))
+    country = _geo_country(parsed.get("client"), reader)
+    # One row per rule. Without an ID, each would count as a request.
+    rules = parsed.get("rules") if parsed.get("unique_id") else None
+    return [
+        WafMetric(
+            captured_at=captured_at,
+            action=parsed["action"],
+            rule_id=rule.get("rule_id"),
+            severity=rule.get("severity"),
+            msg=rule.get("msg"),
+            client=parsed.get("client"),
+            country=country,
+            uri=parsed.get("uri"),
+            unique_id=parsed.get("unique_id") or None,
+        )
+        for rule in rules or [parsed]
+    ]
+
+
+def _save_rows(lines: list[list[Any]]) -> None:
+    rows = [row for line in lines for row in line]
+    with SessionLocal() as db:
+        db.bulk_save_objects(rows, preserve_order=False)
         db.commit()
+    logger.info("Stored %d events from %s", len(rows), settings.POLICY_AGENT_LOG_PATH)
+
+
+def sample_waf_metrics() -> bool:
+    """Store the new events of the policy agent. False if some have to wait for the database."""
+    if not getattr(settings, "WAF_ENABLED", True):
+        return True
+
+    reader: geoip2.database.Reader | None = None
+    geo_path = os.path.abspath(settings.GEOIP_DB_PATH)
+    if os.path.exists(geo_path):
+        try:
+            reader = geoip2.database.Reader(geo_path)
+        except Exception:
+            pass
+    try:
+        return drain_pair(
+            settings.POLICY_AGENT_LOG_PATH,
+            _offset_path(),
+            lambda line: _rows(line.decode(errors="replace"), reader),
+            _save_rows,
+        )
     except Exception as exc:
         logger.exception("Failed to sample WAF metrics: %s", exc)
+        return False
     finally:
         if reader:
-            try:
-                reader.close()
-            except Exception:
-                pass
-        if state is not None:
-            if os.path.exists(live):
-                state["live_size"] = os.path.getsize(live)
-            _write_offsets(state)
-        if db:
-            try:
-                db.close()
-            except Exception:
-                pass
+            reader.close()
 
 
 def prune_waf_metrics(db: Session) -> int:
@@ -475,23 +447,25 @@ def _waf_sampler_loop() -> None:
         try:
             time.sleep(settings.WAF_METRICS_SAMPLE_INTERVAL_SECONDS)
             leader.pause_while_lost()
-            sample_waf_metrics()
+            all_stored = sample_waf_metrics()
             now = time.monotonic()
             if now - _last_prune_at >= 3600:
                 _last_prune_at = now
                 try:
-                    db = SessionLocal()
-                    prune_waf_metrics(db)
-                    business_logic.prune_events(db)
-                    db.close()
+                    with SessionLocal() as db:
+                        prune_waf_metrics(db)
+                        business_logic.prune_events(db)
                 except Exception:
                     pass
             # Rotate the raw log file after sampling so the unsampled tail
-            # carried into .1 is as small as possible.
-            try:
-                prune_waf_log_file()
-            except Exception:
-                pass
+            # carried into .1 is as small as possible. Not while events wait in
+            # it for the database: the next rotation would overwrite them. The
+            # agent rotates the log by itself if it gets far too big.
+            if all_stored:
+                try:
+                    prune_waf_log_file()
+                except Exception:
+                    pass
         except Exception as exc:
             logger.exception("WAF metrics sampler loop error: %s", exc)
 

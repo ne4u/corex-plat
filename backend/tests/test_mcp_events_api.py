@@ -1,6 +1,5 @@
 """MCP event list and alert history: action names and which events a user sees."""
 
-import json
 import re
 from pathlib import Path
 
@@ -20,19 +19,17 @@ def team(db):
 
 
 @pytest.fixture
-def ingest(db, tmp_path):
+def ingest(db):
     """Store events as the sampler does, from lines as the gateway writes them."""
     from app.services import mcp_metrics
 
     def _ingest(*events):
-        log = tmp_path / "events.ndjson"
-        lines = [
-            json.dumps({"ts": f"2026-12-20T10:00:{i:02d}Z", "request_id": f"r{i}", "method": "tools/call", **e})
-            for i, e in enumerate(events)
-        ]
-        log.write_text("\n".join(lines) + "\n")
-        mcp_metrics._ingest_file(str(log), 0, db)
-        db.commit()
+        mcp_metrics._save_events(
+            [
+                {"ts": f"2026-12-20T10:00:{i:02d}Z", "request_id": f"r{i}", "method": "tools/call", **e}
+                for i, e in enumerate(events)
+            ]
+        )
 
     return _ingest
 

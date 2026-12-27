@@ -280,15 +280,14 @@ def _agent_line(unique_id: str, action: str, rules: list[dict]) -> str:
     }) + "\n"
 
 
-def test_the_agents_events_fill_every_panel(db, tmp_path):
+def test_the_agents_events_fill_every_panel(db, temp_agent_paths):
     rules = [
         {"rule_id": "930130", "severity": "CRITICAL", "msg": "Restricted File Access Attempt"},
         {"rule_id": "920350", "severity": "WARNING", "msg": "Odd \x00 header"},
     ]
-    log = tmp_path / "policy-agent.log"
-    log.write_text(_agent_line("a", "deny", rules) + _agent_line("b", "pass", rules[:1]) + _agent_line("c", "deny", []))
-    waf_metrics._ingest_file(str(log), 0, db, None)
-    db.commit()
+    with open(temp_agent_paths["log"], "w") as log:
+        log.write(_agent_line("a", "deny", rules) + _agent_line("b", "pass", rules[:1]) + _agent_line("c", "deny", []))
+    waf_metrics.sample_waf_metrics()
 
     now = datetime.now(UTC)
     result = waf_metrics.get_waf_summary(db, now - timedelta(minutes=5))

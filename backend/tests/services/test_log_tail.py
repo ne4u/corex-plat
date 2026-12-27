@@ -3,11 +3,22 @@
 import json
 import logging
 import os
+import time
+from datetime import UTC, datetime
 
 import pytest
 from app.models.api_armor import ApiEndpoint, ApiProfile, ApiSchema
-from app.services import api_armor_profiler, api_armor_schema_learner, api_discovery_posture, log_tail
-from app.services.log_tail import LogTail
+from app.models.mcp import McpEvent
+from app.models.models import WafMetric
+from app.services import (
+    api_armor_profiler,
+    api_armor_schema_learner,
+    api_discovery_posture,
+    log_tail,
+    mcp_metrics,
+    waf_metrics,
+)
+from app.services.log_tail import LogTail, drain_pair, parse_object
 from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError
 
 
@@ -116,7 +127,7 @@ def test_only_the_sample_that_is_refused_is_skipped(path, database, error, caplo
     with caplog.at_level(logging.WARNING):
         assert tail.drain() == 8
     assert database.rows == [0, 1, 2, 4, 5, 6, 7, 9]
-    assert [r.getMessage().split(",")[0] for r in caplog.records] == [f"Skipped 2 samples from {path}"]
+    assert [r.getMessage().split(",")[0] for r in caplog.records] == [f"Skipped 2 entries of {path}"]
     assert tail.drain() == 0
 
 
@@ -163,12 +174,111 @@ def test_api_armor_keeps_its_samples_during_an_outage(db, path, monkeypatch, mod
         log.write(json.dumps({"method": "POST", "path": "/a", **sample}) + "\n")
     worker = getattr(module, reader)(log_path=path)
 
+    assert _in_an_outage(monkeypatch, worker._process_new_lines) == 0
+    assert db.query(model).count() == 0
+    assert worker._process_new_lines() == 1
+    assert db.query(model).count() == 1
+
+
+# --- Logs that are read with a place in the renamed file, too ---
+
+
+def _drain(path, database):
+    return drain_pair(path, path + ".offset", parse_object, database.save)
+
+
+def test_both_files_wait_until_the_database_is_back(path, database):
+    _log(path, 1)
+    assert _drain(path, database)
+    _log(path, 2)
+    database.down = _outage()
+    assert not _drain(path, database)
+    os.rename(path, path + ".1")
+    _log(path, 3)
+    assert not _drain(path, database)
+    assert database.rows == [1]
+    database.down = None
+    assert _drain(path, database)
+    # Its writer may not know yet that the log has another name.
+    _log(path + ".1", 4)
+    assert _drain(path, database)
+    assert database.rows == [1, 2, 3, 4]
+
+
+def test_a_refused_entry_does_not_hold_up_the_other_file(path, database):
+    database.errors = {2: _outage("22001")}
+    _log(path + ".1", 1, 2)
+    _log(path, 3)
+    assert _drain(path, database)
+    assert _drain(path, database)
+    assert database.rows == [1, 3]
+
+
+def test_without_a_log_nothing_is_written(tmp_path, database):
+    assert _drain(str(tmp_path / "missing.log"), database)
+    assert list(tmp_path.iterdir()) == []
+
+
+def _waf_line(**fields):
+    return json.dumps({"module": "waf", "action": "deny", "client_ip": "192.0.2.1", "uri": "/x", **fields}) + "\n"
+
+
+def _in_an_outage(monkeypatch, step):
     def commit(_):
         raise _outage()
 
     with monkeypatch.context() as outage:
         outage.setattr("sqlalchemy.orm.Session.commit", commit)
-        assert worker._process_new_lines() == 0
-    assert db.query(model).count() == 0
-    assert worker._process_new_lines() == 1
-    assert db.query(model).count() == 1
+        return step()
+
+
+def test_waf_events_of_an_outage_are_stored_with_their_own_time(db, temp_agent_paths, monkeypatch):
+    happened = int(time.time()) - 3600
+    with open(temp_agent_paths["log"], "w") as log:
+        log.write(_waf_line(time=happened, rule_id=1) + _waf_line(time=1, rule_id=2) + _waf_line(time=1e30, rule_id=3))
+    assert _in_an_outage(monkeypatch, waf_metrics.sample_waf_metrics) is False
+    assert db.query(WafMetric).count() == 0
+    assert waf_metrics.sample_waf_metrics() is True
+    assert waf_metrics.sample_waf_metrics() is True
+    stored = [m.captured_at.replace(tzinfo=UTC).timestamp() for m in db.query(WafMetric).order_by(WafMetric.id)]
+    assert stored[0] == happened
+    assert stored[1:] == pytest.approx([time.time()] * 2, abs=60)  # A time that makes no sense.
+
+
+def test_the_waf_log_is_not_rotated_while_events_wait_in_it(db, temp_agent_paths, monkeypatch):
+    class Stop(BaseException):
+        pass
+
+    def one_round():
+        waits = iter([None])
+
+        def sleep(_):
+            if next(waits, Stop) is Stop:
+                raise Stop
+
+        monkeypatch.setattr(waf_metrics.time, "sleep", sleep)
+        with pytest.raises(Stop):
+            waf_metrics._waf_sampler_loop()
+
+    monkeypatch.setattr(waf_metrics.settings, "WAF_LOG_RETENTION_LINES", 1)
+    monkeypatch.setattr(waf_metrics.leader, "pause_while_lost", lambda: None)
+    monkeypatch.setattr(waf_metrics, "_signal_agent_reopen", lambda: True)
+    path = temp_agent_paths["log"]
+    with open(path, "w") as log:
+        log.write(_waf_line(rule_id=1) + _waf_line(rule_id=2))
+    _in_an_outage(monkeypatch, one_round)
+    assert not os.path.exists(path + ".1")
+    one_round()
+    assert os.path.exists(path + ".1")
+    assert db.query(WafMetric).count() == 2
+
+
+def test_mcp_events_of_an_outage_are_stored_later(db, path, monkeypatch):
+    monkeypatch.setattr(mcp_metrics.settings, "MCP_EVENTS_LOG_PATH", path)
+    with open(path, "w") as log:
+        log.write('{"ts": "2026-12-20T10:00:00Z", "request_id": "r1", "method": "tools/list"}\n{}\n')
+    _in_an_outage(monkeypatch, mcp_metrics.sample_mcp_metrics)
+    assert db.query(McpEvent).count() == 0
+    mcp_metrics.sample_mcp_metrics()
+    mcp_metrics.sample_mcp_metrics()
+    assert [(e.request_id, e.captured_at) for e in db.query(McpEvent)] == [("r1", datetime(2026, 12, 20, 10))]
