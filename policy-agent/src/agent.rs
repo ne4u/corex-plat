@@ -404,7 +404,9 @@ struct Bypass {
 impl Bypass {
     fn of(bundle: &PolicyBundle, passes: impl Fn(&SecurityRuleCfg) -> bool) -> Self {
         let mut out = Self::default();
-        for r in bundle.security_rules.iter().filter(|r| r.enabled && passes(r)) {
+        // One for responses comes too late for the request.
+        let of_requests = |r: &&SecurityRuleCfg| !rules::ast_is_response(&r.expression_ast);
+        for r in bundle.security_rules.iter().filter(|r| r.enabled && passes(r)).filter(of_requests) {
             out.everywhere |= r.listener_ids.is_empty();
             out.listeners.extend(&r.listener_ids);
         }
@@ -5944,12 +5946,16 @@ mod tests {
             assert_eq!(agent.handle(&req).await.status, status, "{path}");
         }
         // Without a rule that could let it pass, nobody waits for the upload.
-        let elsewhere = json!({"security_rules": [{
-            "id": 1, "name": "r", "enabled": true, "action": "skip_all", "listener_ids": [8],
-            "expression_ast": {"type": "literal", "value": true},
-        }]});
-        let agent = ruled_agent(None, &events_path(), elsewhere);
-        assert_eq!(agent.early_verdict(&upload("/waf")).await.unwrap().status, Some(403));
+        for (listener, ast) in [
+            (8, json!({"type": "literal", "value": true})),
+            (7, json!({"type": "compare", "field": "http.response.status_code", "op": "=", "value": 200})),
+        ] {
+            let agent = ruled_agent(None, &events_path(), json!({"security_rules": [{
+                "id": 1, "name": "r", "enabled": true, "action": "skip_all", "listener_ids": [listener],
+                "expression_ast": ast,
+            }]}));
+            assert_eq!(agent.early_verdict(&upload("/waf")).await.unwrap().status, Some(403), "{ast}");
+        }
         // API Armor has to read all of a body.
         let agent = ruled_agent(None, &events_path(), json!({"api_armor": {"enabled": true, "scope": "all"}}));
         let mut req = upload("/waf");
@@ -5984,6 +5990,9 @@ mod tests {
             ("a rule that allows", rule("allow", json!([7])), json!([everything]), false),
             ("a rule elsewhere", rule("skip_all", json!([8])), json!([everything]), true),
             ("a rule that only skips the WAF", rule("skip_rules_waf", json!([])), json!([everything]), true),
+            ("a rule for responses", json!([{"id": 1, "name": "r", "enabled": true, "action": "skip_all", "no_log": true,
+                "expression_ast": {"type": "compare", "field": "http.response.status_code", "op": "=", "value": 200}}]),
+                json!([everything]), true),
             ("a limit that exempts", json!([]), json!([limit(json!({"id": 2, "name": "vip", "action": "allow", "events": 99})), everything]), false),
         ] {
             let agent = ruled_agent(None, &events_path(), json!({"security_rules": rules, "rate_limits": limits}));
