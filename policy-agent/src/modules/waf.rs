@@ -602,9 +602,9 @@ impl Waf {
         if let Some(ip) = req.get_ip("dst-ip") {
             tx.set_server_addr(&ip.to_string(), u16_of(req, "dst-port"));
         }
-        if let Some(host) = req.get("host") {
+        if let Some(host) = super::rules::request_host(req, response_stream) {
             if !host.is_empty() {
-                tx.set_server_name(host);
+                tx.set_server_name(&host);
             }
         }
         tx.process_uri(
@@ -928,6 +928,10 @@ impl Waf {
         let mut v = pass_of(self.profile_name(req).unwrap_or(""), 0);
         v.reason = Some(why.into());
         v
+    }
+
+    pub fn configured(&self) -> bool {
+        !self.engines.is_empty()
     }
 
     /// Pipeline entry — request phases on `http-request`, response

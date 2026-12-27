@@ -1357,7 +1357,8 @@
       "skipRules": "跳过剩余规则",
       "skipRulesRatelimit": "跳过规则 + 速率限制",
       "skipRulesWaf": "跳过规则 + WAF",
-      "skipAll": "跳过全部 (规则 + 速率限制 + WAF)"
+      "skipAll": "跳过全部 (规则 + 速率限制 + WAF)",
+      "log": "仅记录"
     },
     "modal": {
       "editTitle": "编辑安全规则",

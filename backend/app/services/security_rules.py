@@ -14,6 +14,7 @@ The tokenizer, parser, AST, and DNF normalizer live in ``shared.expression_core`
 and are imported here.
 """
 
+import ipaddress
 import os
 import re
 import sys
@@ -188,8 +189,15 @@ _JA4_FETCH = "var(txn.ja4)"
 
 
 
-# Actions valid for response-phase rules
-_RESPONSE_ACTIONS = {"block", "allow", "redirect"}
+# Actions that let a matching request past the WAF. The agent then also lets
+# its response past, and decides on uploads that the WAF could not check.
+WAF_SKIPPING_ACTIONS = ("allow", "skip_rules_waf", "skip_all")
+
+# What the agent only knows of a request, not when its response comes.
+_REQUEST_ONLY_FIELDS = (
+    "api.", "auth.", "bola.", "graphql.", "http.request.fingerprint", "http.request.param_count",
+    "risk.", "sequence.",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +230,33 @@ def parse_expression(text: str) -> dict[str, Any]:
     ``http.request.tls`` are accepted without an operator.
     """
     return _shared_parse_expression(text, bool_fields=_BOOL_FIELDS_SET)
+
+
+def current_ast(row: Any) -> dict[str, Any] | None:
+    """What the expression of a saved rule means today. The AST that was saved
+    with it can come from an older parser."""
+    try:
+        return parse_expression(row.expression)
+    except ValueError:
+        return row.expression_ast
+
+
+def check_rule(expression: str, action: str, db: Session) -> dict[str, Any]:
+    """The AST of a security rule that can work. Raises ValueError."""
+    ast = parse_expression(expression)
+    if translate(ast, db)[1] == "response":
+        if action == "challenge":
+            raise ValueError(
+                "A rule with response fields cannot send a challenge: the application has already "
+                "answered. Use a rule with request fields only."
+            )
+        for prefix in _REQUEST_ONLY_FIELDS:
+            if _reads_field(ast, (prefix,)):
+                raise ValueError(
+                    f"Fields that start with {prefix!r} are not known any more when the response comes, "
+                    "so they cannot be combined with response fields."
+                )
+    return ast
 
 
 def validate_expression(text: str, db: Session | None = None) -> tuple[bool, dict[str, Any] | None, str | None]:
@@ -386,6 +421,38 @@ def _list_file_cond(fetch: str, list_path: str, match: str) -> str:
     return f"{{ {fetch}{m} -f {list_path} }}"
 
 
+def _check_values(node: dict[str, Any]) -> None:
+    """Refuse values that the agent cannot use. It would refuse all of the
+    configuration for a pattern, and never match the others."""
+    from .mcp_regex import validate_rust_compatible_regex
+
+    field, op = node.get("field") or "", node.get("op")
+    if op in ("~", "!~"):
+        error, _ = validate_rust_compatible_regex(str(node["value"]))
+        if error:
+            raise ValueError(f"Pattern {node['value']!r} is not a pattern that the policy agent can use: {error}")
+        return
+    if op in ("contains", "starts_with", "ends_with") and not isinstance(node["value"], str):
+        raise ValueError(f'{op} needs text in quotes: {field} {op} "{node["value"]}"')
+    values = node.get("values") if node["type"] == "in_literals" else [node["value"]] if op in ("=", "!=") else []
+    for value in values or []:
+        if field == "ip.src" and not _is_network(value):
+            raise ValueError(f"{value!r} is not an IP address or network such as 192.0.2.0/24")
+        if field == "ip.geoip.asnum" and not re.fullmatch(r"(?i:AS)?\d+", str(value)):
+            raise ValueError(f"{value!r} is not an AS number such as AS13335")
+        if field in ("ip.geoip.country", "ip.geoip.continent") and not re.fullmatch(r"[A-Za-z]{2}|", str(value)):
+            raise ValueError(f"{value!r} is not a two-letter code such as {'US' if field.endswith('country') else 'EU'}")
+
+
+def _is_network(value: Any) -> bool:
+    address, slash, bits = str(value).strip().partition("/")
+    try:
+        size = ipaddress.ip_address(address).max_prefixlen
+    except ValueError:
+        return False
+    return not slash or (bits.isascii() and bits.isdigit() and int(bits) <= size)
+
+
 def _translate_leaf(node: dict[str, Any], db: Session) -> str:
     """Translate a single leaf condition to a HAProxy condition fragment.
 
@@ -394,6 +461,7 @@ def _translate_leaf(node: dict[str, Any], db: Session) -> str:
     """
     t = node["type"]
     negated = node.get("negated", False)
+    _check_values(node)
 
     # Dynamic risk ruleset fields (risk.<slug>.score / .rules_hit / .rules_hit_count)
     # are resolved via DB lookup, not the static _FIELD_MAP.
@@ -489,23 +557,20 @@ def _translate_leaf(node: dict[str, Any], db: Session) -> str:
                 # re.escape() output for HAProxy word parsing (\ and $).
                 regex = f"(^|&){_escape_regex(re.escape(key))}={_escape_regex(re.escape(value))}(\\$|&)"
                 cond = f'{{ query -m reg "{regex}" }}'
-            elif op == "exists":
-                regex = f"(^|&){_escape_regex(re.escape(key))}="
-                cond = f'{{ query -m reg "{regex}" }}'
-            else:
-                raise ValueError(f"Query param {key!r} only supports = and exists operators")
-            return f"!{cond}" if negated else cond
+                return f"!{cond}" if negated else cond
+            # The agent reads the parameter by itself for all of them.
+            fetch = "query"
 
         # Boolean value comparison (for http.request.tls, auth.valid, etc.)
         if isinstance(value, bool):
-            if op == "=":
-                if value:
+            if op in ("=", "!="):
+                if value == (op == "="):
                     cond = _bool_fetch_cond(fetch, field)
                 else:
                     # = false → negate the "is true" condition
                     cond = f"!{_bool_fetch_cond(fetch, field)}"
                 return f"!{cond}" if negated else cond
-            raise ValueError(f"Boolean field {field!r} only supports = operator")
+            raise ValueError(f"Boolean field {field!r} only supports = and != operators")
 
         # String comparisons
         # Special case: the 'method' fetch has a default matching method called
@@ -783,6 +848,30 @@ def _reads_field(node: Any, prefixes: tuple[str, ...]) -> bool:
 def expression_ast_is_response(node: Any) -> bool:
     """True when any leaf resolves to an ``http.response.*`` field (agent response phase)."""
     return _reads_field(node, ("http.response.",))
+
+
+# Angie sends these to the agent with the request, but not with the response:
+# field → (variable the agent looks in, value in Angie).
+_RESPONSE_VARS: dict[str, tuple[str, str]] = {
+    "http.request.scheme": ("scheme", "$scheme"),
+    "http.request.tls": ("scheme", "$scheme"),
+    "http.request.full_uri": ("scheme", "$scheme"),
+    "http.request.tls.version": ("tls_version", "$ssl_protocol"),
+    "http.request.alpn": ("alpn", "$ssl_alpn_protocol"),
+    "http.request.ja4h": ("ja4h", "$xngin_ja4h"),
+    "http.request.ja4t": ("ja4t", "$xngin_ja4t"),
+    "http.request.h2fp": ("h2fp", "$xngin_h2fp"),
+    "http.request.h3fp": ("h3fp", "$xngin_h3fp"),
+}
+
+
+def response_vars(node: Any) -> set[tuple[str, str]]:
+    """The variables that an expression needs when the response comes."""
+    if not isinstance(node, dict):
+        return set()
+    children = [*(node.get("children") or []), node.get("child")]
+    own = _RESPONSE_VARS.get(node.get("field") or "")
+    return {own} if own else set().union(*map(response_vars, children))
 
 
 def expression_ast_checks_user(node: Any) -> bool:

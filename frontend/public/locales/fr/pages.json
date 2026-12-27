@@ -1357,7 +1357,8 @@
       "skipRules": "Ignorer les règles restantes",
       "skipRulesRatelimit": "Ignorer les règles + limitation de débit",
       "skipRulesWaf": "Ignorer les règles + WAF",
-      "skipAll": "Tout ignorer (règles + limitation de débit + WAF)"
+      "skipAll": "Tout ignorer (règles + limitation de débit + WAF)",
+      "log": "Journaliser uniquement"
     },
     "modal": {
       "editTitle": "Modifier la règle de sécurité",

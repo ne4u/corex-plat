@@ -168,6 +168,7 @@ def _security_rules(db: Session) -> list[dict[str, Any]]:
     # custom_response bodies live in CustomErrorPage rows — resolve to
     # body+content-type here; the agent has no DB access.
     from app.models.logging import CustomErrorPage
+    from app.services.security_rules import current_ast
 
     pages = {p.id: p for p in db.query(CustomErrorPage).all()}
     for r in rows:
@@ -189,7 +190,7 @@ def _security_rules(db: Session) -> list[dict[str, Any]]:
             "enabled": bool(r.enabled),
             "priority": r.priority,
             "listener_ids": list(r.listener_ids or []),
-            "expression_ast": r.expression_ast,
+            "expression_ast": current_ast(r),
             "action": r.action,
             "action_params": params,
             "log": bool(getattr(r, "log", True)),
@@ -537,6 +538,7 @@ def _risk(db: Session) -> dict[str, Any]:
     exactly like the Lua compute loop.
     """
     from app.models.security import RiskRule, RiskRuleset
+    from app.services.security_rules import current_ast
 
     enabled = _truthy(_get_setting(db, "req_fp_enabled", str(settings.REQ_FP_ENABLED)))
     rulesets = (
@@ -555,7 +557,7 @@ def _risk(db: Session) -> dict[str, Any]:
             "log": bool(r.log),
             "enabled": bool(r.enabled),
             "listener_ids": r.listener_ids or [],
-            "expression_ast": r.expression_ast,
+            "expression_ast": current_ast(r),
         }
         for r in (
             db.query(RiskRule)

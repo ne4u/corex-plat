@@ -1357,7 +1357,8 @@
       "skipRules": "Ignorar regras restantes",
       "skipRulesRatelimit": "Ignorar regras + limite de taxa",
       "skipRulesWaf": "Ignorar regras + WAF",
-      "skipAll": "Ignorar tudo (regras + limite de taxa + WAF)"
+      "skipAll": "Ignorar tudo (regras + limite de taxa + WAF)",
+      "log": "Apenas registrar"
     },
     "modal": {
       "editTitle": "Editar Regra de Segurança",

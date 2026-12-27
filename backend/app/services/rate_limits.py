@@ -4,9 +4,7 @@ from sqlalchemy.orm import Session
 
 from ..models.routing import RateLimit
 from ..schemas.rate_limits import RateLimitCreate, RateLimitUpdate
-from .business_logic import _nodes
 from .haproxy_expr import haproxy_acl_to_ast
-from .mcp_regex import validate_rust_compatible_regex
 from .security_rules import (
     _ast_references_field,
     _ast_references_list,
@@ -57,12 +55,6 @@ def check_expression(db: Session, expression: str) -> dict[str, Any]:
             "Rate limits run before there is a response, so an expression cannot use fields of the response. "
             "To count responses by status code, use the type Response Code."
         )
-    # The agent refuses the whole bundle for a pattern that it cannot compile.
-    for node in _nodes(ast):
-        if node.get("op") in ("~", "!~"):
-            error, _ = validate_rust_compatible_regex(str(node["value"]))
-            if error:
-                raise ValueError(f"Pattern {node['value']!r}: {error}")
     return ast
 
 

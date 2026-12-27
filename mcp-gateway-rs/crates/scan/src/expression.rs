@@ -228,7 +228,9 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
             let start = i;
             i += 1;
             while i < n {
-                if chars[i] == '\\' && i + 1 < n {
+                // As in shared/expression_core.py: before anything else a
+                // backslash stands for itself (`"\d+"`).
+                if chars[i] == '\\' && i + 1 < n && matches!(chars[i + 1], '\\' | '"' | '\'') {
                     buf.push(chars[i + 1]);
                     i += 2;
                     continue;

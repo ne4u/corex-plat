@@ -11,15 +11,19 @@
 //!   {"type":"literal","value":bool}
 //!   {"type":"and"|"or","children":[...]} / {"type":"not","child":...}
 //!
-//! Evaluation mirrors evaluate_leaf exactly, including its negated-on-
-//! missing semantics: an unresolvable field makes `!=`-style ops true
-//! and `=`-style ops false.
+//! Evaluation mirrors evaluate_leaf, including its negated-on-missing
+//! semantics: an unresolvable field makes `!=`-style ops true and `=`-style
+//! ops false. What a client can send more than once (query parameters,
+//! headers, cookies) is compared value by value: `=`-style ops are true if
+//! one of them matches, `!=`-style ops if none does. Else a harmless value
+//! beside the harmful one would hide it from the rule.
 //!
 //! Rule phase is derived from the AST like the backend's translate():
 //! any leaf touching an http.response.* field makes the whole rule run
 //! on `http-response` streams.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::net::IpAddr;
 
@@ -40,10 +44,13 @@ pub enum RuleHit {
     Redirect(String, u16),
     CustomResponse(u16, String, String), // status, content-type, body
     Challenge,
-    /// Rule matched with action allow — suppresses later rules.
+    /// Ends the checks: no later rule, rate limit or WAF.
     Allow,
-    /// Skip flags — continue evaluating later rules but bypass stages.
+    /// No later rule, and not the stages that are named here.
     Skip { ratelimit: bool, waf: bool, all: bool },
+    /// Only recorded: the next rules are still evaluated. Never returned by
+    /// the evaluation, which hands it to its `logged`.
+    Log,
 }
 
 /// Lookup services the evaluator needs (lists + geoip live on the
@@ -115,6 +122,17 @@ impl<'r> Val<'r> {
         }
     }
 
+    /// Against a whole number. Text can hold a fraction, as coordinates do.
+    fn cmp_int(&self, n: i64) -> Option<Ordering> {
+        if let Some(i) = self.as_int() {
+            return Some(i.cmp(&n));
+        }
+        match self {
+            Val::S(s) => s.parse::<f64>().ok().filter(|f| f.is_finite())?.partial_cmp(&(n as f64)),
+            _ => None,
+        }
+    }
+
     fn as_ip(&self) -> Option<IpAddr> {
         match self {
             Val::Ip(ip) => Some(*ip),
@@ -130,26 +148,92 @@ impl<'r> Val<'r> {
 struct Field {
     /// What `read` goes by: the key of a bracket field, else the name.
     arg: Box<str>,
-    read: Read,
+    read: Reader,
     /// Holds a list of words, as `principal.scopes` does.
     list: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Reader {
+    One(Read),
+    /// What can be there more than once.
+    Each(ReadEach),
+}
+
 type Read = for<'f, 'r> fn(&'f str, &'r Request, &'r RuleCtx<'r>, bool) -> Option<Val<'r>>;
+/// Hands over one value after the other, until one gets a `true`.
+type ReadEach = for<'f, 'r> fn(&'f str, &'r Request, bool, &mut dyn FnMut(&Val<'_>) -> bool) -> bool;
 
 impl Field {
     fn new(name: &str) -> Self {
         // Bracket fields first: base["key"] — mirrors resolve_field_value.
         let (arg, read) = match bracket(name) {
             Some((base, key)) => bracket_reader(base, key),
-            None => (name.into(), reader(name)),
+            None => match name {
+                "http.request.user_agent" => ("user-agent".into(), Reader::Each(each_req_header)),
+                "http.request.referer" => ("referer".into(), Reader::Each(each_req_header)),
+                _ => (name.into(), Reader::One(reader(name))),
+            },
         };
         Field { arg, read, list: corex_identity::principal::is_list_field(name) }
     }
 
-    fn read<'r>(&self, req: &'r Request, ctx: &'r RuleCtx<'r>, response: bool) -> Option<Val<'r>> {
-        (self.read)(&self.arg, req, ctx, response)
+    /// Whether `found` holds for a value of the field; not if it has none.
+    fn any(
+        &self,
+        req: &Request,
+        ctx: &RuleCtx<'_>,
+        response: bool,
+        mut found: impl FnMut(&Val<'_>) -> bool,
+    ) -> bool {
+        match self.read {
+            Reader::One(read) => read(&self.arg, req, ctx, response).is_some_and(|v| found(&v)),
+            Reader::Each(each) => each(&self.arg, req, response, &mut found),
+        }
     }
+
+    /// Something that is sent exists even if it is empty: `?debug`, `X-Test:`.
+    /// Any other field says with an empty text, 0 or false that it is unset.
+    fn exists(&self, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
+        let sent = matches!(self.read, Reader::Each(_));
+        self.any(req, ctx, response, |v| sent || v.truthy())
+    }
+}
+
+/// How a value has to be written to be found in `field`. What is the same
+/// value in another spelling (`Example.com`, `us`, `AS13335`) would else never
+/// match, and nobody would be told.
+fn spelled_for(field: &str, value: &str) -> String {
+    match field {
+        "http.host" | "http.request.scheme" => value.to_ascii_lowercase(),
+        "http.request.method" | "ip.geoip.country" | "ip.geoip.continent" => value.to_ascii_uppercase(),
+        "ip.geoip.asnum" => {
+            let number = value.get(2..).filter(|_| value[..2].eq_ignore_ascii_case("as"));
+            number.unwrap_or(value).to_string()
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// The networks that `values` name, if `field` is an address.
+fn as_nets(field: &str, values: &[String]) -> Option<Vec<IpNet>> {
+    (field == "ip.src").then(|| values.iter().filter_map(|v| parse_net(v)).collect())
+}
+
+/// An address is a network of one.
+fn parse_net(text: &str) -> Option<IpNet> {
+    let text = text.trim();
+    text.parse().ok().or_else(|| text.parse::<IpAddr>().ok().map(IpNet::from))
+}
+
+/// Whether `expected` can only be meant for the path as the client wrote it:
+/// the path that rules see has no escapes, empty segments or dot segments.
+pub(crate) fn wants_raw_path(regex: bool, expected: &str) -> bool {
+    let parts: &[&str] = match regex {
+        true => &["\\.\\.", "\\.{2", "%", "//"],
+        false => &["..", "%", "//", "/./"],
+    };
+    parts.iter().any(|part| expected.contains(part))
 }
 
 /// Bundle-load compiled view of security rules: AST with embedded regex/CIDR,
@@ -212,10 +296,17 @@ enum CompiledLeaf {
         values: Vec<String>,
         negated: bool,
     },
+    InNets {
+        field: Field,
+        nets: Vec<IpNet>,
+        negated: bool,
+    },
     InList {
         field: Field,
         list_type: Box<str>,
         list_name: Box<str>,
+        /// Patterns for the path: some want it as the client wrote it.
+        path_patterns: bool,
         negated: bool,
     },
 }
@@ -327,17 +418,24 @@ impl RulePhaseSet {
         self.order.get(&listener).or_else(|| self.order.get(&None))
     }
 
-    /// The first rule that matches, and what it does.
+    /// The first rule that matches, and what it does. One that only logs is
+    /// handed to `logged`, and does not end the search.
     fn evaluate(
         &self,
         listener: Option<i64>,
         req: &Request,
         ctx: &RuleCtx<'_>,
         response: bool,
+        logged: &mut dyn FnMut(&SecurityRuleCfg),
     ) -> Option<(&SecurityRuleCfg, RuleHit)> {
         let rules = self.in_scope(listener)?.rules.iter().map(|i| &self.rules[*i]);
-        let hit = rules.into_iter().find(|r| eval_compiled(&r.ast, req, ctx, response))?;
-        Some((&hit.cfg, hit_of(&hit.cfg)))
+        for rule in rules.filter(|r| eval_compiled(&r.ast, req, ctx, response)) {
+            match hit_of(&rule.cfg) {
+                RuleHit::Log => logged(&rule.cfg),
+                hit => return Some((&rule.cfg, hit)),
+            }
+        }
+        None
     }
 }
 
@@ -375,8 +473,9 @@ impl RuleEngine {
         listener_id: Option<i64>,
         req: &Request,
         ctx: &RuleCtx<'_>,
+        logged: &mut dyn FnMut(&SecurityRuleCfg),
     ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
-        compiled.request.evaluate(listener_id, req, ctx, false)
+        compiled.request.evaluate(listener_id, req, ctx, false, logged)
     }
 
     /// Response-phase rules — evaluated on `http-response` streams.
@@ -397,8 +496,9 @@ impl RuleEngine {
         listener_id: Option<i64>,
         req: &Request,
         ctx: &RuleCtx<'_>,
+        logged: &mut dyn FnMut(&SecurityRuleCfg),
     ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
-        compiled.response.evaluate(listener_id, req, ctx, true)
+        compiled.response.evaluate(listener_id, req, ctx, true, logged)
     }
 }
 
@@ -445,6 +545,7 @@ fn hit_of(rule: &SecurityRuleCfg) -> RuleHit {
         }
         RuleAction::SkipRulesWaf => RuleHit::Skip { ratelimit: false, waf: true, all: false },
         RuleAction::SkipAll => RuleHit::Skip { ratelimit: true, waf: true, all: true },
+        RuleAction::Log => RuleHit::Log,
     }
 }
 
@@ -608,8 +709,21 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
             let op_text = node.get("op").and_then(Json::as_str).unwrap_or("");
             let parsed_op = parse_compare_op(op_text);
             let op = parsed_op.unwrap_or(CompareOp::Invalid);
-            let (expected, mut errors) =
-                compile_expected(op, node.get("value").cloned().unwrap_or(Json::Null));
+            let regex = matches!(op, CompareOp::Regex | CompareOp::NotRegex);
+            let value = match node.get("value") {
+                Some(Json::String(s)) if !regex => Json::String(spelled_for(field, s)),
+                v => v.cloned().unwrap_or(Json::Null),
+            };
+            if let (CompareOp::Eq | CompareOp::Ne, Json::String(s)) = (op, &value) {
+                if let Some(nets) = as_nets(field, std::slice::from_ref(s)) {
+                    let negated = negated != matches!(op, CompareOp::Ne);
+                    return (CompiledLeaf::InNets { field: Field::new(field), nets, negated }, Vec::new());
+                }
+            }
+            let raw = field == "http.request.uri.path"
+                && value.as_str().is_some_and(|v| wants_raw_path(regex, v));
+            let field = if raw { RAW_PATH } else { field };
+            let (expected, mut errors) = compile_expected(op, value);
             if parsed_op.is_none() {
                 errors.insert(
                     0,
@@ -627,13 +741,13 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
             )
         }
         "in_literals" => {
-            let values = node
+            let values: Vec<String> = node
                 .get("values")
                 .and_then(Json::as_array)
                 .map(|vs| {
                     vs.iter()
                         .filter_map(|v| match v {
-                            Json::String(s) => Some(s.clone()),
+                            Json::String(s) => Some(spelled_for(field, s)),
                             Json::Number(n) => Some(n.to_string()),
                             Json::Bool(b) => Some(b.to_string()),
                             _ => None,
@@ -641,6 +755,9 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
                         .collect()
                 })
                 .unwrap_or_default();
+            if let Some(nets) = as_nets(field, &values) {
+                return (CompiledLeaf::InNets { field: Field::new(field), nets, negated }, Vec::new());
+            }
             (
                 CompiledLeaf::InLiterals {
                     field: Field::new(field),
@@ -663,6 +780,8 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
                     .and_then(Json::as_str)
                     .unwrap_or("")
                     .into(),
+                path_patterns: field == "http.request.uri.path"
+                    && node.get("list_type").and_then(Json::as_str) == Some("pattern"),
                 negated,
             },
             Vec::new(),
@@ -807,54 +926,57 @@ fn eval_compiled(node: &CompiledAst, req: &Request, ctx: &RuleCtx<'_>, response:
 fn eval_compiled_leaf(leaf: &CompiledLeaf, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
     match leaf {
         CompiledLeaf::Literal(v) => *v,
-        CompiledLeaf::BoolField { field, negated } | CompiledLeaf::Exists { field, negated } => {
-            let result = field.read(req, ctx, response).is_some_and(|v| v.truthy());
-            result != *negated
+        CompiledLeaf::BoolField { field, negated } => {
+            field.any(req, ctx, response, |v| v.truthy()) != *negated
         }
+        CompiledLeaf::Exists { field, negated } => field.exists(req, ctx, response) != *negated,
         CompiledLeaf::Compare {
             field,
             op,
             expected,
             negated,
         } => {
-            let Some(actual) = field.read(req, ctx, response) else {
-                return matches!(op, CompareOp::Ne | CompareOp::NotRegex) != *negated;
+            let holds = |v: &Val<'_>| match (op, expected) {
+                (CompareOp::Contains, CompareExpected::Str(e)) if field.list => {
+                    v.as_str().split_whitespace().any(|t| t == e)
+                }
+                _ => compare_compiled(v, *op, expected).unwrap_or(false),
             };
-            if let (CompareOp::Contains, CompareExpected::Str(e), true) = (op, expected, field.list) {
-                return actual.as_str().split_whitespace().any(|t| t == e) != *negated;
-            }
-            let result = compare_compiled(&actual, *op, expected);
-            match result {
-                Some(r) => r != *negated,
-                None => *negated,
-            }
+            let result = match op {
+                CompareOp::Ne | CompareOp::NotRegex => !field.any(req, ctx, response, |v| !holds(v)),
+                _ => field.any(req, ctx, response, holds),
+            };
+            result != *negated
         }
         CompiledLeaf::InLiterals {
             field,
             values,
             negated,
         } => {
-            let Some(actual) = field.read(req, ctx, response) else {
-                return *negated;
-            };
-            let actual = actual.as_str();
-            let hit = if field.list {
-                actual.split_whitespace().any(|t| values.iter().any(|v| v == t))
-            } else {
-                values.iter().any(|v| **v == *actual)
-            };
+            let hit = field.any(req, ctx, response, |v| {
+                let actual = v.as_str();
+                if field.list {
+                    actual.split_whitespace().any(|t| values.iter().any(|v| v == t))
+                } else {
+                    values.iter().any(|v| **v == *actual)
+                }
+            });
             hit != *negated
+        }
+        CompiledLeaf::InNets { field, nets, negated } => {
+            let inside = |ip: IpAddr| nets.iter().any(|n| n.contains(&ip));
+            field.any(req, ctx, response, |v| v.as_ip().is_some_and(inside)) != *negated
         }
         CompiledLeaf::InList {
             field,
             list_type,
             list_name,
+            path_patterns,
             negated,
         } => {
-            let Some(actual) = field.read(req, ctx, response) else {
-                return *negated;
-            };
-            let hit = in_list(list_type, list_name, &actual, req, ctx);
+            let hit = field.any(req, ctx, response, |v| in_list(list_type, list_name, v, req, ctx))
+                || (*path_patterns
+                    && uri_path(req).is_some_and(|raw| ctx.lists.raw_path_pattern_in(list_name, raw)));
             hit != *negated
         }
     }
@@ -864,12 +986,12 @@ fn compare_compiled(actual: &Val, op: CompareOp, expected: &CompareExpected) -> 
     match (op, expected) {
         (CompareOp::Eq, CompareExpected::Bool(b)) => Some(actual.truthy() == *b),
         (CompareOp::Ne, CompareExpected::Bool(b)) => Some(actual.truthy() != *b),
-        (CompareOp::Eq, CompareExpected::Int(e)) => Some(actual.as_int()? == *e),
-        (CompareOp::Ne, CompareExpected::Int(e)) => Some(actual.as_int()? != *e),
-        (CompareOp::Gt, CompareExpected::Int(e)) => Some(actual.as_int()? > *e),
-        (CompareOp::Lt, CompareExpected::Int(e)) => Some(actual.as_int()? < *e),
-        (CompareOp::Ge, CompareExpected::Int(e)) => Some(actual.as_int()? >= *e),
-        (CompareOp::Le, CompareExpected::Int(e)) => Some(actual.as_int()? <= *e),
+        (CompareOp::Eq, CompareExpected::Int(e)) => Some(actual.cmp_int(*e)?.is_eq()),
+        (CompareOp::Ne, CompareExpected::Int(e)) => Some(actual.cmp_int(*e)?.is_ne()),
+        (CompareOp::Gt, CompareExpected::Int(e)) => Some(actual.cmp_int(*e)?.is_gt()),
+        (CompareOp::Lt, CompareExpected::Int(e)) => Some(actual.cmp_int(*e)?.is_lt()),
+        (CompareOp::Ge, CompareExpected::Int(e)) => Some(actual.cmp_int(*e)?.is_ge()),
+        (CompareOp::Le, CompareExpected::Int(e)) => Some(actual.cmp_int(*e)?.is_le()),
         (CompareOp::Eq, CompareExpected::Str(e)) => Some(actual.as_str() == *e),
         (CompareOp::Ne, CompareExpected::Str(e)) => Some(actual.as_str() != *e),
         (CompareOp::Regex, CompareExpected::Regex(re)) => Some(re.is_match(&actual.as_str())),
@@ -879,209 +1001,6 @@ fn compare_compiled(actual: &Val, op: CompareOp, expected: &CompareExpected) -> 
         (CompareOp::EndsWith, CompareExpected::Str(e)) => Some(actual.as_str().ends_with(e)),
         (CompareOp::InNet, CompareExpected::IpNet(net)) => Some(net.contains(&actual.as_ip()?)),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-fn resolve<'r>(field: &str, req: &'r Request, ctx: &'r RuleCtx<'r>, response: bool) -> Option<Val<'r>> {
-    Field::new(field).read(req, ctx, response)
-}
-
-#[cfg(test)]
-fn eval(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
-    let t = node.get("type").and_then(Json::as_str).unwrap_or("");
-    match t {
-        "and" => node
-            .get("children")
-            .and_then(Json::as_array)
-            .is_some_and(|c| c.iter().all(|n| eval(n, req, ctx, response))),
-        "or" => node
-            .get("children")
-            .and_then(Json::as_array)
-            .is_some_and(|c| c.iter().any(|n| eval(n, req, ctx, response))),
-        "not" => node
-            .get("child")
-            .is_some_and(|c| !eval(c, req, ctx, response)),
-        _ => eval_leaf(node, req, ctx, response),
-    }
-}
-
-#[cfg(test)]
-fn negated(node: &Json) -> bool {
-    node.get("negated").and_then(Json::as_bool).unwrap_or(false)
-}
-
-#[cfg(test)]
-fn op_neg_op(node: &Json) -> &str {
-    node.get("op").and_then(Json::as_str).unwrap_or("")
-}
-
-#[cfg(test)]
-fn eval_leaf(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
-    let t = node.get("type").and_then(Json::as_str).unwrap_or("");
-    let neg = negated(node);
-    let field = node.get("field").and_then(Json::as_str).unwrap_or("");
-
-    match t {
-        "literal" => node.get("value").and_then(Json::as_bool).unwrap_or(false),
-
-        "bool_field" => {
-            let result = resolve(field, req, ctx, response).is_some_and(|v| v.truthy());
-            result != neg
-        }
-
-        "exists" => {
-            let result = resolve(field, req, ctx, response).is_some_and(|v| v.truthy());
-            result != neg
-        }
-
-        "compare" => {
-            let actual = match resolve(field, req, ctx, response) {
-                Some(v) => v,
-                // Python evaluate_leaf parity: an unresolvable field is
-                // "not equal" — `!=`/`!~` ops are true, all others false,
-                // then the node's negated flag flips the outcome.
-                None => return matches!(op_neg_op(node), "!=" | "!~") != neg,
-            };
-            let op = node.get("op").and_then(Json::as_str).unwrap_or("");
-            let expected = node.get("value").cloned().unwrap_or(Json::Null);
-            if let (true, "contains", Some(e)) = (
-                corex_identity::principal::is_list_field(field),
-                op,
-                expected.as_str(),
-            ) {
-                return actual.as_str().split_whitespace().any(|t| t == e) != neg;
-            }
-            let result = compare(&actual, op, &expected);
-            match result {
-                Some(r) => r != neg,
-                None => neg,
-            }
-        }
-
-        "in_literals" => {
-            let actual = match resolve(field, req, ctx, response) {
-                Some(v) => v.as_str().into_owned(),
-                None => return neg,
-            };
-            let list = corex_identity::principal::is_list_field(field);
-            let hit = node
-                .get("values")
-                .and_then(Json::as_array)
-                .is_some_and(|vs| {
-                    vs.iter().any(|v| {
-                        if list {
-                            actual.split_whitespace().any(|t| json_eq(t, v))
-                        } else {
-                            json_eq(&actual, v)
-                        }
-                    })
-                });
-            hit != neg
-        }
-
-        "in_list" => {
-            let actual = match resolve(field, req, ctx, response) {
-                Some(v) => v,
-                None => return neg,
-            };
-            let list_type = node.get("list_type").and_then(Json::as_str).unwrap_or("");
-            let list_name = node.get("list_name").and_then(Json::as_str).unwrap_or("");
-            let hit = in_list(list_type, list_name, &actual, req, ctx);
-            hit != neg
-        }
-
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-fn json_eq(actual: &str, expected: &Json) -> bool {
-    match expected {
-        Json::String(s) => actual == s,
-        Json::Number(n) => actual == n.to_string(),
-        Json::Bool(b) => actual == b.to_string(),
-        _ => false,
-    }
-}
-
-/// Cached regex compilation for rule `~` / `!~` operators so patterns are
-/// compiled once instead of per-request.
-#[cfg(test)]
-fn cached_regex(pattern: &str) -> Option<Regex> {
-    use std::sync::OnceLock;
-    static CACHE: OnceLock<dashmap::DashMap<String, Option<Regex>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(dashmap::DashMap::new);
-    if let Some(entry) = cache.get(pattern) {
-        return entry.clone();
-    }
-    let compiled = regex_new(pattern).ok();
-    if cache.len() >= 2048 {
-        cache.clear();
-    }
-    cache.insert(pattern.to_string(), compiled.clone());
-    compiled
-}
-
-/// Cached CIDR parse for `in_net` so literals are not re-parsed per request.
-#[cfg(test)]
-fn cached_ipnet(cidr: &str) -> Option<ipnet::IpNet> {
-    use std::sync::OnceLock;
-    static CACHE: OnceLock<dashmap::DashMap<String, Option<ipnet::IpNet>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(dashmap::DashMap::new);
-    if let Some(entry) = cache.get(cidr) {
-        return *entry;
-    }
-    let compiled = cidr.parse::<ipnet::IpNet>().ok();
-    if cache.len() >= 2048 {
-        cache.clear();
-    }
-    cache.insert(cidr.to_string(), compiled);
-    compiled
-}
-
-/// Compare semantics from evaluate_leaf: bool/int/string dispatch on the
-/// EXPECTED value's JSON type. `None` = incomparable (caller applies neg).
-#[cfg(test)]
-fn compare(actual: &Val, op: &str, expected: &Json) -> Option<bool> {
-    match expected {
-        Json::Bool(b) => match op {
-            "=" => Some(actual.truthy() == *b),
-            "!=" => Some(actual.truthy() != *b),
-            _ => None,
-        },
-        Json::Number(n) => {
-            let a = actual.as_int()?;
-            let e = n.as_i64()?;
-            Some(match op {
-                "=" => a == e,
-                "!=" => a != e,
-                ">" => a > e,
-                "<" => a < e,
-                ">=" => a >= e,
-                "<=" => a <= e,
-                _ => return None,
-            })
-        }
-        _ => {
-            let a = actual.as_str();
-            let e = expected.as_str().unwrap_or_default();
-            Some(match op {
-                "=" => a == e,
-                "!=" => a != e,
-                "~" => cached_regex(e)?.is_match(&a),
-                "!~" => return cached_regex(e).map(|r| !r.is_match(&a)),
-                "contains" => a.contains(e),
-                "starts_with" => a.starts_with(e),
-                "ends_with" => a.ends_with(e),
-                // Network membership (haproxy `{ src <cidr> }` parity).
-                "in_net" => {
-                    let ip: std::net::IpAddr = a.parse().ok()?;
-                    cached_ipnet(e)?.contains(&ip)
-                }
-                _ => return None,
-            })
-        }
     }
 }
 
@@ -1112,50 +1031,40 @@ fn in_list(list_type: &str, list_name: &str, actual: &Val, req: &Request, ctx: &
 // expressed over NOTIFY fields + agent-side lookups.
 // ------------------------------------------------------------------
 
-fn bracket_reader(base: &str, key: &str) -> (Box<str>, Read) {
+fn bracket_reader(base: &str, key: &str) -> (Box<str>, Reader) {
     // Header names are lower-case on the wire.
     let lower = || key.to_ascii_lowercase().into();
     match base {
-        "http.request.headers" => (lower(), |key, req, _, response| {
-            req_header_last(req, key, response).map(Val::text)
-        }),
-        "http.request.cookies" => (key.into(), |key, req, _, response| {
-            cookie(req, key, response).map(Val::text)
-        }),
-        "http.request.uri.query" => (key.into(), |key, req, _, _| {
-            query_param(req, key).map(|v| Val::S(v.into()))
-        }),
-        "http.response.headers" => (lower(), |key, req, _, response| {
-            response.then(|| crate::modules::response_header(req, key))?.map(Val::S)
-        }),
+        "http.request.headers" => (lower(), Reader::Each(each_req_header)),
+        "http.request.cookies" => (key.into(), Reader::Each(each_cookie)),
+        "http.request.uri.query" => (key.into(), Reader::Each(each_query_param)),
+        "http.response.headers" => (lower(), Reader::Each(each_response_header)),
         // API Armor JWT claims — auth.claim_sub/iss/aud var parity.
-        "auth.claim" => (key.into(), |key, _, ctx, _| claim(ctx, key)),
-        _ => (key.into(), |_, _, _, _| None),
+        "auth.claim" => (key.into(), Reader::One(|key, _, ctx, _| claim(ctx, key))),
+        _ => (key.into(), Reader::One(|_, _, _, _| None)),
     }
 }
+
+/// `http.request.uri.path` as the client wrote it, for [`wants_raw_path`].
+const RAW_PATH: &str = "http.request.uri.path (raw)";
 
 /// How to read a field that has no key.
 fn reader(field: &str) -> Read {
     match field {
         "http.request.method" => |_, req, _, _| req.get("method").map(Val::text),
-        "http.request.uri.path" => |_, req, _, _| uri_path(req).map(Val::text),
+        "http.request.uri.path" => |_, req, _, _| normal_path(req).map(Val::S),
+        RAW_PATH => |_, req, _, _| uri_path(req).map(Val::text),
         "http.request.uri" => |_, req, _, _| req.get("uri").map(Val::text),
-        "http.request.full_uri" => |_, req, _, _| {
+        "http.request.full_uri" => |_, req, _, response| {
             Some(Val::S(Cow::Owned(format!(
                 "{}://{}{}",
-                req.get("scheme").unwrap_or("http"),
-                req.get("host").unwrap_or(""),
+                sent(req, "scheme", "scheme").unwrap_or("http"),
+                request_host(req, response).unwrap_or_default(),
                 req.get("uri").unwrap_or("/")
             ))))
         },
         "http.request.uri.query" => |_, req, _, _| uri_query(req).map(Val::text),
-        "http.host" => |_, req, _, _| req.get("host").map(Val::text),
-        "http.request.user_agent" => |_, req, _, response| {
-            req_header_last(req, "user-agent", response).map(Val::text)
-        },
-        "http.request.referer" => |_, req, _, response| {
-            req_header_last(req, "referer", response).map(Val::text)
-        },
+        "http.host" => |_, req, _, response| request_host(req, response).map(Val::S),
         "http.request.version" => |_, req, _, _| req.get("http-version").map(Val::text),
         "http.request.version_numeric" => |_, req, _, _| {
             let mut it = req.get("http-version")?.split('.');
@@ -1165,15 +1074,15 @@ fn reader(field: &str) -> Read {
 
         // TLS
         "http.request.tls" => |_, req, _, _| Some(Val::B(tls_on(req))),
-        "http.request.scheme" => |_, req, _, _| req.get("scheme").map(Val::text),
+        "http.request.scheme" => |_, req, _, _| sent(req, "scheme", "scheme").map(Val::text),
         "http.request.tls.cipher" => |_, req, _, _| var_of(req, "ssl_cipher").map(Val::text),
-        "http.request.tls.version" => |_, req, _, _| req.get("tls-version").map(Val::text),
-        "http.request.alpn" => |_, req, _, _| req.get("alpn").map(Val::text),
+        "http.request.tls.version" => |_, req, _, _| sent(req, "tls-version", "tls_version").map(Val::text),
+        "http.request.alpn" => |_, req, _, _| sent(req, "alpn", "alpn").map(Val::text),
         "http.request.ja4" => |_, req, _, _| req.get("ja4").map(Val::text),
-        "http.request.ja4t" => |_, req, _, _| req.get("ja4t").map(Val::text),
-        "http.request.ja4h" => |_, req, _, _| req.get("ja4h").map(Val::text),
-        "http.request.h2fp" => |_, req, _, _| req.get("h2-fp").map(Val::text),
-        "http.request.h3fp" => |_, req, _, _| req.get("h3-fp").map(Val::text),
+        "http.request.ja4t" => |_, req, _, _| sent(req, "ja4t", "ja4t").map(Val::text),
+        "http.request.ja4h" => |_, req, _, _| sent(req, "ja4h", "ja4h").map(Val::text),
+        "http.request.h2fp" => |_, req, _, _| sent(req, "h2-fp", "h2fp").map(Val::text),
+        "http.request.h3fp" => |_, req, _, _| sent(req, "h3-fp", "h3fp").map(Val::text),
 
         // Connection metadata derivable without the risk module
         "http.request.hour" => |_, _, _, _| Some(Val::I(chrono_free_hour())),
@@ -1191,16 +1100,16 @@ fn reader(field: &str) -> Read {
         },
         // risk_capture chain: h2→1; conn close→0; conn keep-alive→1;
         // HTTP/1.1→1; else 0.
-        "http.request.keep_alive" => |_, req, _, _| {
+        "http.request.keep_alive" => |_, req, _, response| {
             let ver = req.get("http-version").unwrap_or("1.1");
-            let conn = lowercase(header_last(req, "connection").unwrap_or_default());
+            let conn = lowercase(req_header_last(req, "connection", response).unwrap_or_default());
             Some(Val::B(
                 ver.contains('2')
                     || (!conn.contains("close")
                         && (conn.contains("keep-alive") || ver == "1.1")),
             ))
         },
-        "http.request.geo_lang_mismatch" => |_, req, ctx, _| geo_lang_mismatch(req, ctx).map(Val::B),
+        "http.request.geo_lang_mismatch" => |_, req, ctx, response| geo_lang_mismatch(req, ctx, response).map(Val::B),
         // risk_capture: geoip tz → approx UTC offset → client-local hour
         // outside 6..=23 → '1'; unknown tz → '0'.
         "http.request.geoip.timezone_mismatch" => |_, req, ctx, _| {
@@ -1419,6 +1328,21 @@ pub(crate) fn header_last<'r>(req: &'r Request, name: &str) -> Option<&'r str> {
     values?.last().map(Text::as_str)
 }
 
+/// The host that the request is for, as `$host` has it: in lower case, without
+/// port and final dot. Angie does not send it with a response.
+pub(crate) fn request_host(req: &Request, response: bool) -> Option<Cow<'_, str>> {
+    if let Some(host) = req.get("host").filter(|h| !h.is_empty()) {
+        return Some(host.into());
+    }
+    let host = req_header_last(req, "host", response)?;
+    let name = match host.rfind(':') {
+        Some(colon) if !host[colon..].contains(']') => &host[..colon],
+        _ => host,
+    };
+    let name = name.strip_suffix('.').unwrap_or(name);
+    Some(if name.bytes().any(|b| b.is_ascii_uppercase()) { name.to_ascii_lowercase().into() } else { name.into() })
+}
+
 /// Read a request header, handling `http-response` streams where `req.headers`
 /// holds response headers and original request headers live in `req-headers`.
 fn req_header_last<'r>(req: &'r Request, name: &str, response: bool) -> Option<&'r str> {
@@ -1447,48 +1371,85 @@ pub(crate) fn uri_query(req: &Request) -> Option<&str> {
     req.get("uri")?.split_once('?').map(|(_, q)| q)
 }
 
-fn query_param(req: &Request, key: &str) -> Option<String> {
-    uri_query(req)?
-        .split('&')
-        .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
-        .find(|(k, _)| {
-            !k.is_empty() && (if k.contains(['%', '+']) { url_decode(k) == key } else { *k == key })
-        })
-        .map(|(_, v)| url_decode(v))
+/// The path as Angie reads it to find the location: without escapes, empty
+/// segments and dot segments. Applications read it like that as well, so a rule
+/// for `/admin` has to see `//admin`, `/%61dmin` and `/x/../admin` as that.
+pub(crate) fn normal_path(req: &Request) -> Option<Cow<'_, str>> {
+    uri_path(req).map(normalize_path)
 }
 
-fn cookie<'r>(req: &'r Request, key: &str, response: bool) -> Option<&'r str> {
-    let parse = |h: &'r str| -> Option<&'r str> {
-        for part in h.split(';') {
-            let part = part.trim();
-            if let Some((k, v)) = part.split_once('=') {
-                if k.trim() == key {
-                    return Some(v.trim());
-                }
+fn normalize_path(raw: &str) -> Cow<'_, str> {
+    let raw = raw.split('#').next().unwrap_or("");
+    if !raw.contains('%') && !raw.contains("//") && !raw.contains("/.") {
+        return Cow::Borrowed(raw);
+    }
+    // A `+` is one in a path.
+    let path = if raw.contains('%') { percent_decode(raw, false) } else { raw.to_string() };
+    let mut parts: Vec<&str> = Vec::new();
+    let mut open = false; // ends in a slash
+    for part in path.split('/') {
+        open = matches!(part, "" | "." | "..");
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
             }
+            _ => parts.push(part),
         }
-        None
+    }
+    let mut out = String::with_capacity(path.len());
+    for part in &parts {
+        out.push('/');
+        out.push_str(part);
+    }
+    if open || out.is_empty() {
+        out.push('/');
+    }
+    Cow::Owned(out)
+}
+
+fn each_query_param(key: &str, req: &Request, _: bool, found: &mut dyn FnMut(&Val<'_>) -> bool) -> bool {
+    let pairs = uri_query(req).into_iter().flat_map(|q| q.split('&'));
+    pairs.map(|pair| pair.split_once('=').unwrap_or((pair, ""))).any(|(k, v)| {
+        !k.is_empty()
+            && (if k.contains(['%', '+']) { url_decode(k) == key } else { *k == *key })
+            && found(&Val::S(url_decode(v).into()))
+    })
+}
+
+/// The request's headers of this name; a response brings them in `req-headers`.
+fn req_headers<'r>(req: &'r Request, name: &'r str, response: bool) -> impl Iterator<Item = &'r str> {
+    let own = if response { None } else { req.headers.get(name) };
+    let carried = match req.fields.get("req-headers") {
+        Some(Value::Kvl(pairs)) if response => pairs.as_slice(),
+        _ => &[],
     };
-    if response {
-        if let Some(Value::Kvl(pairs)) = req.fields.get("req-headers") {
-            for (k, v) in pairs {
-                if k.eq_ignore_ascii_case("cookie") {
-                    if let Value::Str(s) = v {
-                        if let Some(found) = parse(s) {
-                            return Some(found);
-                        }
-                    }
-                }
-            }
-        }
-        return None;
+    let carried = carried.iter().filter_map(move |(k, v)| match v {
+        Value::Str(s) if k.eq_ignore_ascii_case(name) => Some(s.as_str()),
+        _ => None,
+    });
+    own.into_iter().flatten().map(Text::as_str).chain(carried)
+}
+
+fn each_req_header(name: &str, req: &Request, response: bool, found: &mut dyn FnMut(&Val<'_>) -> bool) -> bool {
+    req_headers(req, name, response).any(|v| found(&Val::text(v)))
+}
+
+fn each_response_header(name: &str, req: &Request, response: bool, found: &mut dyn FnMut(&Val<'_>) -> bool) -> bool {
+    if !response {
+        return false;
     }
-    for h in req.headers.get("cookie")? {
-        if let Some(found) = parse(h) {
-            return Some(found);
-        }
+    match req.headers.get(name) {
+        Some(values) if !values.is_empty() => values.iter().any(|v| found(&Val::text(v))),
+        _ => crate::modules::response_header(req, name).is_some_and(|v| found(&Val::S(v))),
     }
-    None
+}
+
+fn each_cookie(key: &str, req: &Request, response: bool, found: &mut dyn FnMut(&Val<'_>) -> bool) -> bool {
+    req_headers(req, "cookie", response)
+        .flat_map(|h| h.split(';'))
+        .filter_map(|part| part.split_once('='))
+        .any(|(k, v)| k.trim() == key && found(&Val::text(v.trim())))
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -1501,6 +1462,10 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 pub(crate) fn url_decode(s: &str) -> String {
+    percent_decode(s, true)
+}
+
+fn percent_decode(s: &str, plus_is_space: bool) -> String {
     let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
@@ -1512,7 +1477,7 @@ pub(crate) fn url_decode(s: &str) -> String {
                 continue;
             }
         }
-        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        out.push(if plus_is_space && b[i] == b'+' { b' ' } else { b[i] });
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -1520,7 +1485,14 @@ pub(crate) fn url_decode(s: &str) -> String {
 
 fn tls_on(req: &Request) -> bool {
     matches!(req.fields.get("tls"), Some(Value::Bool(true)))
-        || req.get("scheme") == Some("https")
+        || sent(req, "scheme", "scheme") == Some("https")
+}
+
+/// A field of the request. Angie does not send all of them again with the
+/// response: the generated config then has the value in a variable, on
+/// listeners with a response rule that reads it.
+fn sent<'r>(req: &'r Request, field: &str, var: &str) -> Option<&'r str> {
+    req.get(field).or_else(|| var_of(req, var).filter(|v| !v.is_empty()))
 }
 
 /// http or https, as the visitor sees it: a load balancer in front of Angie may
@@ -1541,7 +1513,7 @@ pub(crate) fn src_ip(req: &Request) -> Option<std::net::IpAddr> {
 /// risk_capture parity: '1' when geoip country is known AND the
 /// (lowercased) Accept-Language header doesn't contain it — including
 /// the country-known + header-absent case. Unknown/no geoip → '0'.
-fn geo_lang_mismatch(req: &Request, ctx: &RuleCtx<'_>) -> Option<bool> {
+fn geo_lang_mismatch(req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Option<bool> {
     let ip = src_ip(req)?;
     let country = ctx
         .geoip
@@ -1551,7 +1523,7 @@ fn geo_lang_mismatch(req: &Request, ctx: &RuleCtx<'_>) -> Option<bool> {
     if country.is_empty() {
         return Some(false);
     }
-    let alang = lowercase(header_last(req, "accept-language").unwrap_or_default());
+    let alang = lowercase(req_header_last(req, "accept-language", response).unwrap_or_default());
     Some(alang.is_empty() || !alang.contains(&country))
 }
 
@@ -1665,7 +1637,6 @@ mod tests {
             let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: Some(&gov), logic: Default::default() };
             let want = case["expect"].as_bool().unwrap();
             assert_eq!(eval_prepared(&case["ast"], &r, &c, false), want, "compiled: {name}");
-            assert_eq!(eval(&case["ast"], &r, &c, false), want, "interpreted: {name}");
             ran += 1;
         }
         assert!(ran >= 30, "only {ran} http cases ran");
@@ -1908,7 +1879,7 @@ mod tests {
             },
         ];
         let compiled = Rules::load(&rules).unwrap();
-        let (rule, hit) = RuleEngine::evaluate_compiled(&compiled, Some(1), &r, &c).unwrap();
+        let (rule, hit) = RuleEngine::evaluate_compiled(&compiled, Some(1), &r, &c, &mut |_| {}).unwrap();
         assert_eq!(rule.name, "match");
         assert!(matches!(hit, RuleHit::Block(451, _)));
         // response-phase rule is skipped at request time
@@ -1919,7 +1890,7 @@ mod tests {
             ..Default::default()
         }];
         let compiled_resp = Rules::load(&resp_rules).unwrap();
-        assert!(RuleEngine::evaluate_compiled(&compiled_resp, Some(1), &r, &c).is_none());
+        assert!(RuleEngine::evaluate_compiled(&compiled_resp, Some(1), &r, &c, &mut |_| {}).is_none());
     }
 
     #[test]
@@ -1932,7 +1903,6 @@ mod tests {
             for (op, value, want) in [("=", 404, true), ("=", 200, false), (">=", 400, true), ("<", 400, false)] {
                 let ast = json!({"type":"compare","field":"http.response.status_code","op":op,"value":value});
                 assert_eq!(eval_prepared(&ast, &r, &c, true), want, "compiled: {status:?} {op} {value}");
-                assert_eq!(eval(&ast, &r, &c, true), want, "interpreted: {status:?} {op} {value}");
             }
         }
     }
@@ -2001,7 +1971,7 @@ mod tests {
             ..Default::default()
         };
         let compiled_skip = Rules::load(&[skip_rule]).unwrap();
-        let (_, hit) = RuleEngine::evaluate_compiled(&compiled_skip, None, &r, &c).unwrap();
+        let (_, hit) = RuleEngine::evaluate_compiled(&compiled_skip, None, &r, &c, &mut |_| {}).unwrap();
         assert!(matches!(hit, RuleHit::Skip { ratelimit: false, waf: false, all: false }));
     }
 
@@ -2026,12 +1996,11 @@ mod tests {
         ] {
             let ast = json!({"type":"compare","field":format!("http.response.headers[\"{name}\"]"),"op":op,"value":value});
             assert_eq!(eval_prepared(&ast, &r, &c, true), want, "compiled: {name} {op} {value}");
-            assert_eq!(eval(&ast, &r, &c, true), want, "interpreted: {name} {op} {value}");
         }
     }
 
     #[test]
-    fn prepared_eval_matches_raw_for_invalid_and_edge_case_expressions() {
+    fn what_an_expression_that_is_not_valid_evaluates_to() {
         let (lists, geo) = ctx();
         let c = RuleCtx {
             lists: &lists,
@@ -2052,24 +2021,20 @@ mod tests {
             &[],
         );
         let cases = vec![
-            json!({"type":"compare","field":"http.request.method","op":"~","value":"(?=GET)"}),
-            json!({"type":"compare","field":"http.request.ja4","op":"!~","value":"(?=x)"}),
-            json!({"type":"compare","field":"http.request.ja4","op":"unknown","value":"x","negated":true}),
-            json!({"type":"compare","field":"http.request.method","op":"~","value":true}),
-            json!({"type":"compare","field":"http.request.version_numeric","op":">","value":1.5}),
-            json!({"type":"compare","field":"src-ip","op":"in_net","value":true}),
-            json!({"type":"not","child":{"type":"compare","field":"http.request.method","op":"~","value":"(?=GET)"}}),
-            json!({"type":"mystery","negated":true}),
-            json!({"type":"and"}),
-            json!({"type":"or","children":null}),
-            json!({"type":"not"}),
+            (json!({"type":"compare","field":"http.request.method","op":"~","value":"(?=GET)"}), false),
+            (json!({"type":"compare","field":"http.request.ja4","op":"!~","value":"(?=x)"}), true),
+            (json!({"type":"compare","field":"http.request.ja4","op":"unknown","value":"x","negated":true}), true),
+            (json!({"type":"compare","field":"http.request.method","op":"~","value":true}), false),
+            (json!({"type":"compare","field":"http.request.version_numeric","op":">","value":1.5}), false),
+            (json!({"type":"compare","field":"src-ip","op":"in_net","value":true}), false),
+            (json!({"type":"not","child":{"type":"compare","field":"http.request.method","op":"~","value":"(?=GET)"}}), true),
+            (json!({"type":"mystery","negated":true}), false),
+            (json!({"type":"and"}), false),
+            (json!({"type":"or","children":null}), false),
+            (json!({"type":"not"}), false),
         ];
-        for node in cases {
-            assert_eq!(
-                eval(&node, &r, &c, false),
-                eval_prepared(&node, &r, &c, false),
-                "{node}"
-            );
+        for (node, want) in cases {
+            assert_eq!(eval_prepared(&node, &r, &c, false), want, "{node}");
         }
         assert!(compile_ast(
             &json!({"type":"compare","field":"http.request.method","op":"~","value":"(?=GET)"})
@@ -2120,7 +2085,218 @@ mod tests {
             ..Default::default()
         };
         let compiled = Rules::load(&[rule]).unwrap();
-        assert!(RuleEngine::evaluate_compiled(&compiled, None, &r, &c).is_none());
+        assert!(RuleEngine::evaluate_compiled(&compiled, None, &r, &c, &mut |_| {}).is_none());
     }
 
+    /// Evaluates `(field, op, value)`, or a whole node, for one request.
+    fn holds(r: &Request, response: bool, ast: Json) -> bool {
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None, logic: Default::default() };
+        eval_prepared(&ast, r, &c, response)
+    }
+
+    fn cmp(field: &str, op: &str, value: impl Into<Json>) -> Json {
+        json!({"type":"compare","field":field,"op":op,"value":value.into()})
+    }
+
+    fn uri(uri: &str) -> Request {
+        req(&[("uri", Value::Str(uri.to_string().into()))], &[])
+    }
+
+    #[test]
+    fn the_path_is_the_one_that_applications_read() {
+        for (raw, want) in [
+            ("/admin", "/admin"),
+            ("/admin/?a=/../b", "/admin/"),
+            ("//admin", "/admin"),
+            ("/./admin", "/admin"),
+            ("/%61dmin", "/admin"),
+            ("/x/../admin", "/admin"),
+            ("/x/%2e%2e/admin", "/admin"),
+            ("/x%2f..%2Fadmin", "/admin"),
+            ("/../../admin//", "/admin/"),
+            ("/a/b/..", "/a/"),
+            ("/a/.", "/a/"),
+            ("/..", "/"),
+            ("/", "/"),
+            ("/.env", "/.env"),
+            ("/a..b/...", "/a..b/..."),
+            ("/a+b%20c", "/a+b c"),
+            ("/50%", "/50%"),
+            ("/a#/../b", "/a"),
+            ("", ""),
+        ] {
+            assert_eq!(normalize_path(raw.split('?').next().unwrap()), want, "{raw}");
+        }
+        let path = "http.request.uri.path";
+        for evasion in ["//admin/x", "/./admin/x", "/%61dmin/x", "/x/../admin/x", "/x/%2e%2e/admin/x"] {
+            let r = uri(evasion);
+            assert!(holds(&r, false, cmp(path, "starts_with", "/admin")), "{evasion}");
+            assert!(holds(&r, false, cmp(path, "~", "^/admin(/|$)")), "{evasion}");
+            assert!(!holds(&r, false, cmp(path, "!=", "/admin/x")), "{evasion}");
+        }
+        // Nor can a rule that lets something pass be borrowed.
+        assert!(!holds(&uri("/public/../admin"), false, cmp(path, "starts_with", "/public/")));
+        // A rule about the spelling itself still sees it.
+        let sneaky = uri("/x/%2e%2e//etc/../passwd");
+        for (op, value) in [("contains", ".."), ("contains", "%2e"), ("contains", "//"), ("~", r"\.\./"), ("~", "(?i)%2e")] {
+            assert!(holds(&sneaky, false, cmp(path, op, value)), "{op} {value}");
+            assert!(!holds(&uri("/x/etc.passwd"), false, cmp(path, op, value)), "{op} {value}");
+        }
+    }
+
+    #[test]
+    fn every_value_of_a_repeated_field_is_checked() {
+        let mut r = uri("/?cmd=ok&cmd=evil&debug&empty=");
+        r.headers.insert("x-tag".into(), vec!["ok".into(), "evil".into(), "ok".into()]);
+        r.headers.insert("x-empty".into(), vec!["".into()]);
+        r.headers.insert("user-agent".into(), vec!["sqlmap".into(), "Mozilla".into()]);
+        r.headers.insert("cookie".into(), vec!["role=user; role=evil".into(), "role=user".into()]);
+        for field in [
+            r#"http.request.uri.query["cmd"]"#,
+            r#"http.request.headers["X-Tag"]"#,
+            r#"http.request.cookies["role"]"#,
+        ] {
+            assert!(holds(&r, false, cmp(field, "=", "evil")), "{field}");
+            assert!(holds(&r, false, cmp(field, "~", "^ev")), "{field}");
+            assert!(holds(&r, false, json!({"type":"in_literals","field":field,"values":["evil"]})), "{field}");
+            assert!(!holds(&r, false, json!({"type":"in_literals","field":field,"values":["evil"],"negated":true})), "{field}");
+            // "Is not" holds if none of them is.
+            assert!(!holds(&r, false, cmp(field, "!=", "evil")), "{field}");
+            assert!(!holds(&r, false, cmp(field, "!~", "^ev")), "{field}");
+            assert!(holds(&r, false, cmp(field, "!=", "absent")), "{field}");
+        }
+        assert!(holds(&r, false, cmp("http.request.user_agent", "contains", "sqlmap")));
+
+        // What is sent without a value was sent.
+        let exists = |field: &str| json!({"type":"exists","field":field});
+        for (field, want) in [
+            (r#"http.request.uri.query["debug"]"#, true),
+            (r#"http.request.uri.query["empty"]"#, true),
+            (r#"http.request.uri.query["other"]"#, false),
+            (r#"http.request.headers["x-empty"]"#, true),
+            (r#"http.request.headers["x-other"]"#, false),
+            ("crowdsec.scenario", false),
+            ("bot.slug", false),
+        ] {
+            assert_eq!(holds(&r, false, exists(field)), want, "{field}");
+        }
+
+        // The same request, as its response brings it back.
+        let pair = |k: &str, v: &str| (k.to_string().into(), Value::Str(v.to_string().into()));
+        let sent = vec![pair("X-Tag", "evil"), pair("X-Tag", "ok"), pair("Cookie", "role=evil"), pair("Cookie", "role=user")];
+        for (sent, host) in [
+            ("Shop.Example", "shop.example"),
+            ("shop.example:8443", "shop.example"),
+            ("shop.example.", "shop.example"),
+            ("[2001:DB8::1]:8443", "[2001:db8::1]"),
+            ("[2001:db8::1]", "[2001:db8::1]"),
+        ] {
+            let resp = req(&[("req-headers", Value::Kvl(vec![pair("Host", sent)])), ("uri", Value::Str("/a".into()))], &[]);
+            assert!(holds(&resp, true, cmp("http.host", "=", host)), "{sent}");
+            assert!(holds(&resp, true, cmp("http.request.full_uri", "=", format!("http://{host}/a").as_str())), "{sent}");
+        }
+        let vars = |scheme: &str, alpn: &str| Value::Kvl(vec![pair("scheme", scheme), pair("alpn", alpn)]);
+        let resp = req(&[("vars", vars("https", "h2")), ("uri", Value::Str("/a".into()))], &[]);
+        for (ast, want) in [
+            (cmp("http.request.scheme", "=", "https"), true),
+            (json!({"type":"bool_field","field":"http.request.tls"}), true),
+            (cmp("http.request.full_uri", "starts_with", "https://"), true),
+            (cmp("http.request.alpn", "=", "h2"), true),
+            (exists("http.request.ja4h"), false),
+        ] {
+            assert_eq!(holds(&resp, true, ast.clone()), want, "{ast}");
+        }
+        let resp = req(&[("vars", vars("http", ""))], &[]);
+        assert!(!holds(&resp, true, json!({"type":"bool_field","field":"http.request.tls"})));
+        assert!(!holds(&resp, true, exists("http.request.alpn")));
+
+        // Not the header of the same name that the response has.
+        let mut resp = req(&[("req-headers", Value::Kvl(vec![pair("Connection", "close")]))], &[]);
+        resp.headers.insert("connection".into(), vec!["keep-alive".into()]);
+        assert!(!holds(&resp, true, json!({"type":"bool_field","field":"http.request.keep_alive"})));
+
+        let mut resp = req(&[("req-headers", Value::Kvl(sent))], &[]);
+        resp.headers.insert("x-leak".into(), vec!["secret".into(), "no".into()]);
+        assert!(holds(&resp, true, cmp(r#"http.request.headers["x-tag"]"#, "=", "evil")));
+        assert!(holds(&resp, true, cmp(r#"http.request.cookies["role"]"#, "=", "evil")));
+        assert!(holds(&resp, true, cmp(r#"http.response.headers["X-Leak"]"#, "=", "secret")));
+        assert!(!holds(&resp, false, cmp(r#"http.response.headers["X-Leak"]"#, "=", "secret")));
+    }
+
+    #[test]
+    fn addresses_are_compared_as_networks() {
+        let src = |ip: &str| req(&[("src-ip", Value::Str(ip.to_string().into()))], &[]);
+        let listed = |values: Json| json!({"type":"in_literals","field":"ip.src","values":values});
+        let nets = listed(json!(["10.0.0.0/8", "192.0.2.7", "2001:DB8::/32"]));
+        for (ip, want) in [("10.1.2.3", true), ("192.0.2.7", true), ("192.0.2.8", false), ("2001:db8::1", true), ("2001:db9::1", false)] {
+            assert_eq!(holds(&src(ip), false, nets.clone()), want, "{ip}");
+            let mut not = nets.clone();
+            not["negated"] = true.into();
+            assert_eq!(holds(&src(ip), false, not), !want, "{ip}");
+        }
+        assert!(holds(&src("10.1.2.3"), false, cmp("ip.src", "=", "10.0.0.0/8")));
+        assert!(!holds(&src("10.1.2.3"), false, cmp("ip.src", "!=", "10.0.0.0/8")));
+        assert!(holds(&src("11.1.2.3"), false, cmp("ip.src", "!=", "10.0.0.0/8")));
+        assert!(holds(&src("2001:db8::1"), false, cmp("ip.src", "=", "2001:0DB8:0::1")));
+        assert!(holds(&src("10.1.2.3"), false, cmp("ip.src", "starts_with", "10.1.")));
+        // Without an address there is nothing to be in or out of.
+        assert!(!holds(&uri("/"), false, nets));
+        assert!(holds(&uri("/"), false, cmp("ip.src", "!=", "10.0.0.0/8")));
+    }
+
+    #[test]
+    fn values_match_in_the_spelling_that_people_use() {
+        assert_eq!(spelled_for("ip.geoip.asnum", "AS13335"), "13335");
+        assert_eq!(spelled_for("ip.geoip.asnum", "as13335"), "13335");
+        assert_eq!(spelled_for("ip.geoip.asnum", "13335"), "13335");
+        assert_eq!(spelled_for("ip.geoip.asnum", "é1"), "é1");
+        assert_eq!(spelled_for("ip.geoip.country", "us"), "US");
+        let r = req(&[("host", Value::Str("example.com".into())), ("method", Value::Str("POST".into()))], &[]);
+        assert!(holds(&r, false, cmp("http.host", "=", "Example.COM")));
+        assert!(holds(&r, false, cmp("http.host", "ends_with", ".COM")));
+        assert!(holds(&r, false, json!({"type":"in_literals","field":"http.request.method","values":["post"]})));
+        // Coordinates are text with a fraction.
+        let there = |v: &str| Val::S(v.to_string().into()).cmp_int(37);
+        assert_eq!(there("37.7749"), Some(Ordering::Greater));
+        assert_eq!(there("-122.4"), Some(Ordering::Less));
+        assert_eq!(there("37"), Some(Ordering::Equal));
+        assert_eq!((there("inf"), there("x"), there("")), (None, None, None));
+    }
+
+    #[test]
+    fn patterns_of_a_list_match_the_path_and_its_spelling() {
+        let bundle: crate::config::PolicyBundle = serde_json::from_value(json!({"lists": {
+            "bad": {"kind": "pattern", "entries": ["^/admin", r"\.\./", "%00", "^/x/"]},
+        }}))
+        .unwrap();
+        let (lists, geo) = (Lists::load(&bundle), GeoIp::load(&Default::default()));
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None, logic: Default::default() };
+        let ast = json!({"type":"in_list","field":"http.request.uri.path","list_type":"pattern","list_name":"bad"});
+        for (path, want) in [
+            ("//admin", true), ("/a/../b", true), ("/a%00", true), ("/a", false),
+            // `^/x/` is about the path, which this is not.
+            ("/x/%2e%2e/b", false),
+        ] {
+            assert_eq!(eval_prepared(&ast, &uri(path), &c, false), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_rule_that_logs_does_not_end_the_search() {
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None, logic: Default::default() };
+        let rules: Vec<SecurityRuleCfg> = serde_json::from_value(json!([
+            {"name": "watch", "enabled": true, "priority": 0, "action": "log", "expression_ast": cmp("http.request.uri.path", "=", "/a")},
+            {"name": "not this", "enabled": true, "priority": 1, "action": "log", "expression_ast": cmp("http.request.uri.path", "=", "/b")},
+            {"name": "stop", "enabled": true, "priority": 2, "action": "block", "expression_ast": {"type":"literal","value":true}},
+            {"name": "too late", "enabled": true, "priority": 3, "action": "log", "expression_ast": {"type":"literal","value":true}},
+        ]))
+        .unwrap();
+        let mut logged = Vec::new();
+        let rules = Rules::load(&rules).unwrap();
+        let hit = RuleEngine::evaluate_compiled(&rules, None, &uri("/a"), &c, &mut |r| logged.push(r.name.clone()));
+        assert_eq!(hit.unwrap().0.name, "stop");
+        assert_eq!(logged, ["watch"]);
+    }
 }

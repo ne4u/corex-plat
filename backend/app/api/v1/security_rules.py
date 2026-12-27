@@ -10,7 +10,7 @@ from ...schemas.security_rules import (
     SecurityRuleValidateRequest,
     SecurityRuleValidateResponse,
 )
-from ...services.security_rules import parse_expression, reorder_rules, translate, validate_expression
+from ...services.security_rules import check_rule, reorder_rules, validate_expression
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
 router = APIRouter()
@@ -33,8 +33,7 @@ def create_security_rule(
     _=Depends(rate_limit),
 ):
     try:
-        ast = parse_expression(r.expression)
-        translate(ast, db)
+        ast = check_rule(r.expression, r.action, db)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     max_priority = db.query(SecurityRule).order_by(SecurityRule.priority.desc()).first()
@@ -80,11 +79,13 @@ def update_security_rule(
     if not obj:
         raise HTTPException(status_code=404, detail="Security rule not found")
     data = r_in.model_dump(exclude_unset=True)
-    if "expression" in data and data["expression"] is not None:
+    # The form sends all of it. What was saved before must not block another
+    # change, such as turning the rule off.
+    expression = data.get("expression") or obj.expression
+    action = data.get("action") or obj.action
+    if (expression, action) != (obj.expression, obj.action):
         try:
-            ast = parse_expression(data["expression"])
-            translate(ast, db)
-            data["expression_ast"] = ast
+            data["expression_ast"] = check_rule(expression, action, db)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
     for k, v in data.items():

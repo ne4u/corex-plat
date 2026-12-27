@@ -1357,7 +1357,8 @@
       "skipRules": "Salta regole rimanenti",
       "skipRulesRatelimit": "Salta regole + rate limiting",
       "skipRulesWaf": "Salta regole + WAF",
-      "skipAll": "Salta tutto (regole + rate limit + WAF)"
+      "skipAll": "Salta tutto (regole + rate limit + WAF)",
+      "log": "Solo registrazione"
     },
     "modal": {
       "editTitle": "Modifica Regola di Sicurezza",

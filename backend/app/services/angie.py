@@ -1941,6 +1941,9 @@ class _GenCtx:
         self._xngin_tap_body_max: str = "4k"
         # Leak-watch scope: None when off, empty set for every listener.
         self._xngin_leak_ids: set[int] | None = None
+        self._xngin_waf_skip_ids: set[int] = set()
+        # listener id → what its response rules read of the request
+        self._xngin_response_vars: dict[int, set[tuple[str, str]]] = {}
         self._xngin_leak_max: int = 0
         # backend id → the largest body a response transform changes there
         self._xngin_transform_max: dict[int, int] = {}
@@ -1954,7 +1957,12 @@ class _GenCtx:
         from app.models.security import SecurityRule
         from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
         from app.services.resp_transform import HELD_BODY_MAX, _matches_backend, makes_tokens
-        from app.services.security_rules import expression_ast_checks_user, expression_ast_is_response
+        from app.services.security_rules import (
+            WAF_SKIPPING_ACTIONS,
+            expression_ast_checks_user,
+            expression_ast_is_response,
+            response_vars,
+        )
         from app.services.waf_directives import has_waf_for_listener
 
         body_ids: set[int] = set()
@@ -2040,6 +2048,9 @@ class _GenCtx:
 
         sec_rules = db.query(SecurityRule).filter(SecurityRule.enabled.is_(True)).all()
         user_rules = [rule for rule in sec_rules if expression_ast_checks_user(rule.expression_ast)]
+        for rule in sec_rules:
+            if rule.action in WAF_SKIPPING_ACTIONS and not expression_ast_is_response(rule.expression_ast):
+                self._xngin_waf_skip_ids.update(rule.listener_ids or listener_backends)
         resp_sec_by_listener: dict[int, bool] = {}
         for rule in sec_rules:
             if not expression_ast_is_response(rule.expression_ast):
@@ -2050,6 +2061,7 @@ class _GenCtx:
             ]
             for listener in targets:
                 resp_sec_by_listener[listener.id] = True
+                self._xngin_response_vars.setdefault(listener.id, set()).update(response_vars(rule.expression_ast))
 
         rate_limits = db.query(RateLimit).filter(RateLimit.enabled.is_(True)).all()
         try:
@@ -2172,6 +2184,14 @@ class _GenCtx:
     def listener_is_governed(self, listener: Listener) -> bool:
         """Whether it can route a request that needs an agent credential."""
         return listener.id in self._xngin_governed_ids
+
+    def listener_may_skip_waf(self, listener: Listener) -> bool:
+        """Whether a security rule can let requests past the WAF there."""
+        return listener.id in self._xngin_waf_skip_ids
+
+    def listener_response_vars(self, listener: Listener) -> list[tuple[str, str]]:
+        """Names and values that its response rules need of the request."""
+        return sorted(self._xngin_response_vars.get(listener.id, ()))
 
     def listener_has_user_rules(self, listener: Listener) -> bool:
         """Whether business-logic or security rules decide there what a user
@@ -4267,14 +4287,16 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # replaces the server-level xngin_var list (merge semantics).
     if (listener.options or {}).get("api_armor"):
         ctx.cur_listener_vars.append('xngin_var     api_armor    "1";')
+    for var, value in ctx.listener_response_vars(listener):
+        ctx.cur_listener_vars.append(f'xngin_var     {var}  "{value}";')
     lines += [
         "xngin_enable  on;",
         "xngin_group   policy;",
         *_fail_open_lines(listener, db, ctx),
-        # IP-scoped verdict cache — matches policy-agent cache-drop keys
-        # (raw $binary_remote_addr). Rate-limit / reputation denies opt in
-        # via Verdict.cache_ttl; allows with vars stay uncached.
-        "xngin_cache_key  $binary_remote_addr;",
+        # Verdicts are kept per client and listener. The agent only marks
+        # denies of rate limits that count everything a client does on this
+        # listener (Verdict.cache_ttl): they must not hold on another one.
+        f'xngin_cache_key  "$binary_remote_addr:{listener.id}";',
     ]
     lines += _fingerprint_inspect_lines(db, has_tls, listen_line)
     if not any(_directive(line) == "xngin_timeout" for line in listener_section_opts) and (
@@ -4301,9 +4323,11 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         # detokenize) and held response transforms fit; SDK body_stream
         # still chunks the XNAP frames. Defaults are 64k.
         lines.append(f"xngin_body_max  {INSPECTED_BODY_MAX // 1024**2}m;")
-        if allows_large_bodies(waf_rules_for_listener(db, listener.id, index=ctx.waf_index)):
+        waf_rules = waf_rules_for_listener(db, listener.id, index=ctx.waf_index)
+        if allows_large_bodies(waf_rules) or (waf_rules and ctx.listener_may_skip_waf(listener)):
             # The agent decides on the start of a longer body; the default is
-            # to answer 413 without asking it.
+            # to answer 413 without asking it. It does so itself unless the
+            # WAF rule allows them, or a security rule skips the WAF.
             lines.append("xngin_body_uninspectable  pass;")
     if ctx.listener_needs_response_hook(listener):
         lines.append("xngin_response  on;")
@@ -4707,8 +4731,7 @@ def generate_xngin_http() -> str:
     """http-context xngin globals: verdict cache + shared ban stores.
 
     `xngin_cache_zone` is required for agent `cache-ttl` verdicts to stick.
-    Cache keys are `$binary_remote_addr` (set per listener) so a ban-ip /
-    cache-drop can evict by the same raw bytes the agent pushes.
+    Its keys are set per listener.
     Shared ban zones keep CONTROL bans coherent across workers (Compose HA).
     """
     return "\n".join([

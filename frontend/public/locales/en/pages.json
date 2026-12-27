@@ -1788,7 +1788,8 @@
       "skipRules": "Skip remaining rules",
       "skipRulesRatelimit": "Skip rules + rate limiting",
       "skipRulesWaf": "Skip rules + WAF",
-      "skipAll": "Skip all (rules + rate limit + WAF)"
+      "skipAll": "Skip all (rules + rate limit + WAF)",
+      "log": "Log only"
     },
     "modal": {
       "editTitle": "Edit Security Rule",

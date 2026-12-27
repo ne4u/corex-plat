@@ -1357,7 +1357,8 @@
       "skipRules": "나머지 규칙 건너뛰기",
       "skipRulesRatelimit": "규칙 + 레이트 제한 건너뛰기",
       "skipRulesWaf": "규칙 + WAF 건너뛰기",
-      "skipAll": "모두 건너뛰기 (규칙 + 레이트 제한 + WAF)"
+      "skipAll": "모두 건너뛰기 (규칙 + 레이트 제한 + WAF)",
+      "log": "기록만"
     },
     "modal": {
       "editTitle": "보안 규칙 편집",

@@ -85,7 +85,9 @@ def _tokenize(text: str) -> list[Token]:
             j = i + 1
             buf = []
             while j < n:
-                if text[j] == "\\" and j + 1 < n:
+                # Before anything else a backslash stands for itself, so that a
+                # pattern such as "\d+\.php" is what it looks like.
+                if text[j] == "\\" and j + 1 < n and text[j + 1] in "\\\"'":
                     buf.append(text[j + 1])
                     j += 2
                     continue
