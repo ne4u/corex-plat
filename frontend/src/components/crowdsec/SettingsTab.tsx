@@ -33,6 +33,9 @@ const withScheme = (url: string) => {
   return !own || own.includes('://') ? own : `http://${own}`
 }
 
+/** The same server with and without a slash at the end. */
+const plain = (url: string) => url.replace(/\/+$/, '')
+
 function Card({ title, text, children }: { title: string; text: string; children: ReactNode }) {
   return (
     <section className="space-y-4 rounded-lg border border-border bg-card p-4 shadow-sm">
@@ -118,9 +121,13 @@ export default function SettingsTab({ saved, onSave }: { saved: CrowdsecSettings
   const change = (part: Partial<Draft>) => { setError(''); setDraft((old) => ({ ...old, ...part })) }
   const changed = JSON.stringify(draft) !== JSON.stringify(draftOf(saved))
   const has = (key: Key, configured: boolean) => (key === '' ? configured : key !== null)
+  const url = plain(withScheme(draft.url))
+  // The saved key is only sent to the saved address.
+  const elsewhere = saved.api_key_configured && !!url && url !== plain(saved.lapi_url)
 
   const problem = () => {
     if (draft.enabled && !draft.url.trim()) return 'url'
+    if (elsewhere && draft.key === '') return 'keyAgain'
     if (draft.enabled && !has(draft.key, saved.api_key_configured)) return 'key'
     if (draft.scopes.length === 0) return 'scopes'
     return draft.cti && !has(draft.ctiKey, saved.cti_api_key_configured) ? 'ctiKey' : null
@@ -129,7 +136,7 @@ export default function SettingsTab({ saved, onSave }: { saved: CrowdsecSettings
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     const wrong = problem()
-    if (wrong) return setError(t(`pages:crowdsec.errors.${wrong}`))
+    if (wrong) return setError(t(wrong === 'keyAgain' ? 'pages:crowdsec.problems.keyAgain' : `pages:crowdsec.errors.${wrong}`))
     setSaving(true)
     setError('')
     try {
@@ -153,7 +160,7 @@ export default function SettingsTab({ saved, onSave }: { saved: CrowdsecSettings
           <Field label={t('pages:crowdsec.settings.url')} htmlFor={`${id}-url`} hint={t('pages:crowdsec.settings.urlHint')}>
             <input id={`${id}-url`} type="text" className="input" dir="ltr" autoComplete="off" spellCheck={false} placeholder="http://crowdsec:8080" value={draft.url} onChange={(e) => change({ url: e.target.value })} onBlur={() => draft.url !== withScheme(draft.url) && change({ url: withScheme(draft.url) })} />
           </Field>
-          <KeyField label={t('pages:crowdsec.settings.key')} saved={saved.api_key_configured} value={draft.key} onChange={(key) => change({ key })}>
+          <KeyField label={t('pages:crowdsec.settings.key')} saved={saved.api_key_configured && !elsewhere} value={draft.key} onChange={(key) => change({ key })}>
             {t('pages:crowdsec.settings.keyHint')} <code dir="ltr" className="whitespace-nowrap rounded bg-muted px-1 py-0.5">cscli bouncers add corex</code>
           </KeyField>
         </div>

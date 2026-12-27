@@ -84,11 +84,15 @@ def _check_update(db: Session, patch: dict[str, Any]) -> None:
         raise ValueError(error)
     if patch.get("scopes") is not None and not any(str(x).strip() for x in patch["scopes"]):
         raise ValueError("Choose at least one kind of decision")
+    key = patch.get("api_key")
+    keeps_key = cur["api_key_configured"] and (key is None or key == SECRET_MASK)
+    # Whoever may change the address could have the agents send the saved key to
+    # their own server. Also refused after the address was cleared.
+    if keeps_key and patch.get("lapi_url") is not None and url and not _urls_match(url, cur["lapi_url"]):
+        raise ValueError("Enter the bouncer API key again. The saved one is only sent to the saved LAPI URL")
     if not (cur["enabled"] if patch.get("enabled") is None else patch["enabled"]):
         return
-    key = patch.get("api_key")
-    has_key = cur["api_key_configured"] if key is None or key == SECRET_MASK else bool(key)
-    if not url or not has_key:
+    if not url or not (keeps_key or (key and key != SECRET_MASK)):
         raise ValueError("CrowdSec needs the LAPI URL and a bouncer API key before it can be turned on")
 
 
@@ -195,7 +199,11 @@ def test_lapi(
 
 
 def _is_decision_list(resp: httpx.Response) -> bool:
-    """LAPI answers a list, or ``null`` when there is no decision."""
+    """LAPI answers 200 with a list, or with ``null`` when there is no decision.
+
+    A 404 is its answer to a path that it does not know, such as with a ``/v1``
+    too many in the URL. The agent could not load anything from there.
+    """
     try:
         data = resp.json()
     except ValueError:

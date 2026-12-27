@@ -87,6 +87,28 @@ class TestSettings:
         off = client.put(SETTINGS, json={"api_key": "", "enabled": False})
         assert off.status_code == 200 and off.json()["api_key_configured"] is False
 
+    @pytest.mark.parametrize("kept", [{}, {"api_key": "********"}])
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_the_saved_key_does_not_move_to_another_server(self, client, db, enabled, kept):
+        client.put(SETTINGS, json={**READY, "enabled": enabled})
+        refused = client.put(SETTINGS, json={"lapi_url": "http://elsewhere:8080", **kept})
+        assert refused.status_code == 400 and "key again" in refused.json()["detail"]
+        # The same server, written differently.
+        assert client.put(SETTINGS, json={"lapi_url": " http://crowdsec:8080/ ", **kept}).status_code == 200
+        # Not by way of no address either.
+        assert client.put(SETTINGS, json={"lapi_url": "", "enabled": False}).status_code == 200
+        assert client.put(SETTINGS, json={"lapi_url": "http://elsewhere:8080", **kept}).status_code == 400
+        assert client.get(SETTINGS).json()["lapi_url"] == ""
+
+        moved = client.put(SETTINGS, json={"lapi_url": "http://elsewhere:8080", "api_key": "other", "enabled": True})
+        assert moved.status_code == 200
+        assert _crowdsec(db)["api_key"] == "other"
+
+    def test_the_address_can_change_once_the_key_is_gone(self, client):
+        client.put(SETTINGS, json=READY)
+        moved = client.put(SETTINGS, json={"lapi_url": "http://elsewhere:8080", "api_key": ""})
+        assert moved.status_code == 200 and moved.json()["api_key_configured"] is False
+
 
 class TestConnection:
     @pytest.mark.parametrize(
@@ -98,6 +120,8 @@ class TestConnection:
             ({"status_code": 200, "text": "<html>"}, False, "notLapi"),
             ({"status_code": 200, "json": {"hello": 1}}, False, "notLapi"),
             ({"status_code": 404, "text": ""}, False, "notLapi"),
+            # LAPI itself, asked for a path that it does not have.
+            ({"status_code": 404, "json": {"message": "Page or Method not found"}}, False, "notLapi"),
             ({"status_code": 403, "json": {"message": "access forbidden"}}, False, "key"),
             ({"error": httpx.ConnectError("refused")}, False, "unreachable"),
             ({"error": httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] x")}, False, "certificate"),
@@ -154,8 +178,10 @@ class TestLiveState:
         assert asked == ["/debug/crowdsec?q=a%26type%3Dx%2Fb&type=ban", "/debug/crowdsec"]
 
     def test_status_leaves_the_decisions_out(self, client, monkeypatch):
-        monkeypatch.setattr(crowdsec_api, "_agent_get", lambda _: dict(self.AGENT))
+        asked = []
+        monkeypatch.setattr(crowdsec_api, "_agent_get", lambda path: asked.append(path) or dict(self.AGENT))
         got = client.get("/api/v1/crowdsec/status").json()
+        assert asked == ["/debug/crowdsec?decisions=0"]
         assert "decisions" not in got and got["decision_counts"]["total"] == 9
 
     def test_an_agent_that_is_down(self, client, monkeypatch):

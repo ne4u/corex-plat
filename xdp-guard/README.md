@@ -91,6 +91,8 @@ CIDR mode, and:
 - A decision that is deleted in CrowdSec leaves the kernel with the next update,
   within about 10 seconds. One that runs out leaves within the next 30 seconds,
   also while CrowdSec cannot be reached.
+- After a change of the LAPI address, key or kinds of decisions, none are dropped
+  until the first update with the new settings has succeeded.
 - Captcha and other decisions are never dropped. Use a security rule for them.
 - A dropped address reaches no rule and no log, so *Allow* in a security rule does
   not help it. Put exceptions under *Never drop these addresses*.

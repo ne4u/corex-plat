@@ -270,6 +270,23 @@ describe('CrowdSec settings', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
   })
 
+  it('asks for the key again if the address changes', async () => {
+    setup({ tab: 'settings' })
+    const address = await screen.findByLabelText('Address of the Local API')
+    const key = screen.getByLabelText('Bouncer key')
+    await userEvent.type(address, '/')
+    expect(key).toHaveAttribute('placeholder', 'Saved. Type to replace it.')
+    await userEvent.clear(address)
+    await userEvent.type(address, 'http://elsewhere:8080')
+    expect(key).toHaveAttribute('placeholder', '')
+    await save()
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter the key again.')
+    expect(api.crowdsec.settings.update).not.toHaveBeenCalled()
+    await userEvent.type(key, 'other')
+    await save()
+    await waitFor(() => expect(api.crowdsec.settings.update).toHaveBeenCalledWith(expect.objectContaining({ lapi_url: 'http://elsewhere:8080', api_key: 'other' })))
+  })
+
   it('removes a key only when asked to', async () => {
     setup({ settings: { enabled: false }, tab: 'settings' })
     await click('Remove: Bouncer key')

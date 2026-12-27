@@ -140,7 +140,8 @@ def crowdsec_status(
     __=Depends(_require_crowdsec_feature),
 ) -> dict[str, Any]:
     """How the policy agent is doing. The decisions have an endpoint of their own."""
-    return {key: value for key, value in _live().items() if key != "decisions"}
+    # An agent that does not know the parameter sends them all the same.
+    return {key: value for key, value in _live({"decisions": "0"}).items() if key != "decisions"}
 
 
 @router.get("/crowdsec/decisions")

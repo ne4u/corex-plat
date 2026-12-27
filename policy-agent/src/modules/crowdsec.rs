@@ -113,6 +113,8 @@ pub struct Search {
     pub text: String,
     /// Only this type, unless empty.
     pub decision_type: String,
+    /// List none, for those who only want the state.
+    pub state_only: bool,
 }
 
 impl Search {
@@ -124,6 +126,7 @@ impl Search {
                 match &*key {
                     "q" => out.text = value.trim().to_lowercase(),
                     "type" => out.decision_type = value.trim().to_lowercase(),
+                    "decisions" => out.state_only = value == "0",
                     _ => {}
                 }
             }
@@ -692,7 +695,10 @@ impl CrowdsecEngine {
             *by_origin.entry(&e.origin).or_default() += 1;
         }
         let ip = search.text.parse().ok();
-        let mut found: Vec<_> = running.iter().filter(|d| search.finds(d, ip)).collect();
+        let mut found: Vec<_> = running
+            .iter()
+            .filter(|d| !search.state_only && search.finds(d, ip))
+            .collect();
         // Lists are long. What was found on this site would get lost in them.
         found.sort_by_key(|d| d.is_shared());
         let decisions: Vec<_> = found
@@ -1042,6 +1048,9 @@ mod tests {
         assert_eq!(find("q=crowdsecurity%2Fssh").0, [701]);
         assert_eq!(find("type=throttle").1, 0);
         assert_eq!(find("q=%zz").1, 0);
+        // The state alone still counts them all.
+        assert_eq!(find("decisions=0"), (vec![], 0, 602));
+        assert_eq!(find("decisions=1").1, 602);
     }
 
     #[tokio::test]
