@@ -75,7 +75,7 @@ describe('the list', () => {
     expect(await row('Links')).toHaveTextContent('Replaces a.bwith nothing Allup to 5 MBshop')
     expect(await row('Banner')).toHaveTextContent(`Inserts ${'x'.repeat(120)}…at the end of the page`)
     expect(await row('Note')).toHaveTextContent('Inserts hiafter <footer>')
-    expect(await row('Old')).toHaveTextContent('This does nothing: lookahead is not supported')
+    expect(await row('Old')).toHaveTextContent('This does not work as it is set: lookahead is not supported')
   })
 
   it('says when there is nothing, and when it cannot be loaded', async () => {

@@ -719,6 +719,24 @@ def test_an_update_is_checked_together_with_the_rest(db):
     assert update_response_transform(db, rt.id, ResponseTransformUpdate(find_regex="y")).find_regex == "y"
 
 
+@pytest.mark.parametrize("size", [-1, 0, 16 * 1024 * 1024 + 1])
+def test_a_size_that_the_gateway_cannot_keep_is_refused(db, size):
+    rule = {"name": "a", "transform_type": "replace", "find_regex": "a", "replace_string": "b"}
+    with pytest.raises(ValueError, match="max_body_size must be from 1 to 16777216 bytes"):
+        ResponseTransformCreate(**rule, max_body_size=size)
+    with pytest.raises(ValueError, match="max_body_size must be"):
+        ResponseTransformUpdate(max_body_size=size)
+    assert ResponseTransformCreate(**rule, max_body_size=16 * 1024 * 1024).max_body_size == 16 * 1024 * 1024
+
+
+@pytest.mark.parametrize(("size", "sent"), [(-1, 1048576), (0, 1048576), (50 * 1024 * 1024, 16 * 1024 * 1024)])
+def test_the_agent_gets_a_size_that_it_can_read(db, size, sent):
+    """From a rule that was saved before sizes were checked."""
+    make_response_transform(db, name="old", find_regex="a", replace_string="b", max_body_size=size)
+    assert _bundle(db)["rules"][0]["max_body_size"] == sent
+    assert "max_body_size" in rt_svc.list_response_transforms(db)[0].problem
+
+
 def test_names_are_unique_and_not_blank(db):
     make_response_transform(db, name="one", find_regex="a", replace_string="b")
     two = make_response_transform(db, name="two", find_regex="a", replace_string="b")

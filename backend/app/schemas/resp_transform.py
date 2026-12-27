@@ -15,6 +15,8 @@ _VALID_DETECTORS = {"email", "phone", "ssn", "credit_card", "ip"}
 _VALID_TOKEN_MODES = {"hide", "partial", "tokenize", "encrypt"}
 # A prefix is looked for in pages, addresses and JSON as it is.
 _TOKEN_PREFIX = re.compile(r"[^\s\"'<>&%\\]{2,32}")
+# The gateway holds no more than this back for the agent.
+HELD_BODY_MAX = 16 * 1024 * 1024
 
 
 class _Fields(BaseModel):
@@ -43,6 +45,13 @@ class _Fields(BaseModel):
 
 
 class ResponseTransformBase(_Fields):
+    @field_validator("max_body_size")
+    @classmethod
+    def _validate_size(cls, v):
+        if v is not None and not 1 <= v <= HELD_BODY_MAX:
+            raise ValueError(f"max_body_size must be from 1 to {HELD_BODY_MAX} bytes (16 MB). The gateway passes larger responses on unchanged")
+        return v
+
     @field_validator("find_regex")
     @classmethod
     def _validate_regex(cls, v):
@@ -108,7 +117,7 @@ class ResponseTransformResponse(_Fields):
     """Not checked: a rule from before a check was added is listed, too."""
 
     id: int
-    # Why the rule does nothing.
+    # Why the rule does not work as it is set.
     problem: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None

@@ -34,6 +34,13 @@ def test_a_host_is_the_same_in_upper_and_lower_case():
     assert compile_condition('http.host = "Shop.example"', response=True) == Check("$host", (r"~*^Shop\.example$",))
 
 
+def test_a_scheme_without_a_comparison_asks_for_https():
+    """Every request has one, so "not empty" would always be true."""
+    assert compile_condition("http.request.scheme", response=True) == Check("$cx_scheme", ("https",))
+    assert compile_condition("not http.request.scheme", response=True) == Check("$cx_scheme", ("https",), negated=True)
+    assert compile_condition('http.request.scheme = "http"', response=True) == Check("$cx_scheme", ("~^http$",))
+
+
 @pytest.mark.parametrize("condition, keys", [
     ("{ status 500:599 }", ("~^5",)),
     ("http.response.status_code >= 400", ("~^4", "~^5")),

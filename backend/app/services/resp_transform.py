@@ -22,6 +22,7 @@ from ..core.config import get_settings
 from ..models.proxy import Backend
 from ..models.routing import ResponseTransform
 from ..schemas.resp_transform import (
+    HELD_BODY_MAX,
     ResponseTransformBase,
     ResponseTransformCreate,
     ResponseTransformPreviewRequest,
@@ -35,8 +36,6 @@ from .policy_debug import debug_auth_headers
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-# The gateway holds no more than this back for the agent, whatever a rule says.
-HELD_BODY_MAX = 16 * 1024 * 1024
 # Modes with a token that the gateway turns back into the value.
 TOKEN_MODES = {"tokenize", "encrypt"}
 
@@ -58,13 +57,16 @@ def _rule_to_dict(rule: ResponseTransform) -> dict[str, Any]:
     content_types: list[str] = []
     if rule.content_types:
         content_types = [c.strip() for c in rule.content_types.split(",") if c.strip()]
+    # A rule from before the size was checked. With a negative one the agent
+    # would refuse all of its configuration.
+    size = rule.max_body_size or 0
     d: dict[str, Any] = {
         "id": rule.id,
         "enabled": bool(rule.enabled),
         "priority": rule.priority,
         "transform_type": rule.transform_type,
         "content_types": content_types,
-        "max_body_size": rule.max_body_size or 1048576,
+        "max_body_size": min(size, HELD_BODY_MAX) if size > 0 else 1048576,
     }
     if rule.find_regex:
         d["find_regex"] = rule.find_regex
@@ -161,6 +163,7 @@ def update_response_transform(db: Session, rid: int, t_in: ResponseTransformUpda
         setattr(obj, k, v)
     db.commit()
     db.refresh(obj)
+    obj.problem = _problem(obj)
     return obj
 
 

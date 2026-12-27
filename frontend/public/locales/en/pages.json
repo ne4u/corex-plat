@@ -2927,7 +2927,7 @@
     "backends": "Backends",
     "noBackends": "There are no backends yet.",
     "use": "Use {{name}}",
-    "broken": "This does nothing: {{problem}}",
+    "broken": "This does not work as it is set: {{problem}}",
     "tableHeaders": {
       "does": "What it does",
       "answers": "Responses",

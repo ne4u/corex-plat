@@ -469,3 +469,11 @@ def test_a_rule_that_never_worked_is_listed_with_the_reason(client, db):
     old, fine = client.get("/api/v1/resp-transforms").json()
     assert (old["name"], "lookbehind" in old["problem"]) == ("old", True)
     assert (fine["name"], fine["problem"]) == ("fine", None)
+
+
+def test_an_update_answers_with_what_is_still_wrong(client, db):
+    _enable_resp_transform(db)
+    rt = make_response_transform(db, name="old", find_regex="(?<=a)b", replace_string="c")
+    answer = client.put(f"/api/v1/resp-transforms/{rt.id}", json={"name": "new"}).json()
+    assert (answer["name"], "lookbehind" in (answer["problem"] or "")) == ("new", True)
+    assert client.put(f"/api/v1/resp-transforms/{rt.id}", json={"find_regex": "b"}).json()["problem"] is None

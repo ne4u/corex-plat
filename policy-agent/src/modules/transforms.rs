@@ -229,7 +229,9 @@ impl Transforms {
 
     /// What one rule makes of `body`, or why the rule does not work.
     pub async fn preview(rule: TransformCfg, content_type: &str, body: &[u8]) -> Result<Vec<u8>, String> {
-        // Encrypted values only have to look like some.
+        // Encrypted values only have to look like some. With a key that is in
+        // use, whoever sees the preview could make tokens that count.
+        let rule = TransformCfg { encrypt_key_env: None, ..rule };
         let rule = CompiledRule::compile(rule, Some([0; 32]))?;
         let transforms = Self { preview: true, ..Self::load(&RespTransformCfg::default(), None) };
         Ok(transforms.apply(&rule, content_type, body).await)
@@ -506,7 +508,7 @@ impl Transforms {
             Output::Hint => values
                 .iter()
                 .flatten()
-                .map(|v| (v.as_str(), Place::Json.write(&mask.finder.hint(v))))
+                .map(|v| (v.as_str(), mask.finder.hint(v)))
                 .collect(),
             Output::Token(tokens) => self.tokens_for(tokens, &values).await,
         };
@@ -518,7 +520,9 @@ impl Transforms {
             if f.quote {
                 out.push(b'"');
             }
-            out.extend_from_slice(text.as_bytes());
+            // A hint can keep a character that JSON escapes.
+            let place = if f.escaped || f.quote { Place::Json } else { Place::Text };
+            out.extend_from_slice(place.write(text).as_bytes());
             if f.quote {
                 out.push(b'"');
             }
@@ -1070,6 +1074,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_json_gets_json_escapes() {
+        let custom = |re: &str| TransformCfg {
+            mask_mode: Some("regex".into()),
+            find_regex: Some(re.into()),
+            ..mask("", "partial")
+        };
+        let t = load(vec![custom(r#"name="\w+""#)], None);
+        assert_eq!(out(&t, "text/html", 200, br#"<a name="secret99">"#).await.unwrap(), r#"<a ****="****et99">"#);
+        let t = load(vec![custom(r"\\home\\\w+")], None);
+        assert_eq!(out(&t, "text/plain", 200, br"in \home\jane99.").await.unwrap(), r"in \****\**ne99.");
+    }
+
+    #[tokio::test]
     async fn no_value_gets_out_without_valkey_or_key() {
         for mode in ["tokenize", "encrypt"] {
             let t = load(vec![mask("email", mode)], None);
@@ -1125,6 +1142,15 @@ mod tests {
         assert_eq!(run(mask("email", "partial")).await.unwrap(), "mail j***@example.com");
         assert!(run(mask("email", "tokenize")).await.unwrap().starts_with("mail TOK_"));
         assert!(run(mask("email", "encrypt")).await.unwrap().starts_with("mail ENC_"));
+        // Not with a key that is in use.
+        const KEY: &str = "TEST_POLICY_AGENT_PREVIEW_KEY";
+        std::env::set_var(KEY, "0123456789abcdef0123456789abcdef");
+        let named = TransformCfg { encrypt_key_env: Some(KEY.into()), ..mask("email", "encrypt") };
+        let text = run(named).await.unwrap();
+        let token = text.strip_prefix("mail ENC_").unwrap();
+        assert_eq!(aes_decrypt(&get_aes_key(KEY).unwrap(), token), None);
+        assert_eq!(aes_decrypt(&[0; 32], token).unwrap(), b"jane@example.com");
+        std::env::remove_var(KEY);
         let bad = TransformCfg { find_regex: Some("(?=x)".into()), ..rule("replace") };
         assert!(run(bad).await.unwrap_err().contains("look-around"));
     }

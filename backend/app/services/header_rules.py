@@ -175,7 +175,8 @@ def _leaf(node: dict[str, Any], response: bool) -> Check:
     if not values:
         raise ValueError(f"Enter a value for {field}.")
 
-    if field in _HTTPS:
+    # Without a comparison it asks for HTTPS: every request has a scheme.
+    if field in _HTTPS or (field == "http.request.scheme" and kind == "bool_field"):
         if kind == "compare" and str(values[0]).lower() in ("false", "0", "off"):
             negated = not negated
         return Check("$cx_scheme", ("https",), negated=negated)
