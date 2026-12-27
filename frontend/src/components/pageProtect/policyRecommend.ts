@@ -106,6 +106,12 @@ export function mergeDirectives(current: Directives, incoming: Directives): Dire
   return out
 }
 
+/** Rename a directive in place. A name that is already used is refused, as it would drop the other one's sources. */
+export function renameDirective(d: Directives, from: string, to: string): Directives {
+  if (from === to || to in d) return d
+  return Object.fromEntries(Object.entries(d).map(([name, sources]) => [name === from ? to : name, sources]))
+}
+
 export function renderPolicy(d: Directives): string {
   return Object.entries(d)
     .map(([k, v]) => (v.length > 0 ? `${k} ${v.join(' ')}` : k))

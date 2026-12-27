@@ -2866,7 +2866,6 @@
       "policies": "Políticas",
       "scripts": "Inventario",
       "reports": "Informes",
-      "baseline": "Línea base",
       "settings": "Configuración"
     },
     "dashboard": {
@@ -2876,14 +2875,12 @@
       "activePolicies": "Políticas activas",
       "topViolatedDirectives": "Directivas más violadas (7d)",
       "topBlockedUris": "URIs más bloqueadas (7d)",
-      "noData": "Sin datos",
       "loading": "Cargando..."
     },
     "baseline": {
       "title": "Recopilación de Línea Base",
       "baselining": "Creando línea base ({{elapsed}} transcurrido)",
       "complete": "Completado (ventana de {{duration}})",
-      "noBaselineWindow": "Sin ventana de línea base",
       "description": "Una ventana de línea base define un período de recopilación confiable para recomendaciones de políticas CSP. Inicie la ventana, permita que el tráfico normal fluya y luego deténgala. El recomendador utiliza solo los datos observados durante la ventana para generar una política, reduciendo la contaminación de sondas de atacantes fuera del período de recopilación.",
       "noteOptional": "Nota (opcional)",
       "notePlaceholder": "ej. Línea base post-despliegue v2.3",
@@ -2907,12 +2904,10 @@
         "name": "Nombre",
         "backends": "Backends",
         "mode": "Modo",
-        "sample": "Muestra",
         "enabled": "Activado"
       },
       "modeEnforce": "Aplicar",
       "modeMonitor": "Monitorear",
-      "off": "desactivado",
       "noPolicies": "Aún no hay políticas",
       "modal": {
         "editTitle": "Editar política",
@@ -2932,7 +2927,6 @@
         "addDirective": "Añadir directiva",
         "noSources": "Sin fuentes (directiva de solo marca)",
         "noDirectives": "Aún no se han añadido directivas",
-        "autoSuggest": "Sugerencia automática desde inventario",
         "detectedScripts": "Scripts detectados (añadir a script-src):",
         "detectedConnections": "Conexiones detectadas (añadir a connect-src):",
         "cspHeaderPreview": "Vista previa del encabezado CSP",
@@ -3004,14 +2998,9 @@
       "title": "Informes de violaciones CSP",
       "exportCsv": "Exportar CSV",
       "clearAll": "Limpiar todo",
-      "filterByDirective": "Filtrar por directiva violada...",
       "filterByBackend": "Filtrar por backend...",
       "tableHeaders": {
-        "time": "Hora",
-        "clientIp": "IP del cliente",
-        "documentUri": "URI del documento",
         "directive": "Directiva",
-        "blockedUri": "URI bloqueado",
         "backend": "Backend"
       },
       "loading": "Cargando...",
@@ -3031,11 +3020,6 @@
       "saveSettings": "Guardar configuración",
       "saving": "Guardando...",
       "settingsSavedAlert": "Configuración guardada. Aplique la configuración para que surta efecto.",
-      "manualReportCollection": "Recopilación manual de informes",
-      "manualReportCollectionHelp": "Activa una muestra inmediata de informes CSP desde los registros de coreX.",
-      "sampleReportsNow": "Muestrear informes ahora",
-      "sampling": "Muestreando...",
-      "sampleComplete": "Muestra de informes CSP completada. {{count}} informes nuevos almacenados.",
       "beaconSectionTitle": "Beacon de Inventario y Confianza de Beacon",
       "beaconRequiresRespTransform": "Las Transformaciones de Respuesta deben estar habilitadas en Opciones Globales para usar el Beacon de Inventario y la Confianza de Beacon.",
       "inventoryBeacon": "Beacon de Inventario",

@@ -2866,7 +2866,6 @@
       "policies": "ポリシー",
       "scripts": "インベントリ",
       "reports": "レポート",
-      "baseline": "ベースライン",
       "settings": "設定"
     },
     "dashboard": {
@@ -2876,14 +2875,12 @@
       "activePolicies": "アクティブポリシー",
       "topViolatedDirectives": "違反の多いディレクティブ (7日間)",
       "topBlockedUris": "ブロックの多いURI (7日間)",
-      "noData": "データなし",
       "loading": "読み込み中..."
     },
     "baseline": {
       "title": "ベースライン収集",
       "baselining": "ベースライン収集中 (経過 {{elapsed}})",
       "complete": "完了 (ウィンドウ {{duration}})",
-      "noBaselineWindow": "ベースラインウィンドウなし",
       "description": "ベースラインウィンドウはCSPポリシーの推奨のために信頼できる収集期間を定義します。ウィンドウを開始し、通常のトラフィックを流し、その後停止します。レコメンダーはウィンドウ中に観察されたデータのみを使用してポリシーを生成し、収集期間外の攻撃者のプローブからの汚染を減らします。",
       "noteOptional": "メモ (任意)",
       "notePlaceholder": "例: v2.3デプロイ後のベースライン",
@@ -2907,12 +2904,10 @@
         "name": "名前",
         "backends": "バックエンド",
         "mode": "モード",
-        "sample": "サンプル",
         "enabled": "有効"
       },
       "modeEnforce": "強制",
       "modeMonitor": "監視",
-      "off": "オフ",
       "noPolicies": "ポリシーがまだありません",
       "modal": {
         "editTitle": "ポリシーを編集",
@@ -2932,7 +2927,6 @@
         "addDirective": "ディレクティブを追加",
         "noSources": "ソースなし (フラグのみのディレクティブ)",
         "noDirectives": "ディレクティブがまだ追加されていません",
-        "autoSuggest": "インベントリから自動提案",
         "detectedScripts": "検出されたスクリプト (script-srcに追加):",
         "detectedConnections": "検出された接続 (connect-srcに追加):",
         "cspHeaderPreview": "CSPヘッダープレビュー",
@@ -3004,14 +2998,9 @@
       "title": "CSP違反レポート",
       "exportCsv": "CSVエクスポート",
       "clearAll": "すべてクリア",
-      "filterByDirective": "違反ディレクティブでフィルタ...",
       "filterByBackend": "バックエンドでフィルタ...",
       "tableHeaders": {
-        "time": "時刻",
-        "clientIp": "クライアントIP",
-        "documentUri": "ドキュメントURI",
         "directive": "ディレクティブ",
-        "blockedUri": "ブロックURI",
         "backend": "バックエンド"
       },
       "loading": "読み込み中...",
@@ -3031,11 +3020,6 @@
       "saveSettings": "設定を保存",
       "saving": "保存中...",
       "settingsSavedAlert": "設定が保存されました。反映するには設定を適用してください。",
-      "manualReportCollection": "手動レポート収集",
-      "manualReportCollectionHelp": "coreXログから即座にCSPレポートサンプルを取得します。",
-      "sampleReportsNow": "今すぐレポートをサンプリング",
-      "sampling": "サンプリング中...",
-      "sampleComplete": "CSPレポートサンプルが完了しました。{{count}}件の新しいレポートが保存されました。",
       "beaconSectionTitle": "インベントリビーコンとビーコン信頼",
       "beaconRequiresRespTransform": "インベントリビーコンとビーコン信頼を使用するには、グローバルオプションでレスポンス変換を有効にする必要があります。",
       "inventoryBeacon": "インベントリビーコン",

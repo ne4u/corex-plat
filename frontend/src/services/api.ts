@@ -604,7 +604,12 @@ export const pageProtect = {
     update: (id: number, data: Record<string, unknown>) => api.put(`/page-protect/scripts/${id}`, data),
     remove: (id: number) => api.delete(`/page-protect/scripts/${id}`),
     check: (id: number) => api.post(`/page-protect/scripts/${id}/check`),
-    resetHash: (id: number, recheck: boolean = true) => api.post(`/page-protect/scripts/${id}/reset-hash`, null, { params: { recheck } }),
+    // Refused (409) when the asset has other content by now than the hashes given.
+    approve: (id: number, data: { hash?: string | null; client_hash?: string | null; note?: string }) =>
+      api.post(`/page-protect/scripts/${id}/approve`, data),
+    approveMany: (ids: number[]) => api.post('/page-protect/scripts/approve', { ids }),
+    changes: (id: number) => api.get(`/page-protect/scripts/${id}/changes`),
+    pages: (id: number) => api.get(`/page-protect/scripts/${id}/pages`),
     checkAll: () => api.post('/page-protect/scripts/check-all'),
     content: (id: number) => api.get(`/page-protect/scripts/${id}/content`, { responseType: 'text' }),
     clientContent: (id: number) => api.get(`/page-protect/scripts/${id}/client-content`),
@@ -635,7 +640,12 @@ export const pageProtect = {
     purge: (dryRun: boolean = true) => api.post('/page-protect/exclusions/purge', { dry_run: dryRun }, { timeout: 120_000 }),
   },
   stats: () => api.get('/page-protect/stats'),
-  sample: () => api.post('/page-protect/sample'),
+  alerts: {
+    get: () => api.get('/page-protect/alerts/settings'),
+    update: (data: { webhook_url?: string; events?: string[] }) => api.put('/page-protect/alerts/settings', data),
+    newSecret: () => api.post('/page-protect/alerts/secret'),
+    test: () => api.post('/page-protect/alerts/test'),
+  },
   baseline: {
     get: () => api.get('/page-protect/baseline'),
     start: (note: string) => api.post('/page-protect/baseline/start', { note }),
