@@ -627,6 +627,25 @@ def test_per_listener_directives_crs_no_active_version_no_includes(db):
     assert "@owasp_crs" not in cfg
 
 
+def test_crs_reads_only_the_bodies_of_pages(db):
+    """Without a list of types the CRS reads scripts too, and refuses some."""
+    listener = make_listener(db, backend=make_backend(db))
+    make_waf_rule(
+        db,
+        name="crs-waf",
+        listener_id=listener.id,
+        rule_set="crs",
+        sec_rules="SecResponseBodyMimeType application/json",
+    )
+    lines = _gen(db).splitlines()
+    types = [line for line in lines if "SecResponseBodyMimeType" in line]
+    # The type of the custom rule comes on top: the engine adds them up.
+    assert types == [
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "SecResponseBodyMimeType application/json",
+    ]
+
+
 def test_per_listener_directives_remote_rule_set_not_downloaded(db, tmp_path, monkeypatch):
     """Remote rule set that hasn't been downloaded emits a comment."""
     from app.services import rule_set_downloader
