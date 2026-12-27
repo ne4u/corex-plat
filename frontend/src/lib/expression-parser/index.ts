@@ -30,6 +30,11 @@ const ONE_CHAR_OPS = new Set(['=', '~', '>', '<'])
 const WORD_OPERATORS = new Set(['contains', 'starts_with', 'ends_with', 'exists', 'in'])
 const LITERALS = new Set(['true', 'false'])
 
+/** Fields that only have these values. */
+export const FIELD_CHOICES: Record<string, string[]> = {
+  'http.request.scheme': ['https', 'http'],
+}
+
 const KEYWORDS: Record<string, TokenType> = {
   'and': 'AND',
   'or': 'OR',
@@ -189,6 +194,18 @@ export function tokenize(input: string): Token[] {
 }
 
 /**
+ * Without a comparison, `http.request.scheme` asks for HTTPS. The builder has to
+ * say so: it writes other fields without one as `exists`, which is true for any
+ * scheme.
+ */
+function withScheme(tokens: Token[]): Token[] {
+  return tokens.flatMap((tok, i): Token[] =>
+    tok.type === 'FIELD' && tok.value === 'http.request.scheme' && tokens[i + 1]?.type !== 'OPERATOR'
+      ? [tok, { type: 'OPERATOR', value: '=', pos: tok.pos }, { type: 'VALUE', value: 'https', pos: tok.pos }]
+      : [tok])
+}
+
+/**
  * Parse a tokenized expression into builder groups (DNF format).
  */
 export function parseToGroups(text: string, defaultField: string = 'http.request.uri.path'): BuilderGroup[] {
@@ -198,7 +215,7 @@ export function parseToGroups(text: string, defaultField: string = 'http.request
     return [{ conditions: [defaultCondition] }]
   }
 
-  const tokens = tokenize(text)
+  const tokens = withScheme(tokenize(text))
   if (tokens.length === 0) {
     return [{ conditions: [defaultCondition] }]
   }
@@ -364,7 +381,7 @@ export function fitsBuilder(text: string): boolean {
     }
   }
   // Text that is no expression loses something on the way through the builder.
-  const words = (s: string) => tokenize(s)
+  const words = (s: string) => withScheme(tokenize(s))
     .filter(tok => tok.type !== 'LPAREN' && tok.type !== 'RPAREN' && tok.value !== 'exists')
     .map(tok => tok.value)
   const kept = words(serializeGroups(parseToGroups(text)))

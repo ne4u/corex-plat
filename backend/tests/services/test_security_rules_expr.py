@@ -312,6 +312,18 @@ class TestTranslator:
         assert "!ssl_fc" in cond or "!{ ssl_fc" in cond
         assert phase == "request"
 
+    def test_scheme_is_not(self):
+        assert translate(parse_expression('http.request.scheme != "https"'), self.db)[0] == "!{ ssl_fc }"
+        assert translate(parse_expression('not http.request.scheme != "https"'), self.db)[0] == "{ ssl_fc }"
+
+    def test_scheme_alone_asks_for_https(self):
+        assert translate(parse_expression("http.request.scheme"), self.db)[0] == "{ ssl_fc }"
+
+    def test_scheme_is_no_yes_or_no(self):
+        for expr in ("http.request.scheme = true", 'http.request.scheme = "ftp"', 'http.request.scheme ~ "s$"'):
+            with pytest.raises(ValueError, match="http.request.scheme"):
+                translate(parse_expression(expr), self.db)
+
     def test_and_or(self):
         ast = parse_expression('http.host = "a" or http.host = "b"')
         cond, phase = translate(ast, self.db)

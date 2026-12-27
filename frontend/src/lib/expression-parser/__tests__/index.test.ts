@@ -233,11 +233,26 @@ describe('expression-parser', () => {
   })
 })
 
+describe('http.request.scheme', () => {
+  it.each([
+    ['http.request.scheme', 'http.request.scheme = "https"'],
+    ['not http.request.scheme', 'not http.request.scheme = "https"'],
+    ['(http.request.scheme) and http.host = "a"', 'http.request.scheme = "https" and http.host = "a"'],
+    ['http.request.scheme = "http"', 'http.request.scheme = "http"'],
+    ['http.request.scheme != "https"', 'http.request.scheme != "https"'],
+    ['http.request.scheme exists', 'http.request.scheme exists'],
+    ['http.request.tls', 'http.request.tls exists'],
+  ])('is written as it is meant: %s', (text, written) => {
+    expect(serializeGroups(parseToGroups(text))).toBe(written)
+  })
+})
+
 describe('fitsBuilder', () => {
   it.each([
     '',
     'http.request.method = "HEAD"',
     'not http.request.method = "HEAD" and ip.src in ["10.0.0.1", "10.0.0.2"] or http.request.tls',
+    'not http.request.scheme and http.host = "a"',
     '(http.request.method = "POST" and http.host = "a") or (http.host = "b")',
     '(http.request.method = "POST" or http.host = "a") or http.host = "b"',
     'http.request.headers["x-a"] exists and http.request.uri.path ~ "^/\\\\d{2}\\"$"',

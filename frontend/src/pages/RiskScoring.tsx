@@ -6,7 +6,7 @@ import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import ErrorBoundary from '../components/ErrorBoundary'
 import { IconButton, Tabs } from '../components/ui'
-import { parseToGroups, serializeGroups } from '../lib/expression-parser'
+import { FIELD_CHOICES, parseToGroups, serializeGroups } from '../lib/expression-parser'
 import type { BuilderCondition, BuilderGroup } from '../lib/expression-parser'
 import { useNotifications } from '../contexts/NotificationContext'
 import { useDateTime } from '../contexts/DateTimeContext'
@@ -201,7 +201,7 @@ const INT_OPS = ['=', '!=', '>', '<', '>=', '<=', 'in']
 const BOOL_OPS = ['=', '!=', 'exists']
 
 const BOOL_FIELDS = new Set([
-  'http.request.tls', 'http.request.scheme',
+  'http.request.tls',
   'http.request.keep_alive',
   'http.request.geo_lang_mismatch', 'http.request.geoip.timezone_mismatch',
   'graphql.valid', 'api.schema_valid', 'auth.valid', 'api.profile_anomaly',
@@ -1235,7 +1235,9 @@ function ExpressionBuilder({ value, onChange }: { value: string; onChange: (v: s
                   const newField = e.target.value
                   const validOps = getOpsForField(newField)
                   const op = validOps.includes(cond.op) ? cond.op : validOps[0]
-                  updateCondition(gi, ci, { field: newField, op })
+                  const choices = getChoices(newField)
+                  const value = choices && !choices.includes(cond.value) ? '' : cond.value
+                  updateCondition(gi, ci, { field: newField, op, value })
                 }}
               >
                 {FIELD_GROUPS.map(fg => (
@@ -1299,14 +1301,14 @@ function ListValueInput({
   const useDropdown = op === 'in' && !!listEntry
   const lists = useListCache(useDropdown ? listEntry!.type : null)
   const [showOther, setShowOther] = useState(false)
-  const isBoolField = BOOL_FIELDS.has(base)
+  const choices = getChoices(field)
 
   // Reset "Other" mode when the field or operator changes so the dropdown
   // re-derives its selection from the current value.
   useEffect(() => { setShowOther(false) }, [field, op])
 
-  // Boolean fields get a true/false dropdown instead of free text
-  if (!useDropdown && isBoolField) {
+  // Fields with only a few values get a dropdown instead of free text
+  if (!useDropdown && choices) {
     return (
       <select
         className="input text-xs py-1 flex-1 min-w-[120px]"
@@ -1314,8 +1316,7 @@ function ListValueInput({
         onChange={e => onChange(e.target.value)}
       >
         <option value="">{t('riskScoring.expression.selectPlaceholder')}</option>
-        <option value="true">true</option>
-        <option value="false">false</option>
+        {[...new Set([...choices, value])].filter(Boolean).map(v => <option key={v} value={v}>{v}</option>)}
       </select>
     )
   }
@@ -1402,9 +1403,14 @@ function setBracketKey(field: string, key: string): string {
   return key ? `${base}["${key}"]` : base
 }
 
+function getChoices(field: string): string[] | undefined {
+  const base = getFieldBase(field)
+  return BOOL_FIELDS.has(base) ? ['true', 'false'] : FIELD_CHOICES[base]
+}
+
 function getOpsForField(field: string): string[] {
   const base = getFieldBase(field)
-  if (BOOL_FIELDS.has(base)) return BOOL_OPS
+  if (getChoices(field)) return BOOL_OPS
   if (NUMERIC_FIELDS.has(base)) return INT_OPS
   return STRING_OPS
 }

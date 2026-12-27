@@ -581,10 +581,22 @@ fn compile_ast_complete(node: &Json) -> CompileOut {
     }
 }
 
+/// The field that a leaf looks at. Asked for yes or no, the scheme stands for
+/// HTTPS: every request has one, so "not empty" would always be a yes.
+fn leaf_field(node: &Json) -> &str {
+    let field = node.get("field").and_then(Json::as_str).unwrap_or("");
+    let yes_or_no = node.get("type").and_then(Json::as_str) == Some("bool_field")
+        || node.get("value").is_some_and(Json::is_boolean);
+    if yes_or_no && field == "http.request.scheme" {
+        return "http.request.tls";
+    }
+    field
+}
+
 fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
     let t = node.get("type").and_then(Json::as_str).unwrap_or("");
     let negated = node.get("negated").and_then(Json::as_bool).unwrap_or(false);
-    let field = node.get("field").and_then(Json::as_str).unwrap_or("");
+    let field = leaf_field(node);
     match t {
         "literal" => (
             CompiledLeaf::Literal(node.get("value").and_then(Json::as_bool).unwrap_or(false)),
@@ -920,7 +932,7 @@ fn op_neg_op(node: &Json) -> &str {
 fn eval_leaf(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
     let t = node.get("type").and_then(Json::as_str).unwrap_or("");
     let neg = negated(node);
-    let field = node.get("field").and_then(Json::as_str).unwrap_or("");
+    let field = leaf_field(node);
 
     match t {
         "literal" => node.get("value").and_then(Json::as_bool).unwrap_or(false),
@@ -1692,6 +1704,30 @@ mod tests {
         assert!(t(json!({"type":"compare","field":"http.request.user_agent","op":"~","value":"curl/.*"})));
         assert!(t(json!({"type":"bool_field","field":"http.request.method"})));
         assert!(t(json!({"type":"exists","field":"http.request.headers[\"user-agent\"]"})));
+    }
+
+    #[test]
+    fn a_scheme_without_a_comparison_asks_for_https() {
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None, logic: Default::default() };
+        let field = "http.request.scheme";
+        for (scheme, https) in [("https", true), ("http", false)] {
+            let r = req(&[("scheme", Value::Str(scheme.into()))], &[]);
+            for (node, expected) in [
+                (json!({"type":"bool_field","field":field}), https),
+                (json!({"type":"bool_field","field":field,"negated":true}), !https),
+                (json!({"type":"compare","field":field,"op":"=","value":true}), https),
+                (json!({"type":"compare","field":field,"op":"=","value":false}), !https),
+                (json!({"type":"compare","field":field,"op":"!=","value":true}), !https),
+                (json!({"type":"compare","field":field,"op":"=","value":"https"}), https),
+                (json!({"type":"compare","field":field,"op":"=","value":"http"}), !https),
+                (json!({"type":"compare","field":field,"op":"!=","value":"https"}), !https),
+                (json!({"type":"exists","field":field}), true),
+            ] {
+                assert_eq!(eval_prepared(&node, &r, &c, false), expected, "{scheme}: {node}");
+                assert_eq!(eval(&node, &r, &c, false), expected, "{scheme}, reference: {node}");
+            }
+        }
     }
 
     #[test]
