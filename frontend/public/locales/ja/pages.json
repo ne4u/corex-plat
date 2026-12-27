@@ -3399,6 +3399,22 @@
     "events": {
       "allActions": "すべてのアクション",
       "allMethods": "すべてのメソッド",
+      "actions": {
+        "allow": "許可",
+        "deny": "拒否",
+        "dlp_blocked": "DLPブロック",
+        "guardrail_blocked": "ガードレールブロック",
+        "blocked": "補完ブロック",
+        "rate_limited": "レート制限",
+        "ip_rate_limited": "IPレート制限",
+        "approval_pending": "承認待ち",
+        "auth_failed": "認証失敗",
+        "invalid_origin": "無効なオリジン",
+        "gateway_disabled": "ゲートウェイ無効",
+        "invalid_request": "無効なリクエスト",
+        "error": "エラー",
+        "notification": "通知"
+      },
       "searchPlaceholder": "Search request ID, tool, method...",
       "count": "{{count}}イベント",
       "showingRange": "({{from}}-{{to}} / {{total}} を表示中)",

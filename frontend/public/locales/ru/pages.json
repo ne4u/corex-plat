@@ -3399,6 +3399,22 @@
     "events": {
       "allActions": "Все действия",
       "allMethods": "Все методы",
+      "actions": {
+        "allow": "Разрешено",
+        "deny": "Запрещено",
+        "dlp_blocked": "DLP заблокировано",
+        "guardrail_blocked": "Guardrail заблокирован",
+        "blocked": "Completion заблокирован",
+        "rate_limited": "Ограничено по скорости",
+        "ip_rate_limited": "IP ограничен по скорости",
+        "approval_pending": "Ожидает подтверждения",
+        "auth_failed": "Ошибка аутентификации",
+        "invalid_origin": "Недопустимый Origin",
+        "gateway_disabled": "Шлюз отключён",
+        "invalid_request": "Недопустимый запрос",
+        "error": "Ошибка",
+        "notification": "Уведомление"
+      },
       "searchPlaceholder": "Поиск ID, инструмента, метода...",
       "count": "{{count}} событий(я)",
       "showingRange": "(показано {{from}}-{{to}} из {{total}})",

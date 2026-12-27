@@ -4325,6 +4325,22 @@
     "events": {
       "allActions": "All actions",
       "allMethods": "All methods",
+      "actions": {
+        "allow": "Allowed",
+        "deny": "Denied",
+        "dlp_blocked": "DLP blocked",
+        "guardrail_blocked": "Guardrail blocked",
+        "blocked": "Completion blocked",
+        "rate_limited": "Rate limited",
+        "ip_rate_limited": "IP rate limited",
+        "approval_pending": "Approval pending",
+        "auth_failed": "Authentication failed",
+        "invalid_origin": "Invalid origin",
+        "gateway_disabled": "Gateway disabled",
+        "invalid_request": "Invalid request",
+        "error": "Error",
+        "notification": "Notification"
+      },
       "searchPlaceholder": "Search request ID, tool, method...",
       "count": "{{count}} event(s)",
       "showingRange": "(showing {{from}}-{{to}} of {{total}})",
