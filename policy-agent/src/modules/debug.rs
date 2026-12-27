@@ -214,7 +214,7 @@ async fn route(
     body: &[u8],
     headers: &[(String, String)],
 ) -> (u16, Value) {
-    let path = path.split('?').next().unwrap_or(path);
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
     // Every debug endpoint exposes or mutates enforcement state — and in
     // HA shared-state mode mutations replicate cluster-wide — so the
     // bearer token gates reads as well as writes.
@@ -302,7 +302,10 @@ async fn route(
         ("GET", "/debug/xdp") => (200, a.xdp.status_json()),
         ("GET", "/debug/discovery") => (200, a.discovery_core.stats_json()),
         ("GET", "/debug/jwks") => (200, json!({"urls": a.jwks.status()})),
-        ("GET", "/debug/crowdsec") => (200, a.crowdsec.status_json()),
+        ("GET", "/debug/crowdsec") => {
+            let search = crate::modules::crowdsec::Search::from_query(query);
+            (200, a.crowdsec.status_json(&search))
+        }
         ("GET", "/debug/ratelimits") => {
             let entries: Vec<Value> = a
                 .limits

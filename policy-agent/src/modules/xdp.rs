@@ -7,6 +7,7 @@
 //! * IP bans (agent bans, shared-state bans, IP-keyed rate-limit trips),
 //! * JA4T bans (shared-state bans, JA4T-keyed rate limits, JA4T lists),
 //! * static CIDR denies from Network lists,
+//! * the networks CrowdSec bans, if the operator asks for it,
 //! * the networks the operator allows (they win over all of the above).
 //!
 //! Design rules:
@@ -78,6 +79,14 @@ type SourceFactory = Box<dyn Fn() -> Option<Box<dyn MapSource>> + Send + Sync>;
 // ---------------------------------------------------------------------------
 // Desired static state derived from a bundle
 // ---------------------------------------------------------------------------
+
+impl XdpCfg {
+    /// Whether the bans of CrowdSec go to the kernel. They name visitors, so
+    /// the same holds as for our own bans: only if the kernel sees visitors.
+    fn wants_crowdsec(&self) -> bool {
+        self.enabled && self.mirror_crowdsec && self.mirror_ip_bans && self.mode != XdpMode::Off
+    }
+}
 
 /// The static (bundle-derived) half of the desired kernel state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -223,11 +232,16 @@ struct Snapshot {
     mirrored_ja4t: usize,
     mirrored_nets: usize,
     skipped_list_rows: usize,
+    /// How many of `mirrored_nets` are only there because of CrowdSec.
+    mirrored_crowdsec: usize,
+    skipped_crowdsec: usize,
 }
 
 struct Shared {
     counters: Counters,
     snap: Mutex<Snapshot>,
+    /// What CrowdSec bans and until when, the most important first.
+    crowdsec: Mutex<Arc<Vec<(IpNet, Instant)>>>,
     /// Set by request paths when the queue overflowed.
     dirty: AtomicBool,
 }
@@ -311,6 +325,7 @@ impl XdpMirror {
             shared: Arc::new(Shared {
                 counters: Counters::default(),
                 snap: Mutex::new(Snapshot::default()),
+                crowdsec: Mutex::default(),
                 dirty: AtomicBool::new(false),
             }),
             tx: OnceLock::new(),
@@ -402,6 +417,21 @@ impl XdpMirror {
         }
     }
 
+    /// Everything CrowdSec bans now. Kept while the feature is off, so that it
+    /// is there when it is turned on.
+    pub fn set_crowdsec_bans(&self, bans: Vec<(IpNet, Instant)>) {
+        let new = Arc::new(bans);
+        let old = match self.shared.crowdsec.lock() {
+            Ok(mut held) => std::mem::replace(&mut *held, Arc::clone(&new)),
+            Err(_) => return,
+        };
+        // The reconcile looks at the end of each ban by itself.
+        let same = old.iter().map(|b| b.0).eq(new.iter().map(|b| b.0));
+        if !same && self.cfg.load().wants_crowdsec() {
+            self.send(Op::Reconcile);
+        }
+    }
+
     /// True when `key` was already fanned out with an equal or later deadline.
     fn recently_sent(&self, key: String, ttl: Duration) -> bool {
         let deadline = Instant::now() + ttl;
@@ -481,6 +511,7 @@ impl XdpMirror {
             "ports": cfg.ports,
             "mirror_ip_bans": cfg.mirror_ip_bans,
             "mirror_rate_bans": cfg.mirror_rate_bans,
+            "mirror_crowdsec": cfg.mirror_crowdsec,
             "max_ttl_secs": cfg.max_ttl_secs,
             "last_error": snap.last_error,
             "last_reconcile_unix": snap.last_reconcile_unix,
@@ -490,6 +521,8 @@ impl XdpMirror {
                 "ja4t": snap.mirrored_ja4t,
                 "cidrs": snap.mirrored_nets,
                 "skipped_list_rows": snap.skipped_list_rows,
+                "crowdsec": snap.mirrored_crowdsec,
+                "skipped_crowdsec": snap.skipped_crowdsec,
             },
             "queue": {
                 "capacity": QUEUE_CAP,
@@ -935,16 +968,37 @@ impl Worker {
             &mut first_err,
         );
 
-        // CIDR denies.
-        let nets: &[IpNet] = if cfg.mode == XdpMode::Off {
-            &[]
+        // CIDR denies: the lists first, then CrowdSec as far as there is room.
+        let mut nets = if cfg.mode == XdpMode::Off {
+            Vec::new()
         } else {
-            &self.applied.nets
+            self.applied.nets.clone()
         };
+        let listed = nets.len();
+        let mut skipped_crowdsec = 0;
+        if cfg.wants_crowdsec() {
+            let bans = self
+                .shared
+                .crowdsec
+                .lock()
+                .map(|held| Arc::clone(&held))
+                .unwrap_or_default();
+            let now = Instant::now();
+            for (net, _) in bans.iter().filter(|(_, until)| *until > now) {
+                if self.applied.nets.binary_search(net).is_ok() {
+                    continue;
+                }
+                if nets.len() < cfg.max_list_entries && !too_broad(net) && edge_safe_net(net) {
+                    nets.push(*net);
+                } else {
+                    skipped_crowdsec += 1;
+                }
+            }
+        }
         let mirrored_nets = nets.len();
         note(
             "cidr",
-            m.sync_nets(NetSet::Cidr, nets, 0, REASON_FEED, LIST_LEASE),
+            m.sync_nets(NetSet::Cidr, &nets, 0, REASON_FEED, LIST_LEASE),
             &mut report,
             &mut first_err,
         );
@@ -970,6 +1024,8 @@ impl Worker {
             s.mirrored_ja4t = mirrored_ja4t;
             s.mirrored_nets = mirrored_nets;
             s.skipped_list_rows = self.applied.skipped;
+            s.mirrored_crowdsec = mirrored_nets - listed;
+            s.skipped_crowdsec = skipped_crowdsec;
             if let Some(st) = stats {
                 s.stats = st;
             }
@@ -1304,6 +1360,68 @@ mod tests {
     }
 
     #[test]
+    fn crowdsec_bans_are_dropped_only_if_asked_for() {
+        let on = XdpCfg {
+            mirror_crowdsec: true,
+            max_list_entries: 3,
+            ..cfg_on()
+        };
+        let bans = Arc::new(BanTables::default());
+        let mem = MemSource::new();
+        let m2 = mem.clone();
+        let mirror = XdpMirror::with_source(&bans, move || Box::new(m2.clone()));
+        let apply = |cfg: XdpCfg| {
+            mirror.apply(Applied {
+                cfg,
+                nets: vec!["203.0.113.0/24".parse().unwrap()],
+                ..Default::default()
+            })
+        };
+        let nets = || count(&mem, corex_xdp::MAP_CIDR_V4) + count(&mem, corex_xdp::MAP_CIDR_V6);
+        let later = Instant::now() + Duration::from_secs(600);
+        let ban = |net: &str| (net.parse::<IpNet>().unwrap(), later);
+        mirror.set_crowdsec_bans(vec![
+            ban("203.0.113.0/24"),
+            ban("0.0.0.0/2"),
+            ban("127.0.0.1/32"),
+            ban("198.51.100.7/32"),
+            ban("2001:db8::7/128"),
+            ban("198.51.100.8/32"),
+        ]);
+
+        // Not without the switch, nor if the kernel sees a CDN instead of visitors.
+        for cfg in [
+            cfg_on(),
+            XdpCfg { mirror_ip_bans: false, ..on.clone() },
+        ] {
+            let before = mirror.status_json()["queue"]["reconciles"].as_u64();
+            apply(cfg);
+            wait_for(|| mirror.status_json()["queue"]["reconciles"].as_u64() > before);
+            wait_for(|| nets() == 1);
+            assert_eq!(mirror.status_json()["mirrored"]["crowdsec"], 0);
+        }
+
+        // The list keeps its place; of the rest, two fit.
+        apply(on.clone());
+        wait_for(|| nets() == 3);
+        wait_for(|| mirror.status_json()["mirrored"]["crowdsec"] == 2);
+        let mirrored = mirror.status_json()["mirrored"].clone();
+        assert_eq!((&mirrored["cidrs"], &mirrored["skipped_crowdsec"]), (&json!(3), &json!(3)));
+
+        // A lifted ban leaves without waiting for the next full reconcile.
+        mirror.set_crowdsec_bans(vec![ban("198.51.100.8/32")]);
+        wait_for(|| nets() == 2);
+        // One that has run out is not written, even if CrowdSec is not reached any more.
+        mirror.set_crowdsec_bans(vec![("198.51.100.9/32".parse().unwrap(), Instant::now())]);
+        wait_for(|| nets() == 1);
+
+        mirror.set_crowdsec_bans(vec![ban("198.51.100.8/32")]);
+        wait_for(|| nets() == 2);
+        apply(XdpCfg { mode: XdpMode::Off, ..on });
+        wait_for(|| nets() == 0);
+    }
+
+    #[test]
     fn disabling_removes_mirrored_state_and_stands_the_program_down() {
         let (bans, mirror, mem) = setup(cfg_on());
         bans.ban_ip(ip(198, 51, 100, 15), Duration::from_secs(600));
@@ -1384,6 +1502,7 @@ mod tests {
         let shared = Arc::new(Shared {
             counters: Counters::default(),
             snap: Mutex::new(Snapshot::default()),
+            crowdsec: Mutex::default(),
             dirty: AtomicBool::new(false),
         });
         let src: Box<dyn MapSource> = Box::new(mem.clone());

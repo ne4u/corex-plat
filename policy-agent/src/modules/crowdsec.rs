@@ -1,7 +1,9 @@
 //! CrowdSec LAPI decision cache + optional CTI reputation scoring.
 //!
 //! Decisions are **signals** for risk/security rules (`crowdsec.*` fields).
-//! This module never writes BanTables or pushes CONTROL bans.
+//! This module never writes BanTables or pushes CONTROL bans. It does tell the
+//! XDP mirror which networks are banned; that one uses them only if the
+//! operator turned `mirror_crowdsec` on.
 //!
 //! Every request looks its address up, so a lookup takes no lock and does
 //! not depend on how many decisions there are: polls build a new index on
@@ -10,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
@@ -22,6 +24,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, warn};
 
 use crate::config::CrowdsecCfg;
+use crate::modules::xdp::XdpMirror;
 
 const CTI_SMOKE_BASE: &str = "https://cti.api.crowdsec.net/v2/smoke/";
 
@@ -31,6 +34,9 @@ const CTI_PARALLEL: usize = 32;
 
 /// No CTI requests for this long after one failed or was refused.
 const CTI_PAUSE: Duration = Duration::from_secs(10);
+
+/// Most decisions that the debug API lists at once.
+const SHOWN_MAX: usize = 500;
 
 /// Addresses whose CTI answer is remembered.
 const CTI_CACHE_MAX: usize = 200_000;
@@ -92,6 +98,52 @@ impl Decision {
 
     fn score(&self) -> i64 {
         synthetic_score(true, &self.decision_type).0
+    }
+
+    /// From a list that everybody gets, not about a visitor of this site.
+    fn is_shared(&self) -> bool {
+        self.origin.eq_ignore_ascii_case("capi") || self.origin.starts_with("lists")
+    }
+}
+
+/// Which decisions the debug API lists.
+#[derive(Debug, Default)]
+pub struct Search {
+    /// An address finds what covers it, other text what contains it.
+    pub text: String,
+    /// Only this type, unless empty.
+    pub decision_type: String,
+}
+
+impl Search {
+    pub fn from_query(query: &str) -> Self {
+        let mut out = Self::default();
+        // A base is needed to parse; only the query is used.
+        if let Ok(url) = reqwest::Url::parse(&format!("http://agent/?{query}")) {
+            for (key, value) in url.query_pairs() {
+                match &*key {
+                    "q" => out.text = value.trim().to_lowercase(),
+                    "type" => out.decision_type = value.trim().to_lowercase(),
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    fn finds(&self, d: &Decision, ip: Option<IpAddr>) -> bool {
+        if !self.decision_type.is_empty() && *self.decision_type != *d.decision_type {
+            return false;
+        }
+        match ip {
+            Some(ip) => d.net().is_some_and(|n| n.contains(&ip)),
+            None => {
+                self.text.is_empty()
+                    || [&*d.value, &*d.scenario, &*d.origin]
+                        .iter()
+                        .any(|s| s.to_lowercase().contains(&self.text))
+            }
+        }
     }
 }
 
@@ -260,6 +312,23 @@ impl Index {
         }
     }
 
+    /// The banned networks and until when, those found on this site first, in
+    /// the same order for the same networks.
+    fn bans(&self) -> Vec<(IpNet, Instant)> {
+        let mut nets: HashMap<IpNet, (bool, Instant)> = HashMap::new();
+        for d in self.decisions.iter().filter(|d| &*d.decision_type == "ban") {
+            let Some(net) = d.net() else { continue };
+            let (shared, until) = nets
+                .entry(net.trunc())
+                .or_insert((true, d.expires_at));
+            *shared &= d.is_shared();
+            *until = (*until).max(d.expires_at);
+        }
+        let mut out: Vec<_> = nets.into_iter().collect();
+        out.sort_unstable_by_key(|(net, (shared, _))| (*shared, *net));
+        out.into_iter().map(|(net, (_, until))| (net, until)).collect()
+    }
+
     /// The strongest decision on `ip` that still runs.
     fn find(&self, ip: IpAddr, now: Instant) -> Option<&Arc<Decision>> {
         let found = match ip {
@@ -359,6 +428,8 @@ pub struct CrowdsecEngine {
     state: Mutex<PollState>,
     cti: CtiCache,
     http: reqwest::Client,
+    /// Gets the banned networks after every change.
+    xdp: OnceLock<Arc<XdpMirror>>,
 }
 
 impl Default for CrowdsecEngine {
@@ -379,6 +450,18 @@ impl CrowdsecEngine {
             state: Mutex::default(),
             cti: CtiCache::new(),
             http,
+            xdp: OnceLock::new(),
+        }
+    }
+
+    /// Tell `xdp` about bans from now on. To be called before `reconfigure`.
+    pub fn mirror_to(&self, xdp: Arc<XdpMirror>) {
+        let _ = self.xdp.set(xdp);
+    }
+
+    fn tell_xdp(&self, bans: Vec<(IpNet, Instant)>) {
+        if let Some(xdp) = self.xdp.get() {
+            xdp.set_crowdsec_bans(bans);
         }
     }
 
@@ -402,6 +485,9 @@ impl CrowdsecEngine {
                 cfg: Arc::new(cfg.clone()),
                 index: if same { Arc::clone(&old.index) } else { Arc::default() },
             }));
+            if !same {
+                self.tell_xdp(Vec::new());
+            }
             st.running = polls;
             st.generation += 1;
             st.generation
@@ -479,11 +565,13 @@ impl CrowdsecEngine {
         // not on a thread that serves traffic.
         let old = retired.take();
         let scopes = cfg.scopes.clone();
-        let index = tokio::task::spawn_blocking(move || {
+        let (index, bans) = tokio::task::spawn_blocking(move || {
             drop(old);
             let body: StreamBody = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
             let new = body.new.unwrap_or_default();
-            Ok::<_, String>(Index::build(new, &scopes, Instant::now()))
+            let index = Index::build(new, &scopes, Instant::now());
+            let bans = index.bans();
+            Ok::<_, String>((index, bans))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -499,6 +587,7 @@ impl CrowdsecEngine {
             cfg,
             index: Arc::new(index),
         })));
+        self.tell_xdp(bans);
         st.last_success_at = Some(unix_now());
         st.last_error = None;
         Ok(())
@@ -587,7 +676,7 @@ impl CrowdsecEngine {
         self.cti.sweep(Instant::now());
     }
 
-    pub fn status_json(&self) -> serde_json::Value {
+    pub fn status_json(&self, search: &Search) -> serde_json::Value {
         let live = self.live.load_full();
         let now = Instant::now();
         let running: Vec<_> = live
@@ -597,12 +686,18 @@ impl CrowdsecEngine {
             .filter(|e| e.expires_at > now)
             .collect();
         let mut by_type: HashMap<&str, usize> = HashMap::new();
+        let mut by_origin: HashMap<&str, usize> = HashMap::new();
         for e in &running {
             *by_type.entry(&e.decision_type).or_default() += 1;
+            *by_origin.entry(&e.origin).or_default() += 1;
         }
-        let decisions: Vec<_> = running
+        let ip = search.text.parse().ok();
+        let mut found: Vec<_> = running.iter().filter(|d| search.finds(d, ip)).collect();
+        // Lists are long. What was found on this site would get lost in them.
+        found.sort_by_key(|d| d.is_shared());
+        let decisions: Vec<_> = found
             .iter()
-            .take(500)
+            .take(SHOWN_MAX)
             .map(|e| {
                 let ttl = e.expires_at.saturating_duration_since(now).as_secs();
                 json!({
@@ -627,6 +722,8 @@ impl CrowdsecEngine {
             "decision_counts": {
                 "total": running.len(),
                 "by_type": by_type,
+                "by_origin": by_origin,
+                "found": found.len(),
             },
             "cti_cache_size": self.cti.seen.len(),
             "decisions": decisions,
@@ -678,32 +775,30 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Parse CrowdSec duration strings like `4h`, `1h30m`, `3h59m59s`.
+/// Parse durations as Go writes them: `4h`, `1h30m`, `3h59m59.5s`, `820ms`.
 fn parse_duration(s: &str) -> Option<Duration> {
-    if s.is_empty() {
+    let mut rest = s;
+    if rest.is_empty() {
         return None;
     }
-    let mut total = 0u64;
-    let mut num = 0u64;
-    for c in s.chars() {
-        if c.is_ascii_digit() {
-            num = num.saturating_mul(10).saturating_add(c as u64 - b'0' as u64);
-        } else {
-            let mult = match c {
-                'h' => 3600,
-                'm' => 60,
-                's' => 1,
+    let mut secs = 0f64;
+    // One that is negative has run out.
+    while !rest.is_empty() && !rest.starts_with('-') {
+        let (number, tail) =
+            rest.split_at(rest.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len()));
+        let (unit, tail) = tail.split_at(tail.find(|c: char| c.is_ascii_digit()).unwrap_or(tail.len()));
+        secs += number.parse::<f64>().ok()?
+            * match unit {
+                "h" => 3600.0,
+                "m" => 60.0,
+                // A number without a unit counts as seconds.
+                "s" | "" => 1.0,
+                "ms" | "us" | "\u{b5}s" | "\u{3bc}s" | "ns" => 0.0,
                 _ => return None,
             };
-            total = total.saturating_add(num.saturating_mul(mult));
-            num = 0;
-        }
+        rest = tail;
     }
-    if num > 0 {
-        // Trailing number without unit — treat as seconds.
-        total = total.saturating_add(num);
-    }
-    Some(Duration::from_secs(total.max(1)))
+    Some(Duration::from_secs((secs as u64).max(1)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -743,6 +838,17 @@ mod tests {
             Some(Duration::from_secs(3600 + 30 * 60))
         );
         assert_eq!(parse_duration("90s"), Some(Duration::from_secs(90)));
+        // Not every version of CrowdSec rounds to seconds.
+        let secs = |s: &str| parse_duration(s).map(|d| d.as_secs());
+        assert_eq!(secs("3h59m12.505852513s"), Some(3 * 3600 + 59 * 60 + 12));
+        assert_eq!(secs("0h0m59.9s"), Some(59));
+        assert_eq!(secs("30"), Some(30));
+        for soon in ["820.42ms", "12.5\u{b5}s", "0s", "-3h2m1s"] {
+            assert_eq!(secs(soon), Some(1), "{soon}");
+        }
+        for wrong in ["", "h", "4d", "1.2.3s", "soon"] {
+            assert_eq!(secs(wrong), None, "{wrong}");
+        }
     }
 
     #[test]
@@ -874,6 +980,101 @@ mod tests {
     }
 
     #[test]
+    fn bans_for_the_kernel_are_the_bans_with_our_own_first() {
+        let now = Instant::now();
+        let from = |mut d: StreamDecision, origin: &str| {
+            d.origin = Some(origin.into());
+            d
+        };
+        let index = Index::build(
+            vec![
+                stream(1, "ban", "ip", "192.0.2.1", "1h"),
+                from(stream(2, "ban", "range", "198.51.100.9/24", "1h"), "crowdsec"),
+                // The same address twice: until the later end, and it is one of ours.
+                stream(3, "ban", "ip", "203.0.113.7", "4h"),
+                from(stream(4, "ban", "ip", "203.0.113.7", "1h"), "cscli"),
+                stream(5, "captcha", "ip", "192.0.2.2", "1h"),
+                stream(6, "ban", "ip", "nonsense", "1h"),
+            ],
+            &scopes(),
+            now,
+        );
+        let hour = Duration::from_secs(3600);
+        let bans: Vec<_> = index.bans().into_iter().map(|(n, t)| (n.to_string(), t - now)).collect();
+        assert_eq!(
+            bans,
+            [
+                ("198.51.100.0/24".to_string(), hour),
+                ("203.0.113.7/32".to_string(), 4 * hour),
+                ("192.0.2.1/32".to_string(), hour),
+            ]
+        );
+    }
+
+    #[test]
+    fn decisions_can_be_searched() {
+        let engine = CrowdsecEngine::new();
+        let mut new: Vec<_> = (0..600)
+            .map(|i| stream(i, "ban", "ip", &format!("10.0.{}.{}", i / 250, i % 250), "4h"))
+            .collect();
+        new.push(stream(700, "captcha", "range", "192.0.2.0/24", "4h"));
+        let mut own = stream(701, "ban", "ip", "192.0.2.9", "4h");
+        own.origin = Some("crowdsec".into());
+        own.scenario = Some("crowdsecurity/ssh-bf".into());
+        new.push(own);
+        engine.live.store(Arc::new(Live {
+            cfg: Arc::default(),
+            index: Arc::new(Index::build(new, &scopes(), Instant::now())),
+        }));
+        let find = |query: &str| {
+            let status = engine.status_json(&Search::from_query(query));
+            let ids: Vec<_> = status["decisions"].as_array().unwrap().iter().map(|d| d["id"].as_i64().unwrap()).collect();
+            (ids, status["decision_counts"]["found"].as_u64().unwrap(), status["decision_counts"]["total"].as_u64().unwrap())
+        };
+        // Everything, as far as it is listed, with our own on top.
+        let (ids, found, total) = find("");
+        assert_eq!((ids.len(), ids[0], found, total), (SHOWN_MAX, 701, 602, 602));
+        // An address finds the network around it, and not addresses that only look alike.
+        assert_eq!(find("q=192.0.2.9").0, [701, 700]);
+        assert_eq!(find("q=10.0.0.1").0, [1]);
+        assert_eq!(find("q=192.0.2.9&type=captcha").0, [700]);
+        assert_eq!(find("q=SSH-bf").0, [701]);
+        assert_eq!(find("q=crowdsecurity%2Fssh").0, [701]);
+        assert_eq!(find("type=throttle").1, 0);
+        assert_eq!(find("q=%zz").1, 0);
+    }
+
+    #[tokio::test]
+    async fn a_poll_hands_its_bans_to_the_kernel_and_a_reload_takes_them_back() {
+        use crate::config::{XdpCfg, XdpMode};
+        use crate::modules::xdp::Applied;
+        let bans = Arc::new(crate::modules::bans::BanTables::default());
+        let mem = corex_xdp::mem::MemSource::new();
+        let maps = mem.clone();
+        let xdp = XdpMirror::with_source(&bans, move || Box::new(maps.clone()));
+        xdp.apply(Applied {
+            cfg: XdpCfg { enabled: true, mode: XdpMode::Enforce, mirror_crowdsec: true, ..Default::default() },
+            ..Default::default()
+        });
+        let engine = Arc::new(CrowdsecEngine::new());
+        engine.mirror_to(xdp);
+        let url = lapi(r#"{"new":[{"id":5,"type":"ban","scope":"Ip","value":"203.0.113.7","duration":"4h"}]}"#.into()).await;
+        let reaches = async |n: usize| {
+            for _ in 0..400 {
+                if mem.dump(corex_xdp::MAP_CIDR_V4).len() == n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("not {n} entries in time");
+        };
+        engine.reconfigure(&CrowdsecCfg { enabled: true, lapi_url: url, api_key: "k".into(), ..Default::default() });
+        reaches(1).await;
+        engine.reconfigure(&CrowdsecCfg::default());
+        reaches(0).await;
+    }
+
+    #[test]
     fn cti_asks_once_per_address() {
         let cti = CtiCache::new();
         let now = Instant::now();
@@ -966,8 +1167,11 @@ mod tests {
             ("ban", "manual", "cscli", 80, "synthetic")
         );
         assert!(!engine.lookup("203.0.113.8".parse().unwrap()).matched());
-        let status = engine.status_json();
-        assert_eq!(status["decision_counts"], json!({"total": 1, "by_type": {"ban": 1}}));
+        let status = engine.status_json(&Search::default());
+        assert_eq!(
+            status["decision_counts"],
+            json!({"total": 1, "by_type": {"ban": 1}, "by_origin": {"cscli": 1}, "found": 1})
+        );
         assert_eq!(status["decisions"][0]["value"], "203.0.113.7");
         assert_eq!(status["poller_running"], true);
 
@@ -983,7 +1187,7 @@ mod tests {
         assert!(retired.is_none() && !engine.lookup(ip).matched());
 
         engine.reconfigure(&CrowdsecCfg::default());
-        assert_eq!(engine.status_json()["poller_running"], false);
+        assert_eq!(engine.status_json(&Search::default())["poller_running"], false);
         assert_eq!(engine.lookup(ip).score_source, "none");
     }
 }

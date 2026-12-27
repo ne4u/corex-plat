@@ -24,6 +24,7 @@ class XdpSettingsUpdate(BaseModel):
     max_ttl_secs: int | None = None
     sample_rate: int | None = None
     mirror_rate_bans: bool | None = None
+    mirror_crowdsec: bool | None = None
     cidr_lists: list[str] | None = None
     ja4t_lists: list[str] | None = None
     allow_cidrs: list[str] | None = None
