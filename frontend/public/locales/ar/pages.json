@@ -2866,7 +2866,6 @@
       "policies": "السياسات",
       "scripts": "المخزون",
       "reports": "التقارير",
-      "baseline": "الخط الأساسي",
       "settings": "الإعدادات"
     },
     "dashboard": {
@@ -2876,14 +2875,12 @@
       "activePolicies": "السياسات النشطة",
       "topViolatedDirectives": "أكثر التوجيهات انتهاكاً (7 أيام)",
       "topBlockedUris": "أكثر URIs المحظورة (7 أيام)",
-      "noData": "لا توجد بيانات",
       "loading": "جارٍ التحميل..."
     },
     "baseline": {
       "title": "جمع الخط الأساسي",
       "baselining": "جارٍ إنشاء الخط الأساسي ({{elapsed}} المنقضي)",
       "complete": "مكتمل (نافذة {{duration}})",
-      "noBaselineWindow": "لا توجد نافذة خط أساسي",
       "description": "تحدد نافذة الخط الأساسي فترة جمع موثوقة لتوصيات سياسة CSP. ابدأ النافذة، دع حركة المرور الطبيعية تتدفق، ثم أوقفها. يستخدم الموصي البيانات المرصودة فقط خلال النافذة لإنشاء سياسة، مما يقلل التلوث من تحقيقات المهاجمين خارج فترة الجمع.",
       "noteOptional": "ملاحظة (اختياري)",
       "notePlaceholder": "مثال: خط أساسي بعد نشر v2.3",
@@ -2907,12 +2904,10 @@
         "name": "الاسم",
         "backends": "الخوادم الخلفية",
         "mode": "الوضع",
-        "sample": "العينة",
         "enabled": "مفعّل"
       },
       "modeEnforce": "فرض",
       "modeMonitor": "مراقبة",
-      "off": "إيقاف",
       "noPolicies": "لا توجد سياسات بعد",
       "modal": {
         "editTitle": "تعديل السياسة",
@@ -2932,7 +2927,6 @@
         "addDirective": "إضافة توجيه",
         "noSources": "لا توجد مصادر (توجيه للعلامة فقط)",
         "noDirectives": "لم تتم إضافة توجيهات بعد",
-        "autoSuggest": "اقتراح تلقائي من الجرد",
         "detectedScripts": "النصوص البرمجية المكتشفة (إضافة إلى script-src):",
         "detectedConnections": "الاتصالات المكتشفة (إضافة إلى connect-src):",
         "cspHeaderPreview": "معاينة رأس CSP",
@@ -3004,14 +2998,9 @@
       "title": "تقارير انتهاكات CSP",
       "exportCsv": "تصدير CSV",
       "clearAll": "مسح الكل",
-      "filterByDirective": "تصفية حسب التوجيه المنتهك...",
       "filterByBackend": "تصفية حسب الخادم الخلفي...",
       "tableHeaders": {
-        "time": "الوقت",
-        "clientIp": "IP العميل",
-        "documentUri": "URI المستند",
         "directive": "التوجيه",
-        "blockedUri": "URI المحظور",
         "backend": "الخادم الخلفي"
       },
       "loading": "جارٍ التحميل...",
@@ -3031,11 +3020,6 @@
       "saveSettings": "حفظ الإعدادات",
       "saving": "جارٍ الحفظ...",
       "settingsSavedAlert": "تم حفظ الإعدادات. طبق التكوين ليصبح ساري المفعول.",
-      "manualReportCollection": "جمع التقارير يدوياً",
-      "manualReportCollectionHelp": "تشغيل عينة فورية من تقارير CSP من سجلات coreX.",
-      "sampleReportsNow": "أخذ عينة من التقارير الآن",
-      "sampling": "جارٍ أخذ العينات...",
-      "sampleComplete": "اكتملت عينة تقرير CSP. تم تخزين {{count}} تقرير جديد.",
       "beaconSectionTitle": "منارة المخزون وثقة المنارة",
       "beaconRequiresRespTransform": "يجب تمكين تحويلات الاستجابة في الخيارات العامة لاستخدام منارة المخزون وثقة المنارة.",
       "inventoryBeacon": "منارة المخزون",

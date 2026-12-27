@@ -2866,7 +2866,6 @@
       "policies": "Policy",
       "scripts": "Inventario",
       "reports": "Rapporti",
-      "baseline": "Baseline",
       "settings": "Impostazioni"
     },
     "dashboard": {
@@ -2876,14 +2875,12 @@
       "activePolicies": "Policy attive",
       "topViolatedDirectives": "Direttive più violate (7g)",
       "topBlockedUris": "URI più bloccati (7g)",
-      "noData": "Nessun dato",
       "loading": "Caricamento..."
     },
     "baseline": {
       "title": "Raccolta Baseline",
       "baselining": "Creazione baseline ({{elapsed}} trascorso)",
       "complete": "Completato (finestra di {{duration}})",
-      "noBaselineWindow": "Nessuna finestra di baseline",
       "description": "Una finestra di baseline definisce un periodo di raccolta attendibile per le raccomandazioni delle policy CSP. Avviare la finestra, lasciare fluire il traffico normale, quindi fermarla. Il raccomandatore utilizza solo i dati osservati durante la finestra per generare una policy, riducendo la contaminazione da sonde di attaccanti al di fuori del periodo di raccolta.",
       "noteOptional": "Nota (facoltativo)",
       "notePlaceholder": "es. Baseline post-distribuzione v2.3",
@@ -2907,12 +2904,10 @@
         "name": "Nome",
         "backends": "Backend",
         "mode": "Modalità",
-        "sample": "Campione",
         "enabled": "Attivo"
       },
       "modeEnforce": "Applica",
       "modeMonitor": "Monitora",
-      "off": "disattivato",
       "noPolicies": "Nessuna policy ancora",
       "modal": {
         "editTitle": "Modifica policy",
@@ -2932,7 +2927,6 @@
         "addDirective": "Aggiungi direttiva",
         "noSources": "Nessuna fonte (direttiva solo flag)",
         "noDirectives": "Nessuna direttiva ancora aggiunta",
-        "autoSuggest": "Suggerimento automatico dall'inventario",
         "detectedScripts": "Script rilevati (aggiungi a script-src):",
         "detectedConnections": "Connessioni rilevate (aggiungi a connect-src):",
         "cspHeaderPreview": "Anteprima intestazione CSP",
@@ -3004,14 +2998,9 @@
       "title": "Rapporti di violazione CSP",
       "exportCsv": "Esporta CSV",
       "clearAll": "Cancella tutto",
-      "filterByDirective": "Filtra per direttiva violata...",
       "filterByBackend": "Filtra per backend...",
       "tableHeaders": {
-        "time": "Ora",
-        "clientIp": "IP client",
-        "documentUri": "URI documento",
         "directive": "Direttiva",
-        "blockedUri": "URI bloccato",
         "backend": "Backend"
       },
       "loading": "Caricamento...",
@@ -3031,11 +3020,6 @@
       "saveSettings": "Salva impostazioni",
       "saving": "Salvataggio...",
       "settingsSavedAlert": "Impostazioni salvate. Applica la configurazione per renderle effettive.",
-      "manualReportCollection": "Raccolta manuale rapporti",
-      "manualReportCollectionHelp": "Attiva un campionamento immediato dei rapporti CSP dai log di coreX.",
-      "sampleReportsNow": "Campiona rapporti ora",
-      "sampling": "Campionamento...",
-      "sampleComplete": "Campionamento rapporti CSP completato. {{count}} nuovi rapporti memorizzati.",
       "beaconSectionTitle": "Beacon di Inventario e Fiducia del Beacon",
       "beaconRequiresRespTransform": "Le Trasformazioni di Risposta devono essere abilitate nelle Opzioni Globali per utilizzare il Beacon di Inventario e la Fiducia del Beacon.",
       "inventoryBeacon": "Beacon di Inventario",

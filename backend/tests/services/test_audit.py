@@ -461,7 +461,11 @@ def test_is_config_change_page_protect_observational():
     assert is_config_change("DELETE", "/api/v1/page-protect/scripts/5") is False
     assert is_config_change("POST", "/api/v1/page-protect/scripts/5/check") is False
     assert is_config_change("POST", "/api/v1/page-protect/scripts/check-all") is False
-    assert is_config_change("POST", "/api/v1/page-protect/sample") is False
+    assert is_config_change("POST", "/api/v1/page-protect/scripts") is False
+    assert is_config_change("POST", "/api/v1/page-protect/scripts/5/reset-hash") is False
+    assert is_config_change("POST", "/api/v1/page-protect/scripts/5/approve") is False
+    assert is_config_change("POST", "/api/v1/page-protect/scripts/approve") is False
+    assert is_config_change("PUT", "/api/v1/page-protect/alerts/settings") is False
     assert is_config_change("POST", "/api/v1/page-protect/baseline/start") is False
     assert is_config_change("POST", "/api/v1/page-protect/baseline/stop") is False
     assert is_config_change("DELETE", "/api/v1/page-protect/baseline") is False
@@ -715,3 +719,10 @@ def test_migration_masks_the_saved_entries(tmp_path, monkeypatch):
         with Session(engine) as session:
             saved = [e.payload for e in session.query(AuditEvent).order_by(AuditEvent.id)]
         assert saved == [{"username": "a", "password": "***"}, None, {"name": "web"}, {"password": "***"}, {"_list": [1]}]
+
+
+def test_the_alert_webhook_is_not_logged():
+    """A Slack webhook URL is all it takes to post there."""
+    from app.services.audit import should_capture_payload
+
+    assert should_capture_payload("/api/v1/page-protect/alerts/settings", "application/json") is False

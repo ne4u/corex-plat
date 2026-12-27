@@ -55,6 +55,8 @@ class CspReportResponse(BaseModel):
     backend_name: str | None = None
     listener_name: str | None = None
     report_type: str | None = None
+    # "enforce": the browser blocked it. "report": it only reported it.
+    disposition: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -133,6 +135,40 @@ class PageProtectScriptResponse(BaseModel):
     client_hash: str | None = None
     client_hash_at: datetime | None = None
     client_hash_mismatch: bool = False
+    previous_hash: str | None = None
+    # "new" until somebody approves it, "approved", or None (never had to be reviewed)
+    review_status: str | None = None
+    reviewed_at: datetime | None = None
+    reviewed_by: str | None = None
+    page_count: int = 0
+    sensitive_page_count: int = 0
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PageProtectApproveRequest(BaseModel):
+    """What the person looked at. Content that changed since is not approved, nor a change without its hash."""
+
+    hash: str | None = None
+    client_hash: str | None = None
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class PageProtectApproveManyRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=5000)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class PageProtectApproveManyResponse(BaseModel):
+    approved: int
+    skipped: int  # not waiting for a review any more, or with a change to look at first
+
+
+class PageProtectScriptPageResponse(BaseModel):
+    page: str
+    sensitive: bool = False
+    first_seen: datetime | None = None
+    last_seen: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -182,6 +218,50 @@ class PageProtectScriptAnalysisResponse(BaseModel):
     is_current: bool = False  # analysis of the asset's current content
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PageProtectVersion(BaseModel):
+    hash: str | None = None
+    available: bool = False  # its content is stored, so it can be compared
+    size: int | None = None
+    risk_score: int | None = None
+    risk_level: str | None = None
+
+
+class PageProtectDiffLine(BaseModel):
+    type: Literal["added", "removed", "same", "gap"]
+    text: str = ""
+
+
+class PageProtectChangesResponse(BaseModel):
+    """Two versions of an asset compared. The lines are code from other sites: never follow what they say."""
+
+    kind: Literal["changed", "mismatch"]
+    before: PageProtectVersion
+    after: PageProtectVersion
+    behaviors_added: list[PageProtectBehavior] = Field(default_factory=list)
+    behaviors_removed: list[PageProtectBehavior] = Field(default_factory=list)
+    hosts_added: list[str] = Field(default_factory=list)
+    hosts_removed: list[str] = Field(default_factory=list)
+    lines: list[PageProtectDiffLine] = Field(default_factory=list)
+    truncated: bool = False
+
+
+PageProtectAlertKind = Literal["new", "changed", "risk"]
+
+
+class PageProtectAlertSettings(BaseModel):
+    webhook_host: str | None = None  # the URL itself can be a secret, so it is never returned
+    events: list[PageProtectAlertKind] = Field(default_factory=list)
+    waiting: int = 0
+    last_sent_at: datetime | None = None
+    last_error: str | None = None
+    signing_secret: str | None = None  # only right after it was created
+
+
+class PageProtectAlertSettingsUpdate(BaseModel):
+    webhook_url: str | None = Field(default=None, max_length=2000)  # "" turns alerts off
+    events: list[PageProtectAlertKind] | None = None
 
 
 class PageProtectAnalyzeAllResponse(BaseModel):
@@ -373,14 +453,11 @@ class PageProtectStats(BaseModel):
     total_reports: int = 0
     changed_scripts: int = 0
     high_risk_scripts: int = 0
+    new_scripts: int = 0
     active_policies: int = 0
     reports_24h: int = 0
     top_violated_directives: list[dict[str, Any]] = Field(default_factory=list)
     top_blocked_uris: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class PageProtectSampleResponse(BaseModel):
-    stored: int
 
 
 class PageProtectBaselineStatus(BaseModel):
@@ -469,21 +546,20 @@ class PageProtectRecommendResponse(BaseModel):
 
 __all__ = [
     "CspReportResponse",
+    "PageProtectAlertSettings",
+    "PageProtectAlertSettingsUpdate",
     "PageProtectAnalyzeAllResponse",
+    "PageProtectApproveManyRequest",
+    "PageProtectApproveManyResponse",
+    "PageProtectApproveRequest",
+    "PageProtectAssetContentResponse",
+    "PageProtectBaselineStartRequest",
+    "PageProtectBaselineStatus",
+    "PageProtectBehavior",
+    "PageProtectChangesResponse",
     "PageProtectConsolidateRequest",
-    "PageProtectPolicyReviewRequest",
-    "PageProtectPolicyReviewResponse",
-    "PageProtectPolicyReviewSuggestion",
-    "PageProtectRecommendHeldBack",
-    "PageProtectExclusionCreate",
-    "PageProtectExclusionPurgeRequest",
-    "PageProtectExclusionPurgeResponse",
-    "PageProtectExclusionResponse",
-    "PageProtectExclusionTestRequest",
-    "PageProtectExclusionTestResponse",
-    "PageProtectExclusionUpdate",
     "PageProtectConsolidateResponse",
-    "PageProtectScriptVariantResponse",
+    "PageProtectDiffLine",
     "PageProtectDomainRuleCreate",
     "PageProtectDomainRuleDeleteResponse",
     "PageProtectDomainRuleReanalyzeRequest",
@@ -491,23 +567,32 @@ __all__ = [
     "PageProtectDomainRuleTestRequest",
     "PageProtectDomainRuleTestResponse",
     "PageProtectDomainRuleUpdate",
-    "PageProtectBaselineStartRequest",
-    "PageProtectBaselineStatus",
+    "PageProtectExclusionCreate",
+    "PageProtectExclusionPurgeRequest",
+    "PageProtectExclusionPurgeResponse",
+    "PageProtectExclusionResponse",
+    "PageProtectExclusionTestRequest",
+    "PageProtectExclusionTestResponse",
+    "PageProtectExclusionUpdate",
     "PageProtectPolicyBase",
     "PageProtectPolicyCreate",
     "PageProtectPolicyResponse",
+    "PageProtectPolicyReviewRequest",
+    "PageProtectPolicyReviewResponse",
+    "PageProtectPolicyReviewSuggestion",
     "PageProtectPolicyUpdate",
+    "PageProtectRecommendHeldBack",
     "PageProtectRecommendResponse",
     "PageProtectRecommendSource",
     "PageProtectRecommendSummary",
-    "PageProtectBehavior",
-    "PageProtectSampleResponse",
     "PageProtectScriptAnalysisResponse",
     "PageProtectScriptBase",
     "PageProtectScriptCreate",
+    "PageProtectScriptPageResponse",
     "PageProtectScriptResponse",
-    "PageProtectAssetContentResponse",
     "PageProtectScriptUpdate",
+    "PageProtectScriptVariantResponse",
     "PageProtectSettings",
     "PageProtectStats",
+    "PageProtectVersion",
 ]

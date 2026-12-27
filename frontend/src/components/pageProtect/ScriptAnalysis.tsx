@@ -45,6 +45,10 @@ export function CategoryLabel({ category }: { category: string | null | undefine
   )
 }
 
+export function SeverityLabel({ severity }: { severity: string }) {
+  return <span className={`text-xs font-semibold uppercase ${SEVERITY_CLASSES[severity] || ''}`}>{severity}</span>
+}
+
 export function AnalysisDetailModal({
   scriptId,
   scriptUrl,
@@ -135,7 +139,7 @@ export function AnalysisDetailModal({
                   {latest.behaviors.map((b) => (
                     <li key={b.id} className="rounded border border-border p-2">
                       <div className="flex items-center gap-2">
-                        <span className={`text-xs font-semibold uppercase ${SEVERITY_CLASSES[b.severity] || ''}`}>{b.severity}</span>
+                        <SeverityLabel severity={b.severity} />
                         <span>{b.label}</span>
                       </div>
                       {b.evidence && (

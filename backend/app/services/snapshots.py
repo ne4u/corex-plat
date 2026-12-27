@@ -44,6 +44,12 @@ _SNAPSHOT_EXCLUDED = {
     "page_protect_scripts",
     "page_protect_script_analyses",
     "page_protect_script_variants",
+    "page_protect_script_pages",
+    "page_protect_hash_observations",
+    # Whole script bodies: they would bloat every snapshot, and a rollback would
+    # delete the versions that a change is compared with
+    "page_protect_asset_contents",
+    "page_protect_alerts",
     # Analysis classification rules, not proxy configuration (built-ins re-sync from code)
     "page_protect_domain_rules",
     "page_protect_exclusions",
@@ -76,6 +82,9 @@ _KEPT_SETTINGS = (
     "last_applied_at",
     "max_snapshots",
     "node_reload_done",
+    "page_protect_alert_events",
+    "page_protect_alert_webhook_secret",
+    "page_protect_alert_webhook_url",
     "page_protect_events_last_id",
     "node_reload_wanted",
     "policy_agent_bundle_version",

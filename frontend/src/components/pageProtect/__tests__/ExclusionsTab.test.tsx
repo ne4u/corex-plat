@@ -11,7 +11,6 @@ const { exclApi, addNotification } = vi.hoisted(() => ({
     create: vi.fn(),
     update: vi.fn(),
     remove: vi.fn(),
-    test: vi.fn(),
     purge: vi.fn(),
   },
 }))
@@ -113,22 +112,6 @@ describe('ExclusionsTab', () => {
 
     await user.click(within(rowFor('ads.example.net')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(exclApi.remove).toHaveBeenCalledWith(1))
-  })
-
-  it('reports whether a URL would be excluded', async () => {
-    exclApi.test
-      .mockResolvedValueOnce({ data: { excluded: true, rule: ads } })
-      .mockResolvedValueOnce({ data: { excluded: false, rule: null } })
-    const user = userEvent.setup()
-    render(<ExclusionsTab />)
-    await screen.findByText('ads.example.net')
-    await user.type(screen.getByLabelText('Test a URL'), 'https://x.ads.example.net/a.js')
-    await user.click(screen.getByRole('button', { name: 'Test' }))
-    expect(await screen.findByTestId('exclusion-test-result')).toHaveTextContent(
-      'Excluded by Domain (and subdomains) "ads.example.net" (Drop).',
-    )
-    await user.click(screen.getByRole('button', { name: 'Test' }))
-    await waitFor(() => expect(screen.getByTestId('exclusion-test-result')).toHaveTextContent('Not excluded'))
   })
 
   it('previews applying exclusions to existing assets before doing it', async () => {

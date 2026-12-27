@@ -2866,7 +2866,6 @@
       "policies": "策略",
       "scripts": "清单",
       "reports": "报告",
-      "baseline": "基线",
       "settings": "设置"
     },
     "dashboard": {
@@ -2876,14 +2875,12 @@
       "activePolicies": "活跃策略",
       "topViolatedDirectives": "最常违规的指令 (7天)",
       "topBlockedUris": "最常阻止的URI (7天)",
-      "noData": "无数据",
       "loading": "加载中..."
     },
     "baseline": {
       "title": "基线收集",
       "baselining": "收集基线中（已用{{elapsed}}）",
       "complete": "完成（窗口{{duration}}）",
-      "noBaselineWindow": "无基线窗口",
       "description": "基线窗口定义了CSP策略建议的可信收集期。启动窗口，让正常流量通过，然后停止。推荐器仅使用窗口期间观察到的数据来生成策略，减少收集期外攻击者探测的污染。",
       "noteOptional": "备注（可选）",
       "notePlaceholder": "例如：v2.3部署后基线",
@@ -2907,12 +2904,10 @@
         "name": "名称",
         "backends": "后端",
         "mode": "模式",
-        "sample": "采样",
         "enabled": "已启用"
       },
       "modeEnforce": "强制",
       "modeMonitor": "监控",
-      "off": "关闭",
       "noPolicies": "尚无策略",
       "modal": {
         "editTitle": "编辑策略",
@@ -2932,7 +2927,6 @@
         "addDirective": "添加指令",
         "noSources": "无来源（仅标记指令）",
         "noDirectives": "尚未添加指令",
-        "autoSuggest": "从清单自动建议",
         "detectedScripts": "检测到的脚本（添加到script-src）：",
         "detectedConnections": "检测到的连接（添加到connect-src）：",
         "cspHeaderPreview": "CSP头部预览",
@@ -3004,14 +2998,9 @@
       "title": "CSP违规报告",
       "exportCsv": "导出CSV",
       "clearAll": "清除全部",
-      "filterByDirective": "按违规指令过滤...",
       "filterByBackend": "按后端过滤...",
       "tableHeaders": {
-        "time": "时间",
-        "clientIp": "客户端IP",
-        "documentUri": "文档URI",
         "directive": "指令",
-        "blockedUri": "阻止的URI",
         "backend": "后端"
       },
       "loading": "加载中...",
@@ -3031,11 +3020,6 @@
       "saveSettings": "保存设置",
       "saving": "保存中...",
       "settingsSavedAlert": "设置已保存。应用配置以生效。",
-      "manualReportCollection": "手动报告收集",
-      "manualReportCollectionHelp": "从coreX日志触发即时CSP报告采样。",
-      "sampleReportsNow": "立即采样报告",
-      "sampling": "采样中...",
-      "sampleComplete": "CSP报告采样完成。已存储{{count}}个新报告。",
       "beaconSectionTitle": "清单信标与信标信任",
       "beaconRequiresRespTransform": "必须在全局选项中启用响应转换才能使用清单信标和信标信任。",
       "inventoryBeacon": "清单信标",

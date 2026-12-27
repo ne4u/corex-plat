@@ -2866,7 +2866,6 @@
       "policies": "Richtlinien",
       "scripts": "Inventar",
       "reports": "Berichte",
-      "baseline": "Basislinie",
       "settings": "Einstellungen"
     },
     "dashboard": {
@@ -2876,14 +2875,12 @@
       "activePolicies": "Aktive Richtlinien",
       "topViolatedDirectives": "Top verletzte Direktiven (7d)",
       "topBlockedUris": "Top blockierte URIs (7d)",
-      "noData": "Keine Daten",
       "loading": "Wird geladen..."
     },
     "baseline": {
       "title": "Basislinienerfassung",
       "baselining": "Basislinie wird erstellt ({{elapsed}} vergangen)",
       "complete": "Abgeschlossen ({{duration}} Fenster)",
-      "noBaselineWindow": "Kein Basislinienfenster",
       "description": "Ein Basislinienfenster definiert einen vertrauenswürdigen Erfassungszeitraum für CSP-Richtlinienempfehlungen. Starten Sie das Fenster, lassen Sie normalen Datenverkehr fließen, und stoppen Sie es dann. Der Empfehler verwendet nur die während des Fensters beobachteten Daten, um eine Richtlinie zu erstellen, was die Verunreinigung durch Angreifer-Sonden außerhalb des Erfassungszeitraums verringert.",
       "noteOptional": "Notiz (optional)",
       "notePlaceholder": "z.B. Basislinie nach v2.3-Deployment",
@@ -2907,12 +2904,10 @@
         "name": "Name",
         "backends": "Backends",
         "mode": "Modus",
-        "sample": "Stichprobe",
         "enabled": "Aktiviert"
       },
       "modeEnforce": "Erzwingen",
       "modeMonitor": "Überwachen",
-      "off": "aus",
       "noPolicies": "Noch keine Richtlinien",
       "modal": {
         "editTitle": "Richtlinie bearbeiten",
@@ -2932,7 +2927,6 @@
         "addDirective": "Direktive hinzufügen",
         "noSources": "Keine Quellen (nur Flag-Direktive)",
         "noDirectives": "Noch keine Direktiven hinzugefügt",
-        "autoSuggest": "Automatische Vorschläge aus Inventar",
         "detectedScripts": "Erkannte Skripte (zu script-src hinzufügen):",
         "detectedConnections": "Erkannte Verbindungen (zu connect-src hinzufügen):",
         "cspHeaderPreview": "CSP-Header-Vorschau",
@@ -3004,14 +2998,9 @@
       "title": "CSP-Verletzungsberichte",
       "exportCsv": "CSV exportieren",
       "clearAll": "Alle löschen",
-      "filterByDirective": "Nach verletzter Direktive filtern...",
       "filterByBackend": "Nach Backend filtern...",
       "tableHeaders": {
-        "time": "Zeit",
-        "clientIp": "Client-IP",
-        "documentUri": "Dokument-URI",
         "directive": "Direktive",
-        "blockedUri": "Blockierte URI",
         "backend": "Backend"
       },
       "loading": "Wird geladen...",
@@ -3031,11 +3020,6 @@
       "saveSettings": "Einstellungen speichern",
       "saving": "Wird gespeichert...",
       "settingsSavedAlert": "Einstellungen gespeichert. Konfiguration anwenden, um wirksam zu werden.",
-      "manualReportCollection": "Manuelle Berichterfassung",
-      "manualReportCollectionHelp": "Löst eine sofortige CSP-Berichtsstichprobe aus coreX-Protokollen aus.",
-      "sampleReportsNow": "Berichte jetzt testen",
-      "sampling": "Wird getestet...",
-      "sampleComplete": "CSP-Berichtsstichprobe abgeschlossen. {{count}} neue Berichte gespeichert.",
       "beaconSectionTitle": "Inventar-Beacon und Beacon-Vertrauen",
       "beaconRequiresRespTransform": "Antwort-Transformationen müssen in den globalen Optionen aktiviert sein, um den Inventar-Beacon und das Beacon-Vertrauen zu verwenden.",
       "inventoryBeacon": "Inventar-Beacon",

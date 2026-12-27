@@ -68,6 +68,11 @@ async def test_browser_uploaded_content_not_exposed(openapi_spec):
     names = {t["name"] for t in await mcp_tools.discover_tools(spec=openapi_spec)}
     assert "get_page_protect_script_content" in names
     assert "get_page_protect_script_client_content" not in names
+    # Compares with what browsers uploaded, and decides where alerts go
+    assert "/api/v1/page-protect/scripts/{sid}/changes" in openapi_spec["paths"]
+    assert "get_page_protect_script_changes" not in names
+    assert "/api/v1/page-protect/alerts/settings" in openapi_spec["paths"]
+    assert "update_page_protect_alert_settings" not in names
 
 
 @pytest.mark.asyncio

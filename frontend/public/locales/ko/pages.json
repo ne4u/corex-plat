@@ -2866,7 +2866,6 @@
       "policies": "정책",
       "scripts": "인벤토리",
       "reports": "보고서",
-      "baseline": "베이스라인",
       "settings": "설정"
     },
     "dashboard": {
@@ -2876,14 +2875,12 @@
       "activePolicies": "활성 정책",
       "topViolatedDirectives": "위반이 많은 디렉티브 (7일)",
       "topBlockedUris": "차단이 많은 URI (7일)",
-      "noData": "데이터 없음",
       "loading": "로딩 중..."
     },
     "baseline": {
       "title": "베이스라인 수집",
       "baselining": "베이스라인 수집 중 (경과 {{elapsed}})",
       "complete": "완료 (윈도우 {{duration}})",
-      "noBaselineWindow": "베이스라인 윈도우 없음",
       "description": "베이스라인 윈도우는 CSP 정책 권장을 위한 신뢰할 수 있는 수집 기간을 정의합니다. 윈도우를 시작하고, 정상 트래픽이 흐르게 한 다음, 중지하세요. 추천기는 수집 기간 외의 공격자 탐침으로 인한 오염을 줄이기 위해 윈도우 중에 관찰된 데이터만 사용하여 정책을 생성합니다.",
       "noteOptional": "메모 (선택 사항)",
       "notePlaceholder": "예: v2.3 배포 후 베이스라인",
@@ -2907,12 +2904,10 @@
         "name": "이름",
         "backends": "백엔드",
         "mode": "모드",
-        "sample": "샘플",
         "enabled": "활성화"
       },
       "modeEnforce": "강제",
       "modeMonitor": "모니터",
-      "off": "꺼짐",
       "noPolicies": "아직 정책이 없습니다",
       "modal": {
         "editTitle": "정책 편집",
@@ -2932,7 +2927,6 @@
         "addDirective": "디렉티브 추가",
         "noSources": "소스 없음 (플래그 전용 디렉티브)",
         "noDirectives": "아직 추가된 디렉티브가 없습니다",
-        "autoSuggest": "인벤토리에서 자동 제안",
         "detectedScripts": "감지된 스크립트 (script-src에 추가):",
         "detectedConnections": "감지된 연결 (connect-src에 추가):",
         "cspHeaderPreview": "CSP 헤더 미리보기",
@@ -3004,14 +2998,9 @@
       "title": "CSP 위반 보고서",
       "exportCsv": "CSV 내보내기",
       "clearAll": "모두 지우기",
-      "filterByDirective": "위반된 디렉티브로 필터...",
       "filterByBackend": "백엔드로 필터...",
       "tableHeaders": {
-        "time": "시간",
-        "clientIp": "클라이언트 IP",
-        "documentUri": "문서 URI",
         "directive": "디렉티브",
-        "blockedUri": "차단된 URI",
         "backend": "백엔드"
       },
       "loading": "로딩 중...",
@@ -3031,11 +3020,6 @@
       "saveSettings": "설정 저장",
       "saving": "저장 중...",
       "settingsSavedAlert": "설정이 저장되었습니다. 적용하려면 구성을 적용하세요.",
-      "manualReportCollection": "수동 보고서 수집",
-      "manualReportCollectionHelp": "coreX 로그에서 즉시 CSP 보고서 샘플을 트리거합니다.",
-      "sampleReportsNow": "지금 보고서 샘플링",
-      "sampling": "샘플링 중...",
-      "sampleComplete": "CSP 보고서 샘플이 완료되었습니다. {{count}}개의 새 보고서가 저장되었습니다.",
       "beaconSectionTitle": "인벤토리 비콘 및 비콘 신뢰",
       "beaconRequiresRespTransform": "인벤토리 비콘 및 비콘 신뢰를 사용하려면 전역 옵션에서 응답 변환이 활성화되어야 합니다.",
       "inventoryBeacon": "인벤토리 비콘",

@@ -5,13 +5,13 @@ import io
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
 from ...core.config import get_settings
 from ...models.models import *
 from ...schemas.page_protect import *
 from ...services.page_protect import *
-from ..deps import get_current_user, get_db, rate_limit, require_write
+from ..deps import get_current_user, get_db, rate_limit, require_admin, require_write
 
 settings = get_settings()
 router = APIRouter()
@@ -154,6 +154,7 @@ def export_csp_reports(
             "backend_name",
             "listener_name",
             "report_type",
+            "disposition",
         ]
     )
     for r in reports:
@@ -168,6 +169,7 @@ def export_csp_reports(
                 r.backend_name,
                 r.listener_name,
                 r.report_type,
+                r.disposition,
             ]
         )
     output.seek(0)
@@ -201,11 +203,16 @@ def list_page_protect_scripts(
     category: str | None = Query(None, description="Filter by analysis category"),
     risk_level: str | None = Query(None, description="Filter by analysis risk level (low|medium|high|critical)"),
     min_risk_score: int | None = Query(None, ge=0, le=100),
+    review_status: str | None = Query(None, description="new (waits for a review) or approved"),
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):
-    q = db.query(PageProtectScript)
+    q = db.query(PageProtectScript).options(
+        undefer(PageProtectScript.page_count), undefer(PageProtectScript.sensitive_page_count)
+    )
+    if review_status:
+        q = q.filter(PageProtectScript.review_status == review_status)
     if resource_type:
         q = q.filter(PageProtectScript.resource_type == resource_type)
     if hash_changed is not None:
@@ -257,7 +264,13 @@ def create_page_protect_script(
         domain = parsed.hostname
     except Exception:
         pass
+    from ...models.base import utcnow
+
     obj = PageProtectScript(
+        # Whoever adds an asset knows it.
+        review_status="approved",
+        reviewed_at=utcnow(),
+        reviewed_by=getattr(user, "username", None),
         url=url,
         url_key=key,
         resource_type=s_in.resource_type or "script",
@@ -288,6 +301,89 @@ def consolidate_page_protect_scripts(
     from ...services.page_protect_grouping import consolidate_scripts
 
     return consolidate_scripts(db, dry_run=body.dry_run)
+
+
+@router.post("/page-protect/scripts/approve", response_model=PageProtectApproveManyResponse)
+def approve_page_protect_scripts(
+    body: PageProtectApproveManyRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Approve several new assets at once. Those with a change to look at are left out."""
+    from ...services.page_protect_review import approve_new
+
+    ids = set(body.ids)
+    approved = approve_new(db, ids, approved_by=getattr(user, "username", None), note=body.note)
+    db.commit()
+    return PageProtectApproveManyResponse(approved=approved, skipped=len(ids) - approved)
+
+
+@router.post("/page-protect/scripts/{sid}/approve", response_model=PageProtectScriptResponse)
+def approve_page_protect_script(
+    sid: int,
+    body: PageProtectApproveRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Approve a new asset, or the changed content of a known one.
+
+    ``hash`` and ``client_hash`` are what you looked at. If the asset has other
+    content by now, nothing is approved and the answer is 409. A change
+    (``hash_changed``) needs ``hash``. That visitors' browsers get other content
+    (``client_hash_mismatch``) needs ``client_hash``.
+    """
+    from ...services.page_protect_review import ContentChanged, approve
+
+    obj = db.get(PageProtectScript, sid)
+    if not obj:
+        raise HTTPException(status_code=404, detail="Script not found")
+    try:
+        approve(
+            db,
+            obj,
+            approved_by=getattr(user, "username", None),
+            note=body.note,
+            expected_hash=body.hash,
+            expected_client_hash=body.client_hash,
+        )
+    except ContentChanged:
+        raise HTTPException(
+            status_code=409,
+            detail="This asset changed again since you opened it. Look at the new version first."
+            if body.hash or body.client_hash
+            else "This asset has changed. Look at the change first, then approve it with its hash.",
+        ) from None
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+@router.get("/page-protect/scripts/{sid}/changes", response_model=PageProtectChangesResponse)
+def get_page_protect_script_changes(
+    sid: int, db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)
+):
+    """What is different between the version before a change and the current one,
+    or between what the platform and what visitors' browsers receive."""
+    from ...services.page_protect_review import compare
+
+    obj = db.get(PageProtectScript, sid)
+    if not obj:
+        raise HTTPException(status_code=404, detail="Script not found")
+    return compare(db, obj)
+
+
+@router.get("/page-protect/scripts/{sid}/pages", response_model=list[PageProtectScriptPageResponse])
+def list_page_protect_script_pages(
+    sid: int, db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)
+):
+    """Pages that load an asset; checkout, login and the like come first."""
+    from ...services.page_protect_pages import list_pages
+
+    if not db.get(PageProtectScript, sid):
+        raise HTTPException(status_code=404, detail="Script not found")
+    return list_pages(db, sid)
 
 
 @router.get("/page-protect/scripts/{sid}/variants", response_model=list[PageProtectScriptVariantResponse])
@@ -766,13 +862,56 @@ def get_page_protect_stats(db: Session = Depends(get_db), user=Depends(get_curre
     return PageProtectStats(**get_stats(db))
 
 
-@router.post("/page-protect/sample", response_model=PageProtectSampleResponse)
-def sample_page_protect_reports(user=Depends(require_write), _=Depends(rate_limit)):
-    """Manually trigger one cycle of CSP report collection from HAProxy logs."""
-    from ...services.page_protect_sampler import sample_csp_reports
+# ----- Alerts -----
 
-    stored = sample_csp_reports(force_recent=True)
-    return PageProtectSampleResponse(stored=stored)
+
+@router.get("/page-protect/alerts/settings", response_model=PageProtectAlertSettings)
+def get_page_protect_alert_settings(
+    db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)
+):
+    from ...services.page_protect_alerts import status
+
+    return status(db)
+
+
+@router.put("/page-protect/alerts/settings", response_model=PageProtectAlertSettings)
+def update_page_protect_alert_settings(
+    body: PageProtectAlertSettingsUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_admin),
+    _=Depends(rate_limit),
+):
+    """Set the webhook and which alerts it gets. Answers with the signing secret when it was created now."""
+    from ...services.page_protect_alerts import save_settings, status
+
+    try:
+        secret = save_settings(db, url=body.webhook_url, events=body.events)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {**status(db), "signing_secret": secret}
+
+
+@router.post("/page-protect/alerts/secret", response_model=PageProtectAlertSettings)
+def rotate_page_protect_alert_secret(
+    db: Session = Depends(get_db), user=Depends(require_admin), _=Depends(rate_limit)
+):
+    """Replace the signing secret. The old one stops working at once."""
+    from ...services.page_protect_alerts import new_secret, status
+
+    secret = new_secret(db)
+    db.commit()
+    return {**status(db), "signing_secret": secret}
+
+
+@router.post("/page-protect/alerts/test")
+def test_page_protect_alerts(db: Session = Depends(get_db), user=Depends(require_admin), _=Depends(rate_limit)):
+    """Send a test alert to the saved webhook."""
+    from ...services.page_protect_alerts import send_test
+
+    error = send_test(db)
+    if error:
+        raise HTTPException(status_code=502, detail=error)
+    return {"status": "ok"}
 
 
 # ----- Baseline collection window -----

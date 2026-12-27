@@ -61,7 +61,6 @@ export interface DomainRuleTestResult {
 
 export const EXCLUSION_MATCH_TYPES = ['domain', 'starts_with', 'ends_with', 'contains', 'wildcard', 'exact'] as const
 export const EXCLUSION_ACTIONS = ['drop', 'ignore'] as const
-export const EXCLUSION_RESOURCE_TYPES = ['script', 'connect', 'img', 'style', 'font', 'frame', 'object', 'other'] as const
 
 export interface Exclusion {
   id: number

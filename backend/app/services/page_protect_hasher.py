@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urljoin, urlparse
 
 from sqlalchemy import or_
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from ..core import leader
@@ -22,6 +23,7 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import PageProtectAssetContent, PageProtectHashObservation, PageProtectScript
 from .page_protect import get_page_protect_settings
+from .page_protect_alerts import raise_alert
 from .page_protect_exclusions import active_rules, is_excluded
 from .page_protect_fetch import (
     MAX_HASH_BODY_BYTES,
@@ -298,6 +300,25 @@ def hash_script(script: PageProtectScript) -> FetchResult | None:
         return None
 
 
+def _lock_row(db: Session, script: PageProtectScript) -> bool:
+    """Read the row as it is now, and let nobody else write it until the commit. False if it is gone.
+
+    A fetch takes seconds, and somebody may approve or reset the asset meanwhile.
+    With the old state, the next change would count as one that is flagged already.
+    """
+    db.flush()
+    if db.get_bind().dialect.name == "sqlite":
+        # It has no row locks. Any write takes the one lock there is.
+        db.query(PageProtectScript).filter(PageProtectScript.id == script.id).update(
+            {PageProtectScript.id: PageProtectScript.id}, synchronize_session=False
+        )
+    try:
+        db.refresh(script, with_for_update=True)
+    except InvalidRequestError:
+        return False
+    return True
+
+
 def check_script(db: Session, script: PageProtectScript) -> str | None:
     """Hash a single script and update its hash fields. Returns the new hash or None.
 
@@ -315,7 +336,10 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
     """
     if script.ignored:
         return None
+    url = script.url
     result = hash_script(script)
+    if not _lock_row(db, script) or script.url != url:
+        return None  # deleted, or another variant represents it now and has its own turn
     now = datetime.now(UTC).replace(tzinfo=None)
     if result is None:
         # Record that a check was attempted even on failure
@@ -348,14 +372,14 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
         if text is not None:
             script.content = text
         logger.info("New variant baselined for script %s", script.url)
-    elif (variant.last_hash if variant is not None else script.last_hash) != new_hash:
+    elif (known_hash := variant.last_hash if variant is not None else script.last_hash) != new_hash:
         script.last_hash = new_hash
         script.last_hash_at = now
         script.hash_checked_at = now
         if not client_driven:
             # A browser-derived baseline contradicted by the server is a
             # source disagreement (client_hash_mismatch), not a code change.
-            script.hash_changed = True
+            _flag_change(db, script, known_hash)
             logger.info("Code change detected for script %s", script.url)
         if text is not None:
             script.content = text
@@ -378,7 +402,7 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
         ):
             # Browsers reported this hash after the server's last good fetch,
             # so it is a current disagreement rather than a stale report.
-            script.client_hash_mismatch = True
+            _flag_mismatch(db, script)
     _store_server_content(db, script, result, now)
     db.flush()
     if script.content is not None and script.content != previous_content:
@@ -386,6 +410,23 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
 
         maybe_auto_queue(db, script)
     return new_hash
+
+
+def _flag_change(db: Session, script: PageProtectScript, known_hash: str | None) -> None:
+    """Flag other content, and alert once until somebody has looked at it."""
+    if script.hash_changed:
+        return
+    script.hash_changed = True
+    script.previous_hash = known_hash
+    raise_alert(db, "changed", "script.changed", script)
+
+
+def _flag_mismatch(db: Session, script: PageProtectScript) -> None:
+    """Flag that browsers get other content than the server fetches, and alert once."""
+    if script.client_hash_mismatch:
+        return
+    script.client_hash_mismatch = True
+    raise_alert(db, "changed", "script.mismatch", script)
 
 
 def _store_server_content(
@@ -443,6 +484,7 @@ def apply_client_hash(
     baseline and change detection instead.
     """
     now = now or datetime.now(UTC).replace(tzinfo=None)
+    url = script.url
     script.client_hash = content_hash
     script.client_hash_at = now
 
@@ -456,10 +498,15 @@ def apply_client_hash(
             return
         check_script(db, script)
         if server_fetch_ok(script):
-            script.client_hash_mismatch = script.last_hash != content_hash
+            if script.last_hash != content_hash:
+                _flag_mismatch(db, script)
+            else:
+                script.client_hash_mismatch = False
             db.flush()
             return
 
+    if not _lock_row(db, script) or script.url != url:
+        return
     script.client_hash_mismatch = False
     if script.first_hash is None:
         script.first_hash = content_hash
@@ -467,8 +514,8 @@ def apply_client_hash(
         script.last_hash = content_hash
         script.hash_changed = False
     elif script.last_hash != content_hash:
+        _flag_change(db, script, script.last_hash)
         script.last_hash = content_hash
-        script.hash_changed = True
         logger.info("Code change detected for script %s (client-corroborated)", script.url)
     db.flush()
 
@@ -489,6 +536,7 @@ def reset_script_hash(db: Session, script: PageProtectScript) -> None:
     script.last_hash_at = None
     script.hash_checked_at = None
     script.hash_changed = False
+    script.previous_hash = None
     script.client_hash = None
     script.client_hash_at = None
     script.client_hash_mismatch = False
@@ -524,21 +572,22 @@ def check_all_scripts(db: Session, force: bool = False) -> int:
         )
         .all()
     )
-    checked = 0
-    attempted = 0
     exclusion_rules = active_rules(db)
-    for script in scripts:
-        if exclusion_rules and is_excluded(exclusion_rules, script):
-            continue  # matches an exclusion rule and hasn't been purged yet
-        if not force:
-            # Skip if checked recently
-            if script.hash_checked_at and script.hash_checked_at > cutoff:
-                continue
-        attempted += 1
-        result = check_script(db, script)
-        if result is not None:
+    due = [
+        script.id
+        for script in scripts
+        # What matches an exclusion rule just has not been purged yet.
+        if not (exclusion_rules and is_excluded(exclusion_rules, script))
+        and (force or not script.hash_checked_at or script.hash_checked_at <= cutoff)
+    ]
+    checked = 0
+    for script_id in due:
+        script = db.get(PageProtectScript, script_id)
+        if script is None:
+            continue  # deleted meanwhile
+        if check_script(db, script) is not None:
             checked += 1
-    if attempted:
+        # One at a time, so that no row stays locked while the next one is fetched.
         db.commit()
     return checked
 

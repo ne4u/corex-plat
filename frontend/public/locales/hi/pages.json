@@ -2866,7 +2866,6 @@
       "policies": "नीतियाँ",
       "scripts": "इन्वेंटरी",
       "reports": "रिपोर्ट्स",
-      "baseline": "बेसलाइन",
       "settings": "सेटिंग्स"
     },
     "dashboard": {
@@ -2876,14 +2875,12 @@
       "activePolicies": "सक्रिय नीतियाँ",
       "topViolatedDirectives": "सबसे अधिक उल्लंघित निर्देश (7दिन)",
       "topBlockedUris": "सबसे अधिक अवरुद्ध URIs (7दिन)",
-      "noData": "कोई डेटा नहीं",
       "loading": "लोड हो रहा है..."
     },
     "baseline": {
       "title": "बेसलाइन संग्रह",
       "baselining": "बेसलाइन बन रही है ({{elapsed}} बीत गया)",
       "complete": "पूर्ण ({{duration}} विंडो)",
-      "noBaselineWindow": "कोई बेसलाइन विंडो नहीं",
       "description": "बेसलाइन विंडो CSP नीति सिफारिशों के लिए एक विश्वसनीय संग्रह अवधि निर्धारित करती है। विंडो शुरू करें, सामान्य ट्रैफ़िक प्रवाहित होने दें, फिर इसे रोकें। अनुशंसक केवल विंडो के दौरान देखे गए डेटा का उपयोग करके एक नीति बनाता है, जिससे संग्रह अवधि के बाहर हमलावर जांच से होने वाले दूषण को कम किया जा सके।",
       "noteOptional": "नोट (वैकल्पिक)",
       "notePlaceholder": "उदा. v2.3 डिप्लॉय के बाद की बेसलाइन",
@@ -2907,12 +2904,10 @@
         "name": "नाम",
         "backends": "बैकएंड्स",
         "mode": "मोड",
-        "sample": "नमूना",
         "enabled": "सक्षम"
       },
       "modeEnforce": "लागू करें",
       "modeMonitor": "निगरानी",
-      "off": "बंद",
       "noPolicies": "अभी तक कोई नीति नहीं",
       "modal": {
         "editTitle": "नीति संपादित करें",
@@ -2932,7 +2927,6 @@
         "addDirective": "निर्देश जोड़ें",
         "noSources": "कोई स्रोत नहीं (केवल फ़्लैग निर्देश)",
         "noDirectives": "अभी तक कोई निर्देश नहीं जोड़ा गया",
-        "autoSuggest": "इन्वेंट्री से स्वतः-सुझाव",
         "detectedScripts": "पहचानी गई स्क्रिप्ट्स (script-src में जोड़ें):",
         "detectedConnections": "पहचानी गई कनेक्शन्स (connect-src में जोड़ें):",
         "cspHeaderPreview": "CSP हेडर पूर्वावलोकन",
@@ -3004,14 +2998,9 @@
       "title": "CSP उल्लंघन रिपोर्ट्स",
       "exportCsv": "CSV निर्यात करें",
       "clearAll": "सभी साफ़ करें",
-      "filterByDirective": "उल्लंघित निर्देश द्वारा फ़िल्टर करें...",
       "filterByBackend": "बैकएंड द्वारा फ़िल्टर करें...",
       "tableHeaders": {
-        "time": "समय",
-        "clientIp": "क्लाइंट IP",
-        "documentUri": "दस्तावेज़ URI",
         "directive": "निर्देश",
-        "blockedUri": "अवरुद्ध URI",
         "backend": "बैकएंड"
       },
       "loading": "लोड हो रहा है...",
@@ -3031,11 +3020,6 @@
       "saveSettings": "सेटिंग्स सहेजें",
       "saving": "सहेजा जा रहा है...",
       "settingsSavedAlert": "सेटिंग्स सहेजी गईं। प्रभावी होने के लिए कॉन्फ़िगरेशन लागू करें।",
-      "manualReportCollection": "मैनुअल रिपोर्ट संग्रह",
-      "manualReportCollectionHelp": "coreX लॉग से तत्काल CSP रिपोर्ट नमूना ट्रिगर करता है।",
-      "sampleReportsNow": "अभी रिपोर्ट्स नमूना लें",
-      "sampling": "नमूना लिया जा रहा है...",
-      "sampleComplete": "CSP रिपोर्ट नमूना पूर्ण। {{count}} नई रिपोर्ट्स संग्रहीत की गईं।",
       "beaconSectionTitle": "इन्वेंटरी बीकन और बीकन ट्रस्ट",
       "beaconRequiresRespTransform": "इन्वेंटरी बीकन और बीकन ट्रस्ट का उपयोग करने के लिए ग्लोबल विकल्पों में रिस्पॉन्स ट्रांसफ़ॉर्मेशन सक्षम होने चाहिए।",
       "inventoryBeacon": "इन्वेंटरी बीकन",

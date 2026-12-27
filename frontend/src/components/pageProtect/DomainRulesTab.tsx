@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, Pencil, Trash2, CopyPlus, ScanSearch, FlaskConical, X } from 'lucide-react'
+import { Plus, Pencil, Trash2, CopyPlus, ScanSearch, X } from 'lucide-react'
 import { pageProtect, getErrorDetail, DomainRuleInput } from '../../services/api'
 import { useNotifications } from '../../contexts/NotificationContext'
-import { IconButton, Badge } from '../ui'
+import { cn } from '../../lib/utils'
+import Modal from '../Modal'
+import { Badge, Button, IconButton } from '../ui'
+import { EmptyRow, FormButtons, SecondLine, TabHeader, TableCard, Th } from './layout'
 import { CategoryLabel } from './ScriptAnalysis'
 import {
   ANALYSIS_CATEGORIES,
   RULE_SOURCES,
   TRUST_LEVELS,
   DomainRule,
-  DomainRuleTestResult,
 } from './analysisTypes'
 
 const SOURCE_VARIANT = { user: 'info', builtin: 'default', ai: 'warning' } as const
@@ -26,7 +28,7 @@ interface FormState {
 
 const EMPTY_FORM: FormState = { id: null, pattern: '', category: 'framework', trust: 'neutral', note: '' }
 
-export default function DomainRulesTab() {
+export default function DomainRulesTab({ onChanged }: { onChanged?: () => void }) {
   const { t } = useTranslation(['pages', 'common'])
   const { addNotification } = useNotifications()
   const [rules, setRules] = useState<DomainRule[]>([])
@@ -35,8 +37,6 @@ export default function DomainRulesTab() {
   const [search, setSearch] = useState('')
   const [form, setForm] = useState<FormState | null>(null)
   const [saving, setSaving] = useState(false)
-  const [testUrl, setTestUrl] = useState('')
-  const [testResult, setTestResult] = useState<DomainRuleTestResult | null>(null)
   const [hint, setHint] = useState<{ pattern: string; count: number } | null>(null)
 
   const title = t('pages:pageProtect.domainRules.title')
@@ -68,6 +68,7 @@ export default function DomainRulesTab() {
   const afterChange = (pattern: string, count: number | null | undefined) => {
     setHint(count ? { pattern, count } : null)
     load()
+    onChanged?.()
   }
 
   const save = async () => {
@@ -126,84 +127,34 @@ export default function DomainRulesTab() {
     }
   }
 
-  const runTest = async () => {
-    if (!testUrl.trim()) return
-    try {
-      const r = await pageProtect.domainRules.test(testUrl.trim())
-      setTestResult(r.data)
-    } catch (err) {
-      setTestResult(null)
-      fail(err)
-    }
-  }
-
   const sourceLabel = (s: string) => t(`pages:pageProtect.domainRules.sources.${s}`)
   const trustLabel = (s: string) => t(`pages:pageProtect.domainRules.trust.${s}`)
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-semibold">{title}</h3>
-          <p className="text-sm text-muted-foreground max-w-3xl">{t('pages:pageProtect.domainRules.description')}</p>
-        </div>
-        <button className="btn-primary text-sm" onClick={() => setForm({ ...EMPTY_FORM })}>
-          <Plus className="w-4 h-4 inline me-1" /> {t('pages:pageProtect.domainRules.add')}
-        </button>
-      </div>
-
-      <div className="rounded-lg border border-border bg-card p-4 shadow-sm space-y-2">
-        <label className="label" htmlFor="pp-rule-test">{t('pages:pageProtect.domainRules.testTitle')}</label>
-        <div className="flex gap-2">
-          <input
-            id="pp-rule-test"
-            className="input flex-1 font-mono"
-            placeholder="https://cdn.example.com/app.js"
-            value={testUrl}
-            onChange={(e) => setTestUrl(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && runTest()}
-          />
-          <button className="btn-secondary text-sm" onClick={runTest} disabled={!testUrl.trim()}>
-            <FlaskConical className="w-4 h-4 inline me-1" /> {t('pages:pageProtect.domainRules.testButton')}
-          </button>
-        </div>
-        {testResult && (
-          <div className="text-sm space-y-1" data-testid="domain-rule-test-result">
-            <p className="flex items-center gap-2">
-              <span className="font-mono">{testResult.host}</span> →
-              <CategoryLabel category={testResult.category} />
-              {testResult.vendor && <Badge size="sm" variant="success">{trustLabel('vendor')}</Badge>}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {testResult.rule
-                ? t('pages:pageProtect.domainRules.testRule', {
-                    source: sourceLabel(testResult.rule.source),
-                    pattern: testResult.rule.pattern,
-                  })
-                : t('pages:pageProtect.domainRules.testNoRule')}
-            </p>
-          </div>
-        )}
-      </div>
+      <TabHeader
+        title={title}
+        count={t('pages:pageProtect.domainRules.count', { count: visible.length })}
+        description={t('pages:pageProtect.domainRules.description')}
+      >
+        <Button size="sm" className="whitespace-nowrap" icon={Plus} onClick={() => setForm({ ...EMPTY_FORM })}>
+          {t('pages:pageProtect.domainRules.add')}
+        </Button>
+      </TabHeader>
 
       {hint && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/40 bg-primary/10 px-4 py-2 text-sm">
           <span className="flex-1">
             {t('pages:pageProtect.domainRules.reanalyzeHint', { count: hint.count, pattern: hint.pattern })}
           </span>
-          <button className="btn-primary text-xs" onClick={reanalyze}>
-            <ScanSearch className="w-3 h-3 inline me-1" /> {t('pages:pageProtect.domainRules.reanalyze')}
-          </button>
+          <Button size="sm" icon={ScanSearch} onClick={reanalyze}>{t('pages:pageProtect.domainRules.reanalyze')}</Button>
           <IconButton icon={X} aria-label={t('common:actions.close')} onClick={() => setHint(null)} />
         </div>
       )}
 
       {form && (
-        <div className="rounded-lg border border-border bg-card p-4 shadow-sm space-y-3">
-          <h4 className="text-sm font-semibold">
-            {form.id ? t('pages:pageProtect.domainRules.editTitle') : t('pages:pageProtect.domainRules.add')}
-          </h4>
-          <div className="grid gap-3 md:grid-cols-3">
+        <Modal open onClose={() => setForm(null)} title={t(form.id ? 'pages:pageProtect.domainRules.editTitle' : 'pages:pageProtect.domainRules.add')}>
+          <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save() }}>
             <div>
               <label className="label" htmlFor="pp-rule-pattern">{t('pages:pageProtect.domainRules.columns.domain')}</label>
               <input
@@ -215,61 +166,59 @@ export default function DomainRulesTab() {
               />
               <p className="text-xs text-muted-foreground mt-1">{t('pages:pageProtect.domainRules.patternHelp')}</p>
             </div>
-            <div>
-              <label className="label" htmlFor="pp-rule-category">{t('pages:pageProtect.domainRules.columns.category')}</label>
-              <select
-                id="pp-rule-category"
-                className="input w-full"
-                value={form.category}
-                onChange={(e) => setForm({ ...form, category: e.target.value })}
-              >
-                {ANALYSIS_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>{t(`pages:pageProtect.analysis.categories.${c}`)}</option>
-                ))}
-              </select>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="label" htmlFor="pp-rule-category">{t('pages:pageProtect.domainRules.columns.category')}</label>
+                <select
+                  id="pp-rule-category"
+                  className="input w-full"
+                  value={form.category}
+                  onChange={(e) => setForm({ ...form, category: e.target.value })}
+                >
+                  {ANALYSIS_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>{t(`pages:pageProtect.analysis.categories.${c}`)}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label" htmlFor="pp-rule-trust">{t('pages:pageProtect.domainRules.columns.trust')}</label>
+                <select
+                  id="pp-rule-trust"
+                  className="input w-full"
+                  value={form.trust}
+                  onChange={(e) => setForm({ ...form, trust: e.target.value as FormState['trust'] })}
+                >
+                  {TRUST_LEVELS.map((lvl) => <option key={lvl} value={lvl}>{trustLabel(lvl)}</option>)}
+                </select>
+                <p className="text-xs text-muted-foreground mt-1">{t(`pages:pageProtect.domainRules.trustHelp.${form.trust}`)}</p>
+              </div>
             </div>
             <div>
-              <label className="label" htmlFor="pp-rule-trust">{t('pages:pageProtect.domainRules.columns.trust')}</label>
-              <select
-                id="pp-rule-trust"
+              <label className="label" htmlFor="pp-rule-note">{t('pages:pageProtect.domainRules.columns.note')}</label>
+              <input
+                id="pp-rule-note"
                 className="input w-full"
-                value={form.trust}
-                onChange={(e) => setForm({ ...form, trust: e.target.value as FormState['trust'] })}
-              >
-                {TRUST_LEVELS.map((lvl) => <option key={lvl} value={lvl}>{trustLabel(lvl)}</option>)}
-              </select>
-              <p className="text-xs text-muted-foreground mt-1">{t(`pages:pageProtect.domainRules.trustHelp.${form.trust}`)}</p>
+                maxLength={500}
+                value={form.note}
+                onChange={(e) => setForm({ ...form, note: e.target.value })}
+              />
             </div>
-          </div>
-          <div>
-            <label className="label" htmlFor="pp-rule-note">{t('pages:pageProtect.domainRules.columns.note')}</label>
-            <input
-              id="pp-rule-note"
-              className="input w-full"
-              maxLength={500}
-              value={form.note}
-              onChange={(e) => setForm({ ...form, note: e.target.value })}
-            />
-          </div>
-          <div className="flex gap-2">
-            <button className="btn-primary text-sm" onClick={save} disabled={saving || !form.pattern.trim()}>
-              {saving ? t('common:actions.saving') : t('common:actions.save')}
-            </button>
-            <button className="btn-secondary text-sm" onClick={() => setForm(null)}>{t('common:actions.cancel')}</button>
-          </div>
-        </div>
+            <FormButtons saving={saving} disabled={!form.pattern.trim()} onCancel={() => setForm(null)} />
+          </form>
+        </Modal>
       )}
 
       <div className="flex flex-wrap gap-2">
         <input
-          className="input w-64"
+          type="search"
+          className="input !w-64"
           aria-label={t('pages:pageProtect.domainRules.search')}
           placeholder={t('pages:pageProtect.domainRules.search')}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
         <select
-          className="input w-48"
+          className="input !w-auto"
           aria-label={t('pages:pageProtect.domainRules.sourceFilter')}
           value={source}
           onChange={(e) => setSource(e.target.value)}
@@ -277,90 +226,82 @@ export default function DomainRulesTab() {
           <option value="">{t('pages:pageProtect.domainRules.allSources')}</option>
           {RULE_SOURCES.map((s) => <option key={s} value={s}>{sourceLabel(s)}</option>)}
         </select>
-        <span className="self-center text-xs text-muted-foreground">
-          {t('pages:pageProtect.domainRules.count', { count: visible.length })}
-        </span>
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
-        <table className="w-full text-sm text-start">
-          <thead className="text-muted-foreground border-b border-border">
-            <tr>
-              <th>{t('pages:pageProtect.domainRules.columns.domain')}</th>
-              <th>{t('pages:pageProtect.domainRules.columns.source')}</th>
-              <th>{t('pages:pageProtect.domainRules.columns.category')}</th>
-              <th>{t('pages:pageProtect.domainRules.columns.trust')}</th>
-              <th>{t('pages:pageProtect.domainRules.columns.note')}</th>
-              <th>{t('pages:pageProtect.domainRules.columns.enabled')}</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {!loading && visible.length === 0 && (
-              <tr>
-                <td colSpan={7} className="text-center text-muted-foreground py-6">
-                  {t('pages:pageProtect.domainRules.empty')}
+      <TableCard className="min-w-[48rem]">
+        <thead className="border-b border-border text-xs text-muted-foreground">
+          <tr>
+            <Th className="ps-4">{t('pages:pageProtect.domainRules.columns.domain')}</Th>
+            <Th>{t('pages:pageProtect.domainRules.columns.category')}</Th>
+            <Th>{t('pages:pageProtect.domainRules.columns.trust')}</Th>
+            <Th>{t('pages:pageProtect.domainRules.columns.source')}</Th>
+            <Th className="w-24">{t('pages:pageProtect.domainRules.columns.enabled')}</Th>
+            <th className="w-20" />
+          </tr>
+        </thead>
+        <tbody>
+          {visible.length === 0 && (
+            <EmptyRow colSpan={6}>{loading ? t('common:actions.loading') : t('pages:pageProtect.domainRules.empty')}</EmptyRow>
+          )}
+          {visible.map((r) => {
+            const overridden = r.source !== 'user' && userPatterns.has(r.pattern)
+            const off = (!r.enabled || overridden) && 'opacity-60'
+            return (
+              <tr key={r.id} className="border-t border-border/60 align-top first:border-t-0 hover:bg-muted/20">
+                <td className={cn('py-2.5 pe-4 ps-4', off)}>
+                  <div className="font-mono text-[13px] leading-5">{r.pattern}</div>
+                  {(overridden || r.note) && (
+                    <SecondLine>
+                      <span className="max-w-md truncate" title={r.note || ''}>
+                        {overridden ? t('pages:pageProtect.domainRules.overridden') : r.note}
+                      </span>
+                    </SecondLine>
+                  )}
+                </td>
+                <td className={cn('py-2.5 pe-4', off)}><CategoryLabel category={r.category} /></td>
+                <td className={cn('py-2.5 pe-4', off)}><Badge size="sm" variant={TRUST_VARIANT[r.trust]}>{trustLabel(r.trust)}</Badge></td>
+                <td className={cn('py-2.5 pe-4', off)}><Badge size="sm" variant={SOURCE_VARIANT[r.source]}>{sourceLabel(r.source)}</Badge></td>
+                <td className="py-2.5 pe-4">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4"
+                    checked={r.enabled}
+                    onChange={() => toggle(r)}
+                    aria-label={t('pages:pageProtect.domainRules.toggle', { pattern: r.pattern })}
+                  />
+                </td>
+                <td className="py-2 pe-3">
+                  <div className="flex justify-end gap-1">
+                    {r.source === 'user' ? (
+                      <>
+                        <IconButton
+                          icon={Pencil}
+                          aria-label={t('common:actions.edit')}
+                          onClick={() =>
+                            setForm({ id: r.id, pattern: r.pattern, category: r.category, trust: r.trust, note: r.note || '' })
+                          }
+                        />
+                        <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => remove(r)} />
+                      </>
+                    ) : (
+                      !overridden && (
+                        <IconButton
+                          icon={CopyPlus}
+                          aria-label={t('pages:pageProtect.domainRules.override')}
+                          title={t('pages:pageProtect.domainRules.readOnlyHint')}
+                          onClick={() =>
+                            setForm({ id: null, pattern: r.pattern, category: r.category, trust: r.trust, note: '' })
+                          }
+                        />
+                      )
+                    )}
+                  </div>
                 </td>
               </tr>
-            )}
-            {visible.map((r) => {
-              const overridden = r.source !== 'user' && userPatterns.has(r.pattern)
-              return (
-                <tr key={r.id} className={`border-b border-border last:border-0 ${r.enabled ? '' : 'opacity-60'}`}>
-                  <td className="py-2 font-mono">
-                    {r.pattern}
-                    {overridden && (
-                      <span className="block text-xs text-muted-foreground font-sans">
-                        {t('pages:pageProtect.domainRules.overridden')}
-                      </span>
-                    )}
-                  </td>
-                  <td><Badge size="sm" variant={SOURCE_VARIANT[r.source]}>{sourceLabel(r.source)}</Badge></td>
-                  <td><CategoryLabel category={r.category} /></td>
-                  <td><Badge size="sm" variant={TRUST_VARIANT[r.trust]}>{trustLabel(r.trust)}</Badge></td>
-                  <td className="max-w-xs truncate text-xs text-muted-foreground" title={r.note || ''}>{r.note}</td>
-                  <td>
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4"
-                      checked={r.enabled}
-                      onChange={() => toggle(r)}
-                      aria-label={t('pages:pageProtect.domainRules.toggle', { pattern: r.pattern })}
-                    />
-                  </td>
-                  <td>
-                    <div className="flex gap-1 justify-end">
-                      {r.source === 'user' ? (
-                        <>
-                          <IconButton
-                            icon={Pencil}
-                            aria-label={t('common:actions.edit')}
-                            onClick={() =>
-                              setForm({ id: r.id, pattern: r.pattern, category: r.category, trust: r.trust, note: r.note || '' })
-                            }
-                          />
-                          <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => remove(r)} />
-                        </>
-                      ) : (
-                        !overridden && (
-                          <IconButton
-                            icon={CopyPlus}
-                            aria-label={t('pages:pageProtect.domainRules.override')}
-                            title={t('pages:pageProtect.domainRules.readOnlyHint')}
-                            onClick={() =>
-                              setForm({ id: null, pattern: r.pattern, category: r.category, trust: r.trust, note: '' })
-                            }
-                          />
-                        )
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
+            )
+          })}
+        </tbody>
+      </TableCard>
     </div>
   )
 }

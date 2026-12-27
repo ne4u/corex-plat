@@ -11,7 +11,6 @@ const { rulesApi, addNotification } = vi.hoisted(() => ({
     create: vi.fn(),
     update: vi.fn(),
     remove: vi.fn(),
-    test: vi.fn(),
     reanalyze: vi.fn(),
   },
 }))
@@ -113,20 +112,6 @@ describe('DomainRulesTab', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await user.click(within(rowFor('cdn.mycorp.example')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(rulesApi.remove).toHaveBeenCalledWith(4))
-  })
-
-  it('tests a URL and explains the deciding rule', async () => {
-    rulesApi.test.mockResolvedValue({
-      data: { host: 'js.stripe.com', category: 'payment', vendor: true, rule: { id: 1, pattern: 'js.stripe.com', category: 'payment', trust: 'vendor', source: 'builtin' } },
-    })
-    const user = userEvent.setup()
-    renderTab()
-    await screen.findByText('js.stripe.com')
-    await user.type(screen.getByLabelText('Test a URL'), 'https://js.stripe.com/v3/')
-    await user.click(screen.getByRole('button', { name: 'Test' }))
-    const result = await screen.findByTestId('domain-rule-test-result')
-    expect(within(result).getByText('Payment')).toBeInTheDocument()
-    expect(within(result).getByText('Decided by the Built-in rule for js.stripe.com.')).toBeInTheDocument()
   })
 
   it('shows API errors such as read-only rejections', async () => {

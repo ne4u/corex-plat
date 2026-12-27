@@ -60,6 +60,10 @@ METRICS_TABLES = {
     "page_protect_scripts",
     "page_protect_script_analyses",
     "page_protect_script_variants",
+    "page_protect_script_pages",
+    "page_protect_hash_observations",
+    "page_protect_asset_contents",
+    "page_protect_alerts",
     "cache_metric_snapshots",
 }
 

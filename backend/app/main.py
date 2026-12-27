@@ -37,6 +37,7 @@ from .services.mcp_catalog_sync import start_mcp_catalog_sync
 from .services.mcp_metrics import start_mcp_sampler
 from .services.metrics import start_sampler as start_metrics_sampler
 from .services.node_sync import start_node_sync, stop_node_sync
+from .services.page_protect_alerts import start_page_protect_alerts
 from .services.page_protect_analysis import start_page_protect_analyzer
 from .services.page_protect_hasher import start_page_protect_hasher
 from .services.page_protect_ingest import start_page_protect_ingest
@@ -86,6 +87,7 @@ def _start_leader_services() -> None:
     start_page_protect_hasher()
     start_page_protect_analyzer()
     start_page_protect_ingest()
+    start_page_protect_alerts()
 
     # Beacon Trust — re-seed stick table from Valkey (survives HAProxy reload)
     # and start the periodic export thread.

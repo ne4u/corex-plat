@@ -358,12 +358,16 @@ families:
   `update_page_protect_domain_rule`, `delete_page_protect_domain_rule`,
   `reanalyze_page_protect_domain`. Built-in and AI rules are read-only except
   `enabled`; add a user rule for the same domain to override them.
+- Review: scripts, frames and plugins nobody has seen before have `review_status` `new`
+  (filter `list_page_protect_scripts` by it). `approve_page_protect_script` approves a new
+  or changed one with the content it has now: pass the `hash` you looked at (a must for a change).
+  `approve_page_protect_scripts` approves several new ones. `list_page_protect_script_pages`
+  lists the pages that load one. Approve only what the user told you to.
 - Baselines/recommendations: `get_page_protect_baseline`, `start_page_protect_baseline`,
   `stop_page_protect_baseline`, `clear_page_protect_baseline`,
   `get_page_protect_recommendation` (origins it holds back are listed under `held_back`),
   `review_page_protect_policy` (AI review of a draft policy; suggestions only, nothing applied).
-- CSP/reporting: `list_csp_reports`, `export_csp_reports`, `clear_csp_reports`,
-  `sample_page_protect_reports`.
+- CSP/reporting: `list_csp_reports`, `export_csp_reports`, `clear_csp_reports`.
 - Settings/stats: `get_page_protect_settings`, `update_page_protect_settings`,
   `get_page_protect_stats`.
 
