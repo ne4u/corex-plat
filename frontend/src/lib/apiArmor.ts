@@ -150,7 +150,8 @@ export interface Anomaly {
   path: string
   dimension: string
   observed_value: string | null
-  expected_values: { values?: unknown[] } | null
+  /** The count is of all of them; the values may be only the first few. */
+  expected_values: { values?: unknown[]; count?: number } | null
   request_id: string | null
   client_ip: string | null
   created_at: string | null

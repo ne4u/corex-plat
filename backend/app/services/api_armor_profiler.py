@@ -12,8 +12,9 @@ observed normal values across multiple dimensions:
 6. req_fp fingerprint
 7. Client signals (param keys, param types, header count, path depth)
 
-When a request's dimension values are not in the learned baseline, an anomaly
-is recorded (if enforcement mode is active).
+Once a profile is learned, its values no longer change. A request that differs
+from them is recorded as an anomaly, whether the policy agent let it through
+(``log_only``) or denied it (``enforce``).
 """
 
 import json
@@ -24,6 +25,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -68,6 +70,11 @@ DIMENSIONS = [
     "req_fp_param_keys",  # parameter key names
     "req_fp_param_types",  # parameter type signature
 ]
+
+# Anyone who can send requests can cause anomalies, so their number and size are limited.
+ANOMALIES_KEPT = 10_000
+ANOMALY_EXPECTED_VALUES = 20
+ANOMALY_VALUE_CHARS = 2_000
 
 
 def profiling_log_path() -> str:
@@ -228,6 +235,7 @@ class ApiArmorProfiler:
             try:
                 for entry in entries:
                     ingest_profiling_entry(db, entry)
+                drop_oldest_anomalies(db)
                 db.commit()
             except Exception as exc:
                 logger.error("Error processing profiling batch: %s", exc)
@@ -294,6 +302,10 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
         db.query(ApiProfile).filter(ApiProfile.method == method).filter(ApiProfile.path == normalized_path).first()
     )
 
+    # The agent denied it for another version of the profile. That is nothing to learn from.
+    if entry.get("denied") and not (profile and profile.learned):
+        return
+
     if not profile:
         profile = ApiProfile(
             method=method,
@@ -306,7 +318,27 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
         db.add(profile)
         db.flush()
 
-    # Update dimensions with observed values
+    if profile.learned:
+        _record_anomaly(db, profile, entry)
+    else:
+        _learn_dimensions(profile, entry)
+    profile.sample_count = (profile.sample_count or 0) + 1
+    profile.last_seen = datetime.now(UTC)
+    if not profile.enforcement:
+        profile.enforcement = "log_only"
+
+    # Update status codes
+    status = entry.get("response_status")
+    if status:
+        codes = profile.status_codes or {}
+        status_str = str(status)
+        codes[status_str] = codes.get(status_str, 0) + 1
+        profile.status_codes = codes
+        flag_modified(profile, "status_codes")
+
+
+def _learn_dimensions(profile: ApiProfile, entry: dict) -> None:
+    """Add the values of a request to a profile that still learns."""
     dims = profile.dimensions or {}
     for dim in DIMENSIONS:
         value = extract_dimension(entry, dim)
@@ -322,35 +354,36 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
 
     profile.dimensions = dims
     flag_modified(profile, "dimensions")
-    profile.sample_count = (profile.sample_count or 0) + 1
-    profile.last_seen = datetime.now(UTC)
-    if not profile.enforcement:
-        profile.enforcement = "log_only"
 
-    # Update status codes
-    status = entry.get("response_status")
-    if status:
-        codes = profile.status_codes or {}
-        status_str = str(status)
-        codes[status_str] = codes.get(status_str, 0) + 1
-        profile.status_codes = codes
-        flag_modified(profile, "status_codes")
 
-    # Check for anomalies if profile is learned
-    if profile.learned:
-        anomaly_dim = check_anomaly(profile, entry)
-        if anomaly_dim:
-            anomaly = ApiAnomaly(
-                listener_id=entry.get("listener_id"),
-                method=method,
-                path=normalized_path,
-                dimension=anomaly_dim,
-                observed_value=json.dumps(extract_dimension(entry, anomaly_dim)),
-                expected_values={"values": list(dims.get(anomaly_dim, {}).get("values", []))},
-                request_id=entry.get("request_id"),
-                client_ip=entry.get("client_ip"),
-            )
-            db.add(anomaly)
+def _record_anomaly(db: Session, profile: ApiProfile, entry: dict) -> None:
+    """Record how a request differs from a learned profile, if it does."""
+    dimension = check_anomaly(profile, entry)
+    if dimension is None:
+        return
+    observed = json.dumps(extract_dimension(entry, dimension))
+    if len(observed) > ANOMALY_VALUE_CHARS:
+        observed = observed[:ANOMALY_VALUE_CHARS] + "…"
+    expected = profile.dimensions[dimension].get("values", [])
+    db.add(
+        ApiAnomaly(
+            listener_id=entry.get("listener_id"),
+            method=profile.method,
+            path=profile.path,
+            dimension=dimension,
+            observed_value=observed,
+            expected_values={"values": expected[:ANOMALY_EXPECTED_VALUES], "count": len(expected)},
+            request_id=entry.get("request_id"),
+            client_ip=entry.get("client_ip"),
+        )
+    )
+
+
+def drop_oldest_anomalies(db: Session, keep: int = ANOMALIES_KEPT) -> None:
+    """Keep only the newest anomalies."""
+    newest = db.query(func.max(ApiAnomaly.id)).scalar()
+    if newest and newest > keep:
+        db.query(ApiAnomaly).filter(ApiAnomaly.id <= newest - keep).delete(synchronize_session=False)
 
 
 def normalize_path(path: str) -> str:
@@ -385,12 +418,9 @@ def extract_dimension(entry: dict, dimension: str) -> Any:
         return entry.get("content_type")
     elif dimension == "auth_type":
         return entry.get("auth_type", "n")
-    elif dimension == "req_fp":
-        return entry.get("req_fp")
-    elif dimension == "req_fp_param_keys":
-        return entry.get("req_fp_param_keys")
-    elif dimension == "req_fp_param_types":
-        return entry.get("req_fp_param_types")
+    elif dimension in ("req_fp", "req_fp_param_keys", "req_fp_param_types"):
+        # Empty without parameters. The policy agent does not compare that either.
+        return entry.get(dimension) or None
     return None
 
 
@@ -398,15 +428,16 @@ def check_anomaly(profile: ApiProfile, entry: dict) -> str | None:
     """Check if a request entry is anomalous compared to the learned profile.
 
     Returns the dimension name that is anomalous, or None if no anomaly.
+    Decides like ``profile_decision`` in the policy agent: a dimension that
+    the profile has no values for is not compared.
     """
     dims = profile.dimensions or {}
     for dim in DIMENSIONS:
         value = extract_dimension(entry, dim)
-        if value is None:
+        if value is None or dim not in dims:
             continue
         value_str = json.dumps(value) if not isinstance(value, str) else value
-        known_values = dims.get(dim, {}).get("values", [])
-        if value_str not in known_values:
+        if value_str not in dims[dim].get("values", []):
             return dim
     return None
 

@@ -34,7 +34,7 @@ export default function Anomalies() {
 
   const expected = (row: Anomaly) => {
     const values = valuesOf(row.expected_values)
-    const more = values.length - VALUES
+    const more = (row.expected_values?.count ?? values.length) - VALUES
     return `${values.slice(0, VALUES).map((value) => value || t('pages:apiArmor.profiles.nothing')).join(' | ')}${more > 0 ? ` ${t('pages:apiArmor.profiles.moreValues', { count: more })}` : ''}`
   }
 

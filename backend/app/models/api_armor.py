@@ -169,8 +169,8 @@ class ApiProfile(Base):
 class ApiAnomaly(Base):
     """A request that deviated from the learned ApiProfile on one or more dimensions.
 
-    Recorded by the profiler sampler when enforcement mode is active and a
-    request's dimension values are not in the learned baseline.
+    Recorded by the profiler sampler when a request's dimension values are not
+    in the learned baseline, whether or not the request was denied for it.
     """
 
     __tablename__ = "api_anomalies"

@@ -193,7 +193,7 @@ def ingest_schema_learning_entry(db: Session, entry: dict[str, Any], *, commit: 
     path = entry.get("path", "")
     if not method or not path:
         return
-    if entry.get("auth_valid") is False:
+    if entry.get("auth_valid") is False or entry.get("denied"):
         return
 
     body = entry.get("body_sample")

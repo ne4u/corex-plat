@@ -1709,7 +1709,7 @@ impl PolicyAgent {
         let mut armor = None;
         let mut v = self.decide_request(&rt, req, &mut disc, &mut armor).await;
         if let Some(data) = armor {
-            rt.armor.learn(req, data, Self::listener_id(req));
+            rt.armor.learn(req, data, Self::listener_id(req), &uid);
         }
         if v.action != "allow" {
             // The application never sees it, so no response will settle it.
@@ -2097,6 +2097,8 @@ impl PolicyAgent {
                 let mut v = Verdict::deny(403, "policy: api profile anomaly");
                 v.vars.push(("req_fp".into(), data.fp.var()));
                 apply_claim_headers(&mut v, &[], &data.strip_headers);
+                // For the list of anomalies.
+                *armor = Some(data);
                 return v;
             }
             strip_headers = data.strip_headers.clone();
@@ -6428,6 +6430,60 @@ mod tests {
             }}},
         }));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn requests_that_differ_from_a_profile_are_logged_with_their_sender() {
+        for (enforcement, status) in [("log_only", None), ("enforce", Some(403))] {
+            let dir = std::env::temp_dir().join(format!("pa-anomaly-{}", rand::random::<u64>()));
+            let log = dir.join("profiling.log");
+            let bundle: PolicyBundle = serde_json::from_value(json!({
+                "api_armor": {
+                    "enabled": true, "profiling_learning_enabled": true, "profiling_log_path": log,
+                    "profiles": [{
+                        "method": "POST", "path": "/api/items", "learned": true, "enforcement": enforcement,
+                        "dimensions": {"body_structure": {"values": ["[\"name\"]"], "count": 100}},
+                    }],
+                },
+            }))
+            .unwrap();
+            let agent = PolicyAgent::new(bundle, None).unwrap();
+            let mut req = http_request();
+            req.fields.insert("method".into(), Value::Str("POST".into()));
+            req.fields.insert("uri".into(), Value::Str("/api/items".into()));
+            req.fields.insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(203, 0, 113, 9)));
+            req.fields.insert("vars".into(), Value::Kvl(vec![("api_armor".into(), Value::Str("1".into()))]));
+            req.headers.insert("content-type".into(), vec!["application/json".into()]);
+            let mut uid = String::new();
+            for body in [r#"{"name":"a"}"#, r#"{"name":"a","is_admin":true}"#] {
+                req.body = body.as_bytes().to_vec();
+                let v = agent.handle(&req).await;
+                assert_eq!(v.status, status.filter(|_| body.contains("is_admin")), "{enforcement} {body}");
+                uid = v.vars.iter().find(|(k, _)| k == "unique_id").unwrap().1.to_string();
+            }
+
+            let mut lines: Vec<serde_json::Value> = Vec::new();
+            for _ in 0..200 {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                lines = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+                if lines.len() == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(lines.len(), 2, "{enforcement}");
+            let (usual, differs) = (&lines[0], &lines[1]);
+            assert_eq!(usual["profile_anomaly"], false);
+            assert!(usual.get("client_ip").is_none() && usual.get("request_id").is_none(), "{usual}");
+            assert_eq!(differs["profile_anomaly"], true);
+            assert_eq!(differs["client_ip"], "203.0.113.9");
+            assert_eq!(differs["request_id"], uid);
+            assert_eq!(differs["body_structure"]["top_keys"], json!(["is_admin", "name"]));
+            // What was denied is marked, and has nothing to learn a schema from.
+            assert_eq!(differs.get("denied").is_some(), status.is_some());
+            assert_eq!(differs.get("body_sample").is_none(), status.is_some());
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     #[tokio::test]

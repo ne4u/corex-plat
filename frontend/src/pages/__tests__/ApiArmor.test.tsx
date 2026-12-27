@@ -281,6 +281,17 @@ describe('behavior', () => {
     expect(screen.queryByRole('button', { name: 'Finish learning' })).not.toBeInTheDocument()
   })
 
+  test('an anomaly shows what is usual, and how much more there is', async () => {
+    api.anomalies.list.mockImplementation(() => answer([{
+      id: 1, method: 'POST', path: '/orders', dimension: 'content_type', observed_value: '"text/xml"', request_id: 'abc', client_ip: '203.0.113.9', created_at: null,
+      expected_values: { values: ['a/1', 'a/2', 'a/3', 'a/4'], count: 50 },
+    }]))
+    show('behavior')
+    expect(await screen.findByText('a/1 | a/2 | a/3 and 47 more')).toBeInTheDocument()
+    expect(screen.getByText('text/xml')).toBeInTheDocument()
+    expect(screen.getByText('203.0.113.9')).toBeInTheDocument()
+  })
+
   test('a learned profile can block', async () => {
     api.profiles.list.mockImplementation(() => answer([{ ...profile, learned: true, sample_count: 120 }]))
     show('behavior')
