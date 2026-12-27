@@ -63,6 +63,7 @@ _SPECIAL_CASES = [
     (r"^/certificates/(\d+)/issue$", "POST", "issue_certificate", "certificate", 1),
     (r"^/certificates/(\d+)/upload$", "POST", "upload_certificate", "certificate", 1),
     (r"^/certificates/renew$", "POST", "renew_certificates", "certificate", None),
+    (r"^/certificates/inspect$", "POST", "inspect_certificate", "certificate", None),
     # WAF rule lifecycle
     (r"^/waf/rules/import$", "POST", "import_waf_rules", "waf_rule", None),
     (r"^/waf/rules/(\d+)/snapshot$", "POST", "snapshot_waf_rule", "waf_rule", 1),
@@ -245,6 +246,8 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/mcp/teams/\d+/members$"),
     ("DELETE", r"^/mcp/teams/\d+/members/\d+$"),
     ("POST", r"^/mcp/skills/\d+/versions$"),
+    # --- Only reads the certificate that was sent ---
+    ("POST", r"^/certificates/inspect$"),
     # --- SSL Labs scans (external API, no Angie/WAF config impact) ---
     ("POST", r"^/certificates/\d+/ssllabs/scans$"),
     ("POST", r"^/certificates/\d+/ssllabs/scans/\d+/poll$"),

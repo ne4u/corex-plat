@@ -1329,36 +1329,28 @@
   "certificates": {
     "title": "証明書",
     "addCertificate": "証明書を追加",
-    "addCustomCertificate": "カスタム証明書を追加",
     "bulkRenewNow": "一括更新",
     "loading": "読み込み中...",
     "tableHeaders": {
       "name": "名前",
-      "kind": "種類",
-      "expiration": "有効期限",
       "cn": "CN",
       "sans": "SANs",
-      "provider": "プロバイダ",
       "issueStatus": "発行ステータス",
       "sslLabs": "SSL Labs"
     },
-    "sansCount": "{{count}}個のSAN",
     "issueStatus": {
       "success": "成功",
       "failed": "失敗",
       "running": "実行中...",
       "pending": "保留中...",
-      "cancelled": "キャンセル済み",
-      "polling": "（ポーリング中）"
+      "cancelled": "キャンセル済み"
     },
     "bulkRenewDescription": "一括更新はすべてのACME証明書をチェックし、有効期限まで30日以内のものを更新します。APIは毎日自動更新も実行します（AUTO_RENEW_INTERVAL_SECONDSで設定可能）。自動更新は新しい証明書をディスクに書き込み、coreXをリロードするため、通常このボタンをクリックする必要はありません。",
-    "issueNote": "注意: 証明書の発行には数分かかる場合があります（DNS伝播、ACMEチャレンジ、証明書署名）。発行ステータス列は最後の発行試行を表示し、進行中は自動的に更新されます。",
     "modal": {
       "editTitle": "証明書を編集",
       "addTitle": "証明書を追加",
       "addCustomTitle": "カスタム証明書を追加",
       "name": "名前",
-      "kind": "種類",
       "kindServer": "サーバー（フロントエンドリスナー）",
       "kindClient": "クライアント（バックエンドmTLS）",
       "kindCa": "CA / 信頼アンカー",
@@ -1370,38 +1362,16 @@
       "emailAddress": "メールアドレス",
       "emailPlaceholder": "admin@example.com",
       "keyType": "鍵タイプ",
-      "challenge": "チャレンジ",
-      "challengeHttp": "HTTP",
-      "challengeDns": "DNS",
-      "dnsProvider": "DNSプロバイダ",
       "dnsProviderSelect": "プロバイダを選択...",
-      "wildcard": "ワイルドカード",
-      "autoRenew": "自動更新",
-      "fullchainPem": "フルチェインPEM",
       "caCertificatePem": "CA証明書 (PEM)",
       "privateKey": "秘密鍵",
-      "chainOptional": "チェイン（任意）",
-      "additionalCaChainOptional": "追加CAチェイン（任意）",
-      "fullchainHelp": "エンドエンティティ証明書とすべての中間CAを連結したもの。coreXはこのチェインを提供します。",
       "caCertificatesHelp": "1つ以上のCA証明書を連結。秘密鍵は含めないでください。",
-      "chainHelp": "オプションの個別中間CAファイル。中間CAが既にフルチェインPEMに含まれている場合は空白のままにしてください。",
-      "additionalCaChainHelp": "CAバンドルに追加するオプションの追加CA証明書。",
-      "save": "保存",
-      "dnsCredentialsLabel": "DNS認証情報（{{status}} — 値は書き込み専用）",
-      "dnsCredentialsSet": "設定済み",
-      "dnsCredentialsNotSet": "未設定",
       "customCodeLabelAcmeSh": "acme.sh DNS APIコード",
       "customCodeLabelCertbot": "certbot DNSプラグイン名",
-      "customCodePlaceholderAcmeSh": "dns_example",
-      "customCodePlaceholderCertbot": "example",
       "envVarKeyName": "環境変数 / キー名",
       "value": "値",
       "addCredential": "+ 認証情報を追加",
       "selectEllipsis": "選択..."
-    },
-    "uploadModal": {
-      "title": "証明書をアップロード",
-      "upload": "アップロード"
     },
     "issueModal": {
       "reissueTitle": "証明書を再発行",
@@ -1419,39 +1389,12 @@
       "cancel": "キャンセル",
       "renewNow": "今すぐ更新"
     },
-    "sansModal": {
-      "title": "{{name}}のSANs",
-      "titleDefault": "SANs"
-    },
     "errors": {
       "bulkRenewFailed": "一括更新に失敗しました",
-      "failedToQueueIssueTask": "発行タスクのキューイングに失敗しました",
-      "taskCancelled": "ユーザーによりタスクがキャンセルされました。",
-      "queuedForBackgroundProcessing": "バックグラウンド処理にキューイングされました",
-      "timedOut": "タスク完了待ちがタイムアウトしました。タスクはバックグラウンドで実行中の可能性があります — ページをリロードして確認してください。"
+      "failedToQueueIssueTask": "発行タスクのキューイングに失敗しました"
     },
     "tooltips": {
-      "name": "この証明書レコードの表示名。",
-      "kind": "証明書がサーバー証明書、クライアント証明書、またはCAバンドルのいずれか。",
-      "domain": "証明書をリクエストするプライマリドメイン。",
-      "acmeCa": "発行に使用される認証局 / ACMEディレクトリ。",
-      "acmeCaCustom": "カスタムACMEディレクトリURLを入力。",
-      "email": "ACMEプロバイダに渡される連絡先メール。",
-      "keyType": "証明書の暗号鍵タイプとサイズ。",
-      "challenge": "ACMEチャレンジタイプ: HTTP-01またはDNS-01。",
-      "dnsProvider": "DNS-01検証に使用されるDNSプロバイダ。",
-      "wildcard": "*.domainのワイルドカード証明書をリクエスト。",
-      "autoRenew": "有効期限前に証明書を自動的に再発行。",
-      "fullchain": "エンドエンティティ証明書とすべての中間CAを連結したもの。Angieはこのチェインを提供します。",
-      "privateKey": "証明書に対応する秘密鍵。",
-      "chain": "オプションの個別中間CAファイル。中間CAが既にフルチェインPEMに含まれている場合は空白のままにしてください。",
-      "caCertificates": "1つ以上のCA証明書を連結。秘密鍵は含めないでください。",
-      "additionalCaChain": "CAバンドルに追加するオプションの追加CA証明書。",
-      "dnsCredentials": "ACME DNS-01チャレンジを自動化するために使用されるDNSプロバイダ認証情報。保存された値は書き込み専用です。",
-      "dnsCredentialFallback": "選択したDNSプロバイダがACME DNS-01検証のために必要とする認証情報。",
-      "customCode": "ACME DNS-01検証用のacme.sh DNS APIコード（例: dns_cf）またはcertbot DNSプラグイン名（例: certbot-dns-example）。",
-      "customCredentialKey": "DNSプロバイダが要求する環境変数または認証情報キーの名前。",
-      "customCredentialValue": "認証情報の値。セキュリティ上、編集時に既存の値は表示されません。"
+      "email": "ACMEプロバイダに渡される連絡先メール。"
     }
   },
   "securityRules": {

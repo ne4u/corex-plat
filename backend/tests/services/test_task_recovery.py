@@ -1,6 +1,10 @@
 """Task queue recovery and stale-entry regression tests."""
 
-from app.models.models import Task
+import os
+import time
+
+import pytest
+from app.models.models import Certificate, Task
 from app.services import tasks as tasks_mod
 
 
@@ -73,3 +77,19 @@ def test_cleanup_marks_interrupted_running_task_failed(db, monkeypatch):
 
     assert task.status == "failed"
     assert "interrupted by a process restart" in task.result["message"]
+
+
+@pytest.mark.parametrize("file_age, status", [(3600, "failed"), (-1, "success")])
+def test_cleanup_only_trusts_files_newer_than_the_task(db, monkeypatch, tmp_path, file_age, status):
+    path = tmp_path / "haproxy.pem"
+    path.write_text("pem")
+    os.utime(path, (time.time() - file_age,) * 2)
+    cert = Certificate(name="site", domain="site.example", provider="letsencrypt", cert_path=str(path))
+    db.add(cert)
+    db.commit()
+    task = _add_task(db, "issue_certificate", "running", {"cert_id": cert.id})
+
+    tasks_mod.cleanup_stale_tasks()
+    db.refresh(task)
+
+    assert task.status == status

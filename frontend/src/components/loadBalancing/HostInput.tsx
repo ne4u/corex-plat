@@ -14,16 +14,19 @@ interface Props {
   /** Called with the parts that are no hostnames, after each attempt to add some. */
   onInvalid: (parts: string[]) => void
   inputRef?: RefObject<HTMLInputElement | null>
+  placeholder?: string
+  /** Whether a new example.com starts with its www. name. */
+  autoWww?: boolean
   'aria-describedby'?: string
 }
 
 /** Hostnames as chips, each with a button for its www. name. Takes a pasted list, too. */
-export default function HostInput({ id, entries, onChange, draft, onDraftChange, onInvalid, inputRef, ...aria }: Props) {
+export default function HostInput({ id, entries, onChange, draft, onDraftChange, onInvalid, inputRef, placeholder, autoWww = true, ...aria }: Props) {
   const { t } = useTranslation(['pages', 'common'])
 
   const add = (text: string) => {
     const { hosts, invalid } = parseHosts(text)
-    if (hosts.length > 0) onChange(addHosts(entries, hosts))
+    if (hosts.length > 0) onChange(addHosts(entries, hosts, autoWww))
     onDraftChange(invalid.join(' '))
     onInvalid(invalid)
   }
@@ -86,7 +89,7 @@ export default function HostInput({ id, entries, onChange, draft, onDraftChange,
         ref={inputRef}
         className="min-w-[12ch] flex-1 border-0 bg-transparent px-1.5 py-1 text-sm outline-none"
         value={draft}
-        placeholder={entries.length === 0 ? t('pages:listeners.rules.hostsPlaceholder') : undefined}
+        placeholder={entries.length === 0 ? (placeholder ?? t('pages:listeners.rules.hostsPlaceholder')) : undefined}
         autoComplete="off"
         autoCapitalize="off"
         spellCheck={false}

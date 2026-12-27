@@ -114,6 +114,7 @@ export default function MultiValueInput({
         commit(filtered[highlighted].value)
       }
     } else if (e.key === 'Escape') {
+      if (isOpen) e.preventDefault() // Only the list closes, not a dialog around it.
       setIsOpen(false)
     } else if (e.key === 'Backspace' && query === '' && selected.length) {
       removeAt(selected.length - 1)

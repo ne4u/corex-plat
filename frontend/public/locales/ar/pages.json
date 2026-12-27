@@ -1329,36 +1329,28 @@
   "certificates": {
     "title": "الشهادات",
     "addCertificate": "إضافة شهادة",
-    "addCustomCertificate": "إضافة شهادة مخصصة",
     "bulkRenewNow": "تجديد جماعي الآن",
     "loading": "جارٍ التحميل...",
     "tableHeaders": {
       "name": "الاسم",
-      "kind": "النوع",
-      "expiration": "الانتهاء",
       "cn": "CN",
       "sans": "SANs",
-      "provider": "المزوّد",
       "issueStatus": "حالة الإصدار",
       "sslLabs": "SSL Labs"
     },
-    "sansCount": "{{count}} SAN(s)",
     "issueStatus": {
       "success": "نجاح",
       "failed": "فشل",
       "running": "جارٍ التنفيذ...",
       "pending": "قيد الانتظار...",
-      "cancelled": "ملغى",
-      "polling": "(جارٍ الاستعلام)"
+      "cancelled": "ملغى"
     },
     "bulkRenewDescription": "يتحقق التجديد الجماعي الآن من كل شهادة ACME ويجدّد أي شهادة ضمن 30 يوماً من انتهاء الصلاحية. تقوم واجهة API أيضاً بتشغيل تجديد تلقائي كل يوم (قابل للتهيئة عبر AUTO_RENEW_INTERVAL_SECONDS). يقوم التجديد التلقائي بكتابة الشهادات الجديدة على القرص وإعادة تحميل coreX، لذا عادةً لا تحتاج إلى النقر على هذا الزر.",
-    "issueNote": "ملاحظة: قد يستغرق إصدار شهادة عدة دقائق (انتشار DNS، تحدي ACME، توقيع الشهادة). يعرض عمود حالة الإصدار آخر محاولة إصدار ويتحدث تلقائياً أثناء التقدم.",
     "modal": {
       "editTitle": "تعديل الشهادة",
       "addTitle": "إضافة شهادة",
       "addCustomTitle": "إضافة شهادة مخصصة",
       "name": "الاسم",
-      "kind": "النوع",
       "kindServer": "خادم (مستمع أمامي)",
       "kindClient": "عميل (mTLS للخادم الخلفي)",
       "kindCa": "CA / مرجع الثقة",
@@ -1370,38 +1362,16 @@
       "emailAddress": "عنوان البريد الإلكتروني",
       "emailPlaceholder": "admin@example.com",
       "keyType": "نوع المفتاح",
-      "challenge": "التحدي",
-      "challengeHttp": "HTTP",
-      "challengeDns": "DNS",
-      "dnsProvider": "مزوّد DNS",
       "dnsProviderSelect": "اختر مزوّداً...",
-      "wildcard": " wildcard",
-      "autoRenew": "تجديد تلقائي",
-      "fullchainPem": "سلسلة الشهادات الكاملة PEM",
       "caCertificatePem": "شهادة/شهادات CA (PEM)",
       "privateKey": "المفتاح الخاص",
-      "chainOptional": "السلسلة (اختياري)",
-      "additionalCaChainOptional": "سلسلة CA إضافية (اختياري)",
-      "fullchainHelp": "شهادة الكيان النهائي بالإضافة إلى جميع جهات CA الوسيطة، متسلسلة. يقدّم coreX هذه السلسلة.",
       "caCertificatesHelp": "شهادة CA واحدة أو أكثر، متسلسلة. يجب ألا يتم تضمين مفتاح خاص.",
-      "chainHelp": "ملف جهة CA وسيط منفصل اختياري. اتركه فارغاً إذا كانت الجهات الوسيطة موجودة بالفعل في سلسلة PEM الكاملة.",
-      "additionalCaChainHelp": "شهادات CA إضافية اختيارية لإلحاقها بحزمة CA.",
-      "save": "حفظ",
-      "dnsCredentialsLabel": "بيانات اعتماد DNS ({{status}} — القيمة للكتابة فقط)",
-      "dnsCredentialsSet": "مُعيّنة",
-      "dnsCredentialsNotSet": "غير مُعيّنة",
       "customCodeLabelAcmeSh": "رمز واجهة برمجة تطبيقات DNS لـ acme.sh",
       "customCodeLabelCertbot": "اسم إضافة certbot لـ DNS",
-      "customCodePlaceholderAcmeSh": "dns_example",
-      "customCodePlaceholderCertbot": "example",
       "envVarKeyName": "متغير البيئة / اسم المفتاح",
       "value": "القيمة",
       "addCredential": "+ إضافة بيانات اعتماد",
       "selectEllipsis": "اختر..."
-    },
-    "uploadModal": {
-      "title": "رفع شهادة",
-      "upload": "رفع"
     },
     "issueModal": {
       "reissueTitle": "إعادة إصدار الشهادة",
@@ -1419,39 +1389,12 @@
       "cancel": "إلغاء",
       "renewNow": "تجديد الآن"
     },
-    "sansModal": {
-      "title": "SANs لـ {{name}}",
-      "titleDefault": "SANs"
-    },
     "errors": {
       "bulkRenewFailed": "فشل التجديد الجماعي",
-      "failedToQueueIssueTask": "فشل وضع مهمة الإصدار في قائمة الانتظار",
-      "taskCancelled": "تم إلغاء المهمة من قبل المستخدم.",
-      "queuedForBackgroundProcessing": "تم وضعها في قائمة الانتظار للمعالجة في الخلفية",
-      "timedOut": "انتهت مهلة الانتظار لاكتمال المهمة. قد لا تزال المهمة قيد التشغيل في الخلفية — أعد تحميل الصفحة للتحقق."
+      "failedToQueueIssueTask": "فشل وضع مهمة الإصدار في قائمة الانتظار"
     },
     "tooltips": {
-      "name": "اسم عرض لسجل هذه الشهادة.",
-      "kind": "ما إذا كانت الشهادة شهادة خادم أو شهادة عميل أو حزمة CA.",
-      "domain": "النطاق الأساسي لطلب الشهادة له.",
-      "acmeCa": "جهة الشهادة / دليل ACME المستخدم للإصدار.",
-      "acmeCaCustom": "أدخل URL دليل ACME مخصصاً.",
-      "email": "البريد الإلكتروني للتواصل المُمرر إلى مزوّد ACME.",
-      "keyType": "نوع وحجم المفتاح التشفيري للشهادة.",
-      "challenge": "نوع تحدي ACME: HTTP-01 أو DNS-01.",
-      "dnsProvider": "مزوّد DNS المستخدم للتحقق DNS-01.",
-      "wildcard": "طلب شهادة wildcard لـ *.domain.",
-      "autoRenew": "إعادة إصدار الشهادة تلقائياً قبل انتهاء صلاحيتها.",
-      "fullchain": "شهادة الكيان النهائي بالإضافة إلى جميع جهات CA الوسيطة، متسلسلة. يقدّم Angie هذه السلسلة.",
-      "privateKey": "المفتاح الخاص المطابق للشهادة.",
-      "chain": "ملف جهة CA وسيط منفصل اختياري. اتركه فارغاً إذا كانت الجهات الوسيطة موجودة بالفعل في سلسلة PEM الكاملة.",
-      "caCertificates": "شهادة CA واحدة أو أكثر، متسلسلة. يجب ألا يتم تضمين مفتاح خاص.",
-      "additionalCaChain": "شهادات CA إضافية اختيارية لإلحاقها بحزمة CA.",
-      "dnsCredentials": "بيانات اعتماد مزوّد DNS المستخدمة لأتمتة تحدي ACME DNS-01. القيم المخزّنة للكتابة فقط.",
-      "dnsCredentialFallback": "بيانات الاعتماد المطلوبة من مزوّد DNS المحدد للتحقق ACME DNS-01.",
-      "customCode": "رمز واجهة برمجة تطبيقات DNS لـ acme.sh (مثلاً dns_cf) أو اسم إضافة certbot لـ DNS (مثلاً certbot-dns-example) للتحقق ACME DNS-01.",
-      "customCredentialKey": "اسم متغير البيئة أو مفتاح بيانات الاعتماد المطلوب من مزوّد DNS.",
-      "customCredentialValue": "قيمة بيانات الاعتماد. لا يتم عرض القيم الحالية عند التحرير لأسباب أمنية."
+      "email": "البريد الإلكتروني للتواصل المُمرر إلى مزوّد ACME."
     }
   },
   "securityRules": {

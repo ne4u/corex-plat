@@ -103,6 +103,18 @@ def _ca_meta(ca_value: str | None) -> dict[str, Any] | None:
     return None
 
 
+def ca_id(ca_value: str | None) -> str | None:
+    """The short name of a CA from the list, also for its alias or directory URL."""
+    meta = _ca_meta(ca_value)
+    return next((short for short, other in ACME_CA_MAP.items() if other is meta), None)
+
+
+def ca_display_name(ca_value: str | None) -> str | None:
+    """The name of a CA from the list, or the host of another one's directory URL."""
+    meta = _ca_meta(ca_value)
+    return meta["name"] if meta else urlparse(ca_value or "").hostname
+
+
 def validate_ca_value(ca_value: str | None) -> str | None:
     """Return an error message when ``ca_value`` is neither a known CA nor an https directory URL."""
     if not ca_value or _ca_meta(ca_value):

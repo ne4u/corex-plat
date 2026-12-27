@@ -3,21 +3,25 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, HTTPException
 from sqlalchemy.orm import Session
 
+from ...core.config import get_settings
 from ...models.models import Certificate, Task
 from ...schemas.certificates import (
     AcmeCaResponse,
     CertificateCreate,
+    CertificatePreview,
     CertificateResponse,
     CertificateUpdate,
     DnsProviderResponse,
 )
-from ...services.acme_cas import list_acme_cas
+from ...services.acme_cas import ca_display_name, ca_id, list_acme_cas
 from ...services.certificates import (
     RETIRED_KEY_TYPES,
     _clean_acme_output,
+    acme_ca_name,
     certificate_storage_conflict,
     certificate_storage_names,
     delete_cert_files,
+    describe_certificate,
     generate_certificate,
     normalize_extra_domains,
     upload_custom_certificate,
@@ -26,6 +30,7 @@ from ...services.certificates import (
 )
 from ...services.dns_accounts import bind_certificate_dns, resolve_certificate_dns, validate_account_credentials
 from ...services.dns_providers import get_active_acme_client, list_dns_providers
+from ...services.references import InUseError, certificate_uses, raise_if_certificate_used
 from ...services.tasks import cancel_task, queue_task
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
@@ -71,7 +76,8 @@ def list_acme_cas_route(
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):
-    return AcmeCaResponse(cas=list_acme_cas())
+    default = get_settings().ACME_SH_CA
+    return AcmeCaResponse(cas=list_acme_cas(), default_id=ca_id(default), default_name=ca_display_name(default))
 
 
 @router.get("/certificates", response_model=list[CertificateResponse])
@@ -84,7 +90,21 @@ def list_certs(
     q = db.query(Certificate)
     if kind:
         q = q.filter(Certificate.kind == kind)
-    return q.all()
+    certs = q.all()
+    uses = certificate_uses(db)
+    for cert in certs:
+        cert.used_by = uses.get(cert.id, [])
+        cert.ca_name = acme_ca_name(cert)
+    return certs
+
+
+def _task_outcomes(task: Task) -> dict[int, dict[str, Any]]:
+    """What a task did to each certificate: an issue has one, a renewal those that were due."""
+    result = task.result or {}
+    if task.task_type == "issue_certificate":
+        cert_id = (task.payload or {}).get("cert_id")
+        return {cert_id: {"action": "issue", "status": task.status, "message": result.get("message")}}
+    return {int(cert_id): {"action": "renew", **outcome} for cert_id, outcome in (result.get("outcomes") or {}).items()}
 
 
 @router.get("/certificates/issue-status")
@@ -93,39 +113,28 @@ def get_cert_issue_status(
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):
-    import os as _os
-
-    existing_certs = {c.id: c for c in db.query(Certificate).all()}
-    tasks = db.query(Task).filter(Task.task_type == "issue_certificate").order_by(Task.created_at.desc()).all()
+    """The last issue or renewal of each certificate."""
+    cert_ids = {cert_id for (cert_id,) in db.query(Certificate.id)}
+    tasks = (
+        db.query(Task)
+        .filter(Task.task_type.in_(("issue_certificate", "renew_certificates", "auto_renew")))
+        .order_by(Task.created_at.desc(), Task.id.desc())
+        .all()
+    )
     by_cert: dict[int, dict[str, Any]] = {}
-    reconciled = False
     for t in tasks:
-        cert_id = (t.payload or {}).get("cert_id")
-        if cert_id is None or cert_id in by_cert or cert_id not in existing_certs:
-            continue
-        if t.status in ("failed", "running", "pending"):
-            cert = existing_certs[cert_id]
-            if cert.cert_path and _os.path.exists(cert.cert_path):
-                t.status = "success"
-                t.result = {
-                    "status": "ok",
-                    "message": "Certificate was issued successfully "
-                    "(task status reconciled — the process restarted before "
-                    "the task record was updated).",
-                }
-                t.error = None
-                reconciled = True
-        result = t.result or {}
-        by_cert[cert_id] = {
-            "task_id": t.id,
-            "status": t.status,
-            "created_at": t.created_at.isoformat() if t.created_at else None,
-            "updated_at": t.updated_at.isoformat() if t.updated_at else None,
-            "message": _clean_acme_output(result.get("message")) if result.get("message") else None,
-            "error": _clean_acme_output(t.error) if t.error else None,
-        }
-    if reconciled:
-        db.commit()
+        for cert_id, outcome in _task_outcomes(t).items():
+            if cert_id not in cert_ids or cert_id in by_cert:
+                continue
+            by_cert[cert_id] = {
+                "task_id": t.id,
+                "action": outcome["action"],
+                "status": outcome["status"],
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+                "message": _clean_acme_output(outcome["message"]) if outcome.get("message") else None,
+                "error": _clean_acme_output(t.error) if t.error else None,
+            }
     return {"statuses": by_cert}
 
 
@@ -201,7 +210,24 @@ def upload_cert(
     cert = db.get(Certificate, cert_id)
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
-    return upload_custom_certificate(cert, key or "", chain, fullchain, db)
+    res = upload_custom_certificate(cert, key or "", chain, fullchain, db)
+    if res.get("status") != "ok":
+        raise HTTPException(status_code=400, detail=res.get("message"))
+    return {"status": "ok", "message": res.get("message")}
+
+
+@router.post("/certificates/inspect", response_model=CertificatePreview)
+def inspect_cert(
+    fullchain: str = Form(...),
+    key: str = Form(""),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """What a certificate is and whether the key belongs to it. Nothing is stored."""
+    try:
+        return describe_certificate(fullchain, key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/certificates/renew")
@@ -252,7 +278,7 @@ def update_cert(
         except HTTPException:
             db.rollback()
             raise
-    if cert.provider == "custom" and (c_in.fullchain or c_in.chain):
+    if cert.provider == "custom" and (c_in.fullchain or c_in.key or c_in.chain):
         if cert.kind == "ca" and not (c_in.fullchain or c_in.chain):
             raise HTTPException(status_code=400, detail="Custom CA certificate requires a certificate chain")
         res = upload_custom_certificate(cert, c_in.key or "", c_in.chain or "", c_in.fullchain or "", db)
@@ -273,6 +299,10 @@ def delete_cert(
     cert = db.get(Certificate, cert_id)
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
+    try:
+        raise_if_certificate_used(db, cert)
+    except InUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     storage_names = certificate_storage_names(cert, db)
     cert_tasks = db.query(Task).filter(Task.task_type == "issue_certificate").all()
     for t in cert_tasks:

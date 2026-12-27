@@ -112,12 +112,19 @@ export const getErrorDetail = (err: unknown, fallback = 'Request failed'): strin
   return fallback
 }
 
+export interface CertificateFiles {
+  fullchain: string
+  key?: string
+}
+
 export const certificates = {
   list: (kind?: string) => api.get('/certificates', { params: kind ? { kind } : undefined }),
   create: (data: Record<string, unknown>) => api.post('/certificates', data),
   update: (id: number, data: Record<string, unknown>) => api.put(`/certificates/${id}`, data),
   issue: (id: number) => api.post(`/certificates/${id}/issue`),
-  upload: (id: number, data: Record<string, unknown>) => api.post(`/certificates/${id}/upload`, data),
+  upload: (id: number, data: CertificateFiles) => api.postForm(`/certificates/${id}/upload`, data),
+  /** What a certificate is and whether the key belongs to it. Stores nothing. */
+  inspect: (data: CertificateFiles) => api.postForm('/certificates/inspect', data),
   renew: () => api.post('/certificates/renew'),
   remove: (id: number) => api.delete(`/certificates/${id}`),
   dnsProviders: () => api.get('/certificates/dns-providers'),

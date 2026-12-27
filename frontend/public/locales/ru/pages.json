@@ -1329,36 +1329,28 @@
   "certificates": {
     "title": "Сертификаты",
     "addCertificate": "Добавить сертификат",
-    "addCustomCertificate": "Добавить пользовательский сертификат",
     "bulkRenewNow": "Массовое обновление сейчас",
     "loading": "Загрузка...",
     "tableHeaders": {
       "name": "Имя",
-      "kind": "Тип",
-      "expiration": "Срок действия",
       "cn": "CN",
       "sans": "SANs",
-      "provider": "Провайдер",
       "issueStatus": "Статус выпуска",
       "sslLabs": "SSL Labs"
     },
-    "sansCount": "{{count}} SAN(s)",
     "issueStatus": {
       "success": "Успешно",
       "failed": "Ошибка",
       "running": "Выполняется...",
       "pending": "Ожидание...",
-      "cancelled": "Отменено",
-      "polling": "(опрос)"
+      "cancelled": "Отменено"
     },
     "bulkRenewDescription": "Массовое обновление проверяет каждый ACME-сертификат и обновляет те, срок действия которых истекает в течение 30 дней. API также выполняет автоматическое обновление каждый день (настраивается через AUTO_RENEW_INTERVAL_SECONDS). Автообновление записывает новые сертификаты на диск и перезагружает coreX, поэтому обычно вам не нужно нажимать эту кнопку.",
-    "issueNote": "Примечание: Выпуск сертификата может занять несколько минут (распространение DNS, ACME-challenge, подпись сертификата). Столбец «Статус выпуска» показывает последнюю попытку выпуска и обновляется автоматически во время процесса.",
     "modal": {
       "editTitle": "Редактировать сертификат",
       "addTitle": "Добавить сертификат",
       "addCustomTitle": "Добавить пользовательский сертификат",
       "name": "Имя",
-      "kind": "Тип",
       "kindServer": "Серверный (слушатель фронтенда)",
       "kindClient": "Клиентский (mTLS бэкенда)",
       "kindCa": "CA / Якорь доверия",
@@ -1370,38 +1362,16 @@
       "emailAddress": "Email-адрес",
       "emailPlaceholder": "admin@example.com",
       "keyType": "Тип ключа",
-      "challenge": "Вызов",
-      "challengeHttp": "HTTP",
-      "challengeDns": "DNS",
-      "dnsProvider": "DNS-провайдер",
       "dnsProviderSelect": "Выберите провайдера...",
-      "wildcard": "Wildcard",
-      "autoRenew": "Автообновление",
-      "fullchainPem": "Fullchain PEM",
       "caCertificatePem": "Сертификат(ы) CA (PEM)",
       "privateKey": "Закрытый ключ",
-      "chainOptional": "Цепочка (необязательно)",
-      "additionalCaChainOptional": "Дополнительная цепочка CA (необязательно)",
-      "fullchainHelp": "Конечный сертификат плюс все промежуточные CA, объединённые. coreX обслуживает эту цепочку.",
       "caCertificatesHelp": "Один или несколько сертификатов CA, объединённые. Закрытый ключ не должен включаться.",
-      "chainHelp": "Необязательный отдельный файл промежуточных CA. Оставьте пустым, если промежуточные CA уже в Fullchain PEM.",
-      "additionalCaChainHelp": "Необязательные дополнительные сертификаты CA для добавления в набор CA.",
-      "save": "Сохранить",
-      "dnsCredentialsLabel": "Учётные данные DNS ({{status}} — значение только для записи)",
-      "dnsCredentialsSet": "установлено",
-      "dnsCredentialsNotSet": "не установлено",
       "customCodeLabelAcmeSh": "код acme.sh DNS API",
       "customCodeLabelCertbot": "имя certbot DNS-плагина",
-      "customCodePlaceholderAcmeSh": "dns_example",
-      "customCodePlaceholderCertbot": "example",
       "envVarKeyName": "Имя env-переменной / ключа",
       "value": "Значение",
       "addCredential": "+ Добавить учётные данные",
       "selectEllipsis": "Выбрать..."
-    },
-    "uploadModal": {
-      "title": "Загрузить сертификат",
-      "upload": "Загрузить"
     },
     "issueModal": {
       "reissueTitle": "Перевыпустить сертификат",
@@ -1419,39 +1389,12 @@
       "cancel": "Отмена",
       "renewNow": "Обновить сейчас"
     },
-    "sansModal": {
-      "title": "SANs для {{name}}",
-      "titleDefault": "SANs"
-    },
     "errors": {
       "bulkRenewFailed": "Ошибка массового обновления",
-      "failedToQueueIssueTask": "Не удалось поставить задачу выпуска в очередь",
-      "taskCancelled": "Задача отменена пользователем.",
-      "queuedForBackgroundProcessing": "Поставлено в очередь для фоновой обработки",
-      "timedOut": "Превышено время ожидания завершения задачи. Задача может ещё выполняться в фоновом режиме — обновите страницу для проверки."
+      "failedToQueueIssueTask": "Не удалось поставить задачу выпуска в очередь"
     },
     "tooltips": {
-      "name": "Отображаемое имя для этой записи сертификата.",
-      "kind": "Является ли сертификат серверным, клиентским или набором CA.",
-      "domain": "Основной домен для запроса сертификата.",
-      "acmeCa": "Удостоверяющий центр / каталог ACME, используемый для выпуска.",
-      "acmeCaCustom": "Введите пользовательский URL каталога ACME.",
-      "email": "Контактный email, передаваемый ACME-провайдеру.",
-      "keyType": "Тип и размер криптографического ключа для сертификата.",
-      "challenge": "Тип ACME-challenge: HTTP-01 или DNS-01.",
-      "dnsProvider": "DNS-провайдер, используемый для проверки DNS-01.",
-      "wildcard": "Запросить wildcard-сертификат для *.domain.",
-      "autoRenew": "Автоматически перевыпускать сертификат до истечения срока действия.",
-      "fullchain": "Конечный сертификат плюс все промежуточные CA, объединённые. Angie обслуживает эту цепочку.",
-      "privateKey": "Соответствующий закрытый ключ для сертификата.",
-      "chain": "Необязательный отдельный файл промежуточных CA. Оставьте пустым, если промежуточные CA уже в Fullchain PEM.",
-      "caCertificates": "Один или несколько сертификатов CA, объединённые. Закрытый ключ не должен включаться.",
-      "additionalCaChain": "Необязательные дополнительные сертификаты CA для добавления в набор CA.",
-      "dnsCredentials": "Учётные данные DNS-провайдера для автоматизации ACME DNS-01 challenge. Хранимые значения доступны только для записи.",
-      "dnsCredentialFallback": "Учётные данные, требуемые выбранным DNS-провайдером для проверки ACME DNS-01.",
-      "customCode": "Код acme.sh DNS API (например, dns_cf) или имя certbot DNS-плагина (например, certbot-dns-example) для проверки ACME DNS-01.",
-      "customCredentialKey": "Имя переменной окружения или ключа учётных данных, требуемого DNS-провайдером.",
-      "customCredentialValue": "Значение учётных данных. Существующие значения не отображаются при редактировании в целях безопасности."
+      "email": "Контактный email, передаваемый ACME-провайдеру."
     }
   },
   "securityRules": {

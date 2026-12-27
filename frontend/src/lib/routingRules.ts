@@ -67,14 +67,17 @@ export function canHaveWww(host: string): boolean {
   return !host.startsWith('www.') && !host.startsWith('*.') && host.includes('.') && !/^[\d.]+$/.test(host)
 }
 
-/** Adds hostnames. A new one like example.com gets its www. name as well, one like git.example.com does not. */
-export function addHosts(entries: HostEntry[], hosts: string[]): HostEntry[] {
+/**
+ * Adds hostnames. A new one like example.com gets its www. name as well, one like git.example.com does
+ * not. Without `autoWww` none does.
+ */
+export function addHosts(entries: HostEntry[], hosts: string[], autoWww = true): HostEntry[] {
   const next = [...entries]
   for (const host of hosts) {
     if (expandHosts(next).includes(host)) continue
     const apex = host.startsWith('www.') ? next.find((e) => `www.${e.host}` === host) : undefined
     if (apex) next.splice(next.indexOf(apex), 1, { ...apex, www: true })
-    else next.push({ host, www: canHaveWww(host) && host.split('.').length === 2 })
+    else next.push({ host, www: autoWww && canHaveWww(host) && host.split('.').length === 2 })
   }
   // "www.example.com example.com" is one entry, whatever the order.
   return next.filter((e) => !next.some((other) => other !== e && other.www && `www.${other.host}` === e.host))

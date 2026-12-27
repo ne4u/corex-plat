@@ -53,6 +53,12 @@ class CertificateUpdate(BaseModel):
     chain: str | None = None
 
 
+class CertificateUse(BaseModel):
+    kind: str
+    id: int
+    name: str
+
+
 class CertificateResponse(CertificateBase):
     id: int
     cert_path: str | None
@@ -64,6 +70,9 @@ class CertificateResponse(CertificateBase):
     sans: str | None = None
     dns_credentials_set: bool = False
     dns_account_id: int | None = None
+    # Only in the list of all certificates.
+    used_by: list[CertificateUse] = []
+    ca_name: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -80,6 +89,17 @@ class CertificateResponse(CertificateBase):
         return values
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class CertificatePreview(BaseModel):
+    names: list[str]
+    issuer: str
+    not_before: datetime
+    not_after: datetime
+    is_ca: bool
+    # None without a key.
+    key_matches: bool | None
+    issuer_missing: bool
 
 
 class DnsProviderField(BaseModel):
@@ -127,6 +147,9 @@ class AcmeCa(BaseModel):
 
 class AcmeCaResponse(BaseModel):
     cas: list[AcmeCa]
+    # Used by certificates without a CA of their own. No id for one that is not in the list.
+    default_id: str | None = None
+    default_name: str | None = None
 
 
 __all__ = [
@@ -134,8 +157,10 @@ __all__ = [
     "AcmeCaResponse",
     "CertificateBase",
     "CertificateCreate",
+    "CertificatePreview",
     "CertificateResponse",
     "CertificateUpdate",
+    "CertificateUse",
     "DnsProvider",
     "DnsProviderClient",
     "DnsProviderField",

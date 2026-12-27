@@ -12,13 +12,23 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 from cryptography import x509
-from cryptography.hazmat.primitives import serialization
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.x509.oid import NameOID
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.models import Certificate
-from .acme_cas import ACME_CA_MAP, ca_is_insecure, ca_is_zerossl, eab_for_ca, resolve_ca_server, validate_ca_value
+from .acme_cas import (
+    ACME_CA_MAP,
+    ca_display_name,
+    ca_is_insecure,
+    ca_is_zerossl,
+    eab_for_ca,
+    resolve_ca_server,
+    validate_ca_value,
+)
 from .dns_accounts import (
     credentials_for_client,
     materialize_google_credentials,
@@ -212,6 +222,11 @@ def _acme_sh_is_ecc(cert: Certificate) -> bool:
 
 def _effective_ca(cert: Certificate) -> str | None:
     return cert.acme_ca or settings.ACME_SH_CA or None
+
+
+def acme_ca_name(cert: Certificate) -> str | None:
+    """Who issues an ACME certificate, for people to read."""
+    return ca_display_name(_effective_ca(cert)) if cert.provider == "letsencrypt" else None
 
 
 def _account_email(cert: Certificate) -> str | None:
@@ -472,6 +487,18 @@ def _assign_paths(cert: Certificate) -> None:
 
 def certificate_files_exist(cert: Certificate) -> bool:
     return bool(cert.cert_path and os.path.exists(cert.cert_path))
+
+
+def certificate_written_since(cert: Certificate, since: datetime) -> bool:
+    """Whether the files are newer than ``since`` (naive UTC, like the times of a task).
+
+    That they exist says nothing about a re-issue: the ones before it stay until it succeeds.
+    """
+    try:
+        written = os.path.getmtime(cert.cert_path or "")
+    except OSError:
+        return False
+    return datetime.fromtimestamp(written, UTC).replace(tzinfo=None) >= since
 
 
 def _certbot_config_dir() -> str:
@@ -1231,6 +1258,7 @@ def renew_certificates(db: Session) -> dict:
             results.append(
                 {
                     "cert": cert.name,
+                    "cert_id": cert.id,
                     "result": {"status": "skipped", "message": "Certificate has not been issued yet"},
                 }
             )
@@ -1242,10 +1270,105 @@ def renew_certificates(db: Session) -> dict:
         if not_after - now > _renewal_window(cert):
             continue
         if settings.ACME_SH_ENABLED:
-            results.append({"cert": cert.name, "result": _renew_acme_sh(cert, db)})
+            result = _renew_acme_sh(cert, db)
         else:
-            results.append({"cert": cert.name, "result": _run_certbot(cert, db, action="renewed")})
+            result = _run_certbot(cert, db, action="renewed")
+        results.append({"cert": cert.name, "cert_id": cert.id, "result": result})
     return {"status": "ok", "results": results}
+
+
+_PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL)
+
+
+def _pem_certificates(text: str) -> list[tuple[str, x509.Certificate]]:
+    """Every certificate of a PEM text once, in the order given. ValueError when one is broken."""
+    found: dict[bytes, tuple[str, x509.Certificate]] = {}
+    for pem in _PEM_CERT_RE.findall(text):
+        cert = x509.load_pem_x509_certificate(pem.encode())
+        found.setdefault(cert.fingerprint(hashes.SHA256()), (pem, cert))
+    return list(found.values())
+
+
+def _public_der(key) -> bytes:
+    return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def _is_ca_certificate(cert: x509.Certificate) -> bool:
+    try:
+        return cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+    except x509.ExtensionNotFound:
+        return False
+
+
+def _serving_order(certs: list[tuple[str, x509.Certificate]], private_key) -> list[tuple[str, x509.Certificate]]:
+    """The certificate of the key first, then each issuer after the one it signed, as TLS wants it."""
+    rest = list(certs)
+    own = _public_der(private_key.public_key()) if private_key else None
+    current = (
+        next((c for c in rest if _public_der(c[1].public_key()) == own), None)
+        or next((c for c in rest if not _is_ca_certificate(c[1])), None)
+        or next(iter(rest), None)
+    )
+    ordered = []
+    while current:
+        rest.remove(current)
+        ordered.append(current)
+        current = next((c for c in rest if c[1].subject == current[1].issuer), None)
+    return ordered + rest
+
+
+def _served_chain(fullchain: str, chain: str, key: str) -> str:
+    """The one file that is served, whatever order or field its certificates came in."""
+    try:
+        private_key = serialization.load_pem_private_key(key.encode(), password=None)
+        ordered = _serving_order(_pem_certificates(f"{fullchain}\n{chain}"), private_key)
+    except TypeError, ValueError, UnsupportedAlgorithm:
+        # Not for this function to judge: openssl checks them next.
+        return f"{fullchain.rstrip()}\n{chain}" if chain.strip() else fullchain
+    pems = [pem for pem, _ in ordered]
+    return fullchain if pems == _PEM_CERT_RE.findall(fullchain) else "".join(f"{pem}\n" for pem in pems)
+
+
+def _readable_name(name: x509.Name) -> str:
+    for oid in (NameOID.COMMON_NAME, NameOID.ORGANIZATION_NAME):
+        for attribute in name.get_attributes_for_oid(oid):
+            if attribute.value:
+                return str(attribute.value)
+    return name.rfc4514_string()
+
+
+def describe_certificate(fullchain: str, key: str = "") -> dict:
+    """What a pasted certificate is, before it is saved. ValueError says what is wrong with it."""
+    try:
+        certs = _pem_certificates(fullchain)
+    except ValueError as exc:
+        raise ValueError("The certificate is damaged or incomplete") from exc
+    if not certs:
+        raise ValueError("No certificate found: a PEM file has a line -----BEGIN CERTIFICATE-----")
+    private_key = None
+    if key.strip():
+        try:
+            private_key = serialization.load_pem_private_key(key.strip().encode(), password=None)
+        except TypeError as exc:
+            raise ValueError("The private key is protected with a password. Remove the password first") from exc
+        except (ValueError, UnsupportedAlgorithm) as exc:
+            raise ValueError("The private key is not valid") from exc
+
+    ordered = _serving_order(certs, private_key)
+    leaf = ordered[0][1]
+    names = [_readable_name(leaf.subject)] if leaf.subject else []
+    with contextlib.suppress(x509.ExtensionNotFound):
+        san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        names += san.get_values_for_type(x509.DNSName) + [str(ip) for ip in san.get_values_for_type(x509.IPAddress)]
+    return {
+        "names": list(dict.fromkeys(names)),
+        "issuer": _readable_name(leaf.issuer),
+        "not_before": leaf.not_valid_before_utc.replace(tzinfo=None),
+        "not_after": leaf.not_valid_after_utc.replace(tzinfo=None),
+        "is_ca": _is_ca_certificate(leaf),
+        "key_matches": _public_der(leaf.public_key()) == _public_der(private_key.public_key()) if private_key else None,
+        "issuer_missing": leaf.issuer not in [cert.subject for _, cert in ordered],
+    }
 
 
 def upload_custom_certificate(cert: Certificate, key: str, chain: str, fullchain: str, db: Session) -> dict:
@@ -1313,6 +1436,7 @@ def upload_custom_certificate(cert: Certificate, key: str, chain: str, fullchain
 
     if not fullchain.strip() or not key.strip():
         return {"status": "error", "message": "Fullchain and private key are required"}
+    fullchain = _served_chain(fullchain, chain, key)
 
     cert.cert_path = _haproxy_bundle_path(cert)
     cert.key_path = os.path.join(cert_dir, "privkey.pem")

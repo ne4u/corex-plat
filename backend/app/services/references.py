@@ -1,4 +1,4 @@
-"""What still points at a listener or a backend, for deletes that would break it."""
+"""What still points at a listener, a backend or a certificate, for deletes that would break it."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ from sqlalchemy.orm import Session
 from ..models.models import (
     ApiAnomaly,
     ApiProfile,
+    Backend,
     BackendRule,
+    Certificate,
     CustomErrorPage,
     Listener,
     RateLimit,
@@ -47,6 +49,11 @@ class InUseError(ValueError):
     """The object cannot be deleted: others still point at it."""
 
 
+def _name_all(names: list[str], count: int, singular: str, plural: str) -> str:
+    more = f" and {count - len(names)} more" if count > len(names) else ""
+    return f"{singular if count == 1 else plural} {', '.join(names)}{more}"
+
+
 def _describe(db: Session, column, target_id: int, singular: str, plural: str) -> str | None:
     model = column.class_
     query = db.query(model).filter(column == target_id)
@@ -57,13 +64,15 @@ def _describe(db: Session, column, target_id: int, singular: str, plural: str) -
         rows = query.order_by(model.id).limit(_NAMED).all()
         names = [f"'{row.name}'" for row in rows if getattr(row, "name", None)]
         if names:
-            more = f" and {count - len(names)} more" if count > len(names) else ""
-            return f"{singular if count == 1 else plural} {', '.join(names)}{more}"
+            return _name_all(names, count, singular, plural)
     return f"{count} {singular if count == 1 else plural}"
 
 
 def _raise_if_used(db: Session, kind: str, obj, references) -> None:
-    used = [text for ref in references if (text := _describe(db, ref[0], obj.id, *ref[1:]))]
+    _refuse_if_used(kind, obj, [text for ref in references if (text := _describe(db, ref[0], obj.id, *ref[1:]))])
+
+
+def _refuse_if_used(kind: str, obj, used: list[str]) -> None:
     if used:
         raise InUseError(f"{kind} '{obj.name}' is still used by {'; '.join(used)}. Change or delete that first.")
 
@@ -74,3 +83,32 @@ def raise_if_backend_used(db: Session, backend) -> None:
 
 def raise_if_listener_used(db: Session, listener) -> None:
     _raise_if_used(db, "Listener", listener, _LISTENER_REFERENCES)
+
+
+# Every column with the id of a certificate that is needed to serve traffic. The
+# database would clear those of a backend, and it does not know the list of a listener.
+_CERTIFICATE_USERS = (
+    ("listener", Listener, (Listener.certificate_id, Listener.certificate_ids)),
+    ("backend", Backend, (Backend.upstream_tls_ca_certificate_id, Backend.upstream_tls_client_certificate_id)),
+)
+
+
+def certificate_uses(db: Session) -> dict[int, list[dict]]:
+    """The listeners and backends that need each certificate, by certificate id."""
+    uses: dict[int, list[dict]] = {}
+    for kind, model, columns in _CERTIFICATE_USERS:
+        for row_id, name, *values in db.query(model.id, model.name, *columns).order_by(model.id):
+            ids = {i for value in values for i in (value if isinstance(value, list) else [value]) if i}
+            for cert_id in ids:
+                uses.setdefault(cert_id, []).append({"kind": kind, "id": row_id, "name": name})
+    return uses
+
+
+def raise_if_certificate_used(db: Session, cert: Certificate) -> None:
+    uses = certificate_uses(db).get(cert.id, [])
+    used = []
+    for kind, _, _ in _CERTIFICATE_USERS:
+        names = [f"'{use['name']}'" for use in uses if use["kind"] == kind]
+        if names:
+            used.append(_name_all(names[:_NAMED], len(names), kind, f"{kind}s"))
+    _refuse_if_used("Certificate", cert, used)

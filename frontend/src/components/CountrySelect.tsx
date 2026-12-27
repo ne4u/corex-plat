@@ -94,6 +94,7 @@ export default function CountrySelect({
         select(filtered[highlighted])
       }
     } else if (e.key === 'Escape') {
+      if (isOpen) e.preventDefault() // Only the list closes, not a dialog around it.
       setIsOpen(false)
     } else if (e.key === 'Tab') {
       setIsOpen(false)

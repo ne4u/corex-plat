@@ -1329,36 +1329,28 @@
   "certificates": {
     "title": "प्रमाणपत्र",
     "addCertificate": "प्रमाणपत्र जोड़ें",
-    "addCustomCertificate": "कस्टम प्रमाणपत्र जोड़ें",
     "bulkRenewNow": "अभी थोक नवीनीकरण करें",
     "loading": "लोड हो रहा है...",
     "tableHeaders": {
       "name": "नाम",
-      "kind": "प्रकार",
-      "expiration": "समाप्ति",
       "cn": "CN",
       "sans": "SANs",
-      "provider": "प्रदाता",
       "issueStatus": "जारी स्थिति",
       "sslLabs": "SSL Labs"
     },
-    "sansCount": "{{count}} SAN(s)",
     "issueStatus": {
       "success": "सफल",
       "failed": "विफल",
       "running": "चल रहा है...",
       "pending": "लंबित...",
-      "cancelled": "रद्द किया गया",
-      "polling": "(पोलिंग)"
+      "cancelled": "रद्द किया गया"
     },
     "bulkRenewDescription": "अभी थोक नवीनीकरण हर ACME प्रमाणपत्र की जाँच करता है और समाप्ति के 30 दिन के भीतर किसी भी प्रमाणपत्र को नवीनीकृत करता है। API प्रतिदिन स्वतः नवीनीकरण भी चलाता है (AUTO_RENEW_INTERVAL_SECONDS के साथ कॉन्फ़िगर करने योग्य)। स्वतः-नवीनीकरण नए प्रमाणपत्रों को डिस्क पर लिखता है और coreX को पुनः लोड करता है, इसलिए आमतौर पर आपको इस बटन पर क्लिक करने की आवश्यकता नहीं है।",
-    "issueNote": "नोट: प्रमाणपत्र जारी करने में कई मिनट लग सकते हैं (DNS प्रसार, ACME चैलेंज, प्रमाणपत्र हस्ताक्षर)। जारी स्थिति कॉलम अंतिम जारी प्रयास दिखाता है और प्रगति के दौरान स्वतः अपडेट होता है।",
     "modal": {
       "editTitle": "प्रमाणपत्र संपादित करें",
       "addTitle": "प्रमाणपत्र जोड़ें",
       "addCustomTitle": "कस्टम प्रमाणपत्र जोड़ें",
       "name": "नाम",
-      "kind": "प्रकार",
       "kindServer": "सर्वर (फ्रंटएंड लिसनर)",
       "kindClient": "क्लाइंट (बैकएंड mTLS)",
       "kindCa": "CA / ट्रस्ट एंकर",
@@ -1370,38 +1362,16 @@
       "emailAddress": "ईमेल पता",
       "emailPlaceholder": "admin@example.com",
       "keyType": "कुंजी प्रकार",
-      "challenge": "चैलेंज",
-      "challengeHttp": "HTTP",
-      "challengeDns": "DNS",
-      "dnsProvider": "DNS प्रदाता",
       "dnsProviderSelect": "प्रदाता चुनें...",
-      "wildcard": "वाइल्डकार्ड",
-      "autoRenew": "स्वतः नवीनीकरण",
-      "fullchainPem": "फुलचेन PEM",
       "caCertificatePem": "CA प्रमाणपत्र(एस) (PEM)",
       "privateKey": "निजी कुंजी",
-      "chainOptional": "चेन (वैकल्पिक)",
-      "additionalCaChainOptional": "अतिरिक्त CA चेन (वैकल्पिक)",
-      "fullchainHelp": "एंड-एंटिटी प्रमाणपत्र और सभी इंटरमीडिएट CA, जोड़े गए। coreX इस चेन को परोसता है।",
       "caCertificatesHelp": "एक या अधिक CA प्रमाणपत्र, जोड़े गए। कोई निजी कुंजी शामिल नहीं होनी चाहिए।",
-      "chainHelp": "वैकल्पिक अलग इंटरमीडिएट CA फ़ाइल। यदि इंटरमीडिएट पहले से फुलचेन PEM में हैं तो रिक्त छोड़ें।",
-      "additionalCaChainHelp": "CA बंडल में जोड़ने के लिए वैकल्पिक अतिरिक्त CA प्रमाणपत्र।",
-      "save": "सहेजें",
-      "dnsCredentialsLabel": "DNS क्रेडेंशियल ({{status}} — मान केवल-लेखन है)",
-      "dnsCredentialsSet": "सेट",
-      "dnsCredentialsNotSet": "सेट नहीं",
       "customCodeLabelAcmeSh": "acme.sh DNS API कोड",
       "customCodeLabelCertbot": "certbot DNS प्लगइन नाम",
-      "customCodePlaceholderAcmeSh": "dns_example",
-      "customCodePlaceholderCertbot": "example",
       "envVarKeyName": "Env var / कुंजी नाम",
       "value": "मान",
       "addCredential": "+ क्रेडेंशियल जोड़ें",
       "selectEllipsis": "चुनें..."
-    },
-    "uploadModal": {
-      "title": "प्रमाणपत्र अपलोड करें",
-      "upload": "अपलोड करें"
     },
     "issueModal": {
       "reissueTitle": "प्रमाणपत्र पुनः-जारी करें",
@@ -1419,39 +1389,12 @@
       "cancel": "रद्द करें",
       "renewNow": "अभी नवीनीकृत करें"
     },
-    "sansModal": {
-      "title": "{{name}} के लिए SANs",
-      "titleDefault": "SANs"
-    },
     "errors": {
       "bulkRenewFailed": "थोक नवीनीकरण विफल",
-      "failedToQueueIssueTask": "जारी कार्य क्यू करने में विफल",
-      "taskCancelled": "कार्य उपयोगकर्ता द्वारा रद्द किया गया।",
-      "queuedForBackgroundProcessing": "बैकग्राउंड प्रोसेसिंग के लिए क्यू किया गया",
-      "timedOut": "कार्य पूर्ण होने की प्रतीक्षा में समय समाप्त। कार्य अभी भी बैकग्राउंड में चल रहा हो सकता है — जाँचने के लिए पृष्ठ पुनः लोड करें।"
+      "failedToQueueIssueTask": "जारी कार्य क्यू करने में विफल"
     },
     "tooltips": {
-      "name": "इस प्रमाणपत्र रिकॉर्ड के लिए प्रदर्शन नाम।",
-      "kind": "क्या प्रमाणपत्र सर्वर प्रमाणपत्र, क्लाइंट प्रमाणपत्र, या CA बंडल है।",
-      "domain": "प्रमाणपत्र अनुरोध करने के लिए प्राथमिक डोमेन।",
-      "acmeCa": "प्रमाणपत्र प्राधिकरण / ACME डायरेक्टरी जो जारीकरण के लिए उपयोग होती है।",
-      "acmeCaCustom": "एक कस्टम ACME डायरेक्टरी URL दर्ज करें।",
-      "email": "ACME प्रदाता को भेजा गया संपर्क ईमेल।",
-      "keyType": "प्रमाणपत्र के लिए क्रिप्टोग्राफ़िक कुंजी प्रकार और आकार।",
-      "challenge": "ACME चैलेंज प्रकार: HTTP-01 या DNS-01।",
-      "dnsProvider": "DNS-01 सत्यापन के लिए उपयोग किया जाने वाला DNS प्रदाता।",
-      "wildcard": "*.domain के लिए वाइल्डकार्ड प्रमाणपत्र अनुरोध करें।",
-      "autoRenew": "प्रमाणपत्र समाप्त होने से पहले स्वतः पुनः-जारी करें।",
-      "fullchain": "एंड-एंटिटी प्रमाणपत्र और सभी इंटरमीडिएट CA, जोड़े गए। Angie इस चेन को परोसता है।",
-      "privateKey": "प्रमाणपत्र के लिए मेल खाती निजी कुंजी।",
-      "chain": "वैकल्पिक अलग इंटरमीडिएट CA फ़ाइल। यदि इंटरमीडिएट पहले से फुलचेन PEM में हैं तो रिक्त छोड़ें।",
-      "caCertificates": "एक या अधिक CA प्रमाणपत्र, जोड़े गए। कोई निजी कुंजी शामिल नहीं होनी चाहिए।",
-      "additionalCaChain": "CA बंडल में जोड़ने के लिए वैकल्पिक अतिरिक्त CA प्रमाणपत्र।",
-      "dnsCredentials": "DNS प्रदाता क्रेडेंशियल जो ACME DNS-01 चैलेंज को स्वचालित करने के लिए उपयोग होते हैं। संग्रहीत मान केवल-लेखन हैं।",
-      "dnsCredentialFallback": "चयनित DNS प्रदाता द्वारा ACME DNS-01 सत्यापन के लिए आवश्यक क्रेडेंशियल।",
-      "customCode": "acme.sh DNS API कोड (जैसे dns_cf) या certbot DNS प्लगइन नाम (जैसे certbot-dns-example) ACME DNS-01 सत्यापन के लिए।",
-      "customCredentialKey": "DNS प्रदाता द्वारा आवश्यक एनवायरनमेंट वेरिएबल या क्रेडेंशियल कुंजी का नाम।",
-      "customCredentialValue": "क्रेडेंशियल के लिए मान। सुरक्षा के लिए मौजूदा मान संपादन पर प्रदर्शित नहीं होते।"
+      "email": "ACME प्रदाता को भेजा गया संपर्क ईमेल।"
     }
   },
   "securityRules": {

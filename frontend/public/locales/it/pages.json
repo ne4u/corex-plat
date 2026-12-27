@@ -1329,36 +1329,28 @@
   "certificates": {
     "title": "Certificati",
     "addCertificate": "Aggiungi Certificato",
-    "addCustomCertificate": "Aggiungi Certificato Personalizzato",
     "bulkRenewNow": "Rinnova Tutti Ora",
     "loading": "Caricamento...",
     "tableHeaders": {
       "name": "Nome",
-      "kind": "Tipo",
-      "expiration": "Scadenza",
       "cn": "CN",
       "sans": "SAN",
-      "provider": "Provider",
       "issueStatus": "Stato Emissione",
       "sslLabs": "SSL Labs"
     },
-    "sansCount": "{{count}} SAN",
     "issueStatus": {
       "success": "Successo",
       "failed": "Fallito",
       "running": "In corso...",
       "pending": "In attesa...",
-      "cancelled": "Annullato",
-      "polling": "(in polling)"
+      "cancelled": "Annullato"
     },
     "bulkRenewDescription": "Rinnova Tutti Ora verifica ogni certificato ACME e rinnova quelli che sono entro 30 giorni dalla scadenza. L'API esegue anche un rinnovo automatico ogni giorno (configurabile con AUTO_RENEW_INTERVAL_SECONDS). Il rinnovo automatico scrive i nuovi certificati su disco e ricarica coreX, quindi normalmente non è necessario cliccare questo pulsante.",
-    "issueNote": "Nota: L'emissione di un certificato può richiedere diversi minuti (propagazione DNS, challenge ACME, firma del certificato). La colonna Stato Emissione mostra l'ultimo tentativo di emissione e si aggiorna automaticamente durante l'avanzamento.",
     "modal": {
       "editTitle": "Modifica Certificato",
       "addTitle": "Aggiungi Certificato",
       "addCustomTitle": "Aggiungi Certificato Personalizzato",
       "name": "Nome",
-      "kind": "Tipo",
       "kindServer": "Server (listener frontend)",
       "kindClient": "Client (mTLS backend)",
       "kindCa": "CA / Anchor di trust",
@@ -1370,38 +1362,16 @@
       "emailAddress": "Indirizzo email",
       "emailPlaceholder": "admin@example.com",
       "keyType": "Tipo Chiave",
-      "challenge": "Sfida",
-      "challengeHttp": "HTTP",
-      "challengeDns": "DNS",
-      "dnsProvider": "Provider DNS",
       "dnsProviderSelect": "Seleziona provider...",
-      "wildcard": "Wildcard",
-      "autoRenew": "Rinnovo Automatico",
-      "fullchainPem": "Fullchain PEM",
       "caCertificatePem": "Certificato/i CA (PEM)",
       "privateKey": "Chiave Privata",
-      "chainOptional": "Chain (opzionale)",
-      "additionalCaChainOptional": "Chain CA Aggiuntiva (opzionale)",
-      "fullchainHelp": "Certificato end-entity più tutte le CA intermedie, concatenate. coreX serve questa chain.",
       "caCertificatesHelp": "Uno o più certificati CA, concatenati. Non deve essere inclusa alcuna chiave privata.",
-      "chainHelp": "File CA intermedio separato opzionale. Lascia vuoto se le intermedie sono già nel Fullchain PEM.",
-      "additionalCaChainHelp": "Certificati CA aggiuntivi opzionali da accodare al bundle CA.",
-      "save": "Salva",
-      "dnsCredentialsLabel": "Credenziali DNS ({{status}} — il valore è solo scrittura)",
-      "dnsCredentialsSet": "impostato",
-      "dnsCredentialsNotSet": "non impostato",
       "customCodeLabelAcmeSh": "codice API DNS acme.sh",
       "customCodeLabelCertbot": "nome plugin DNS certbot",
-      "customCodePlaceholderAcmeSh": "dns_example",
-      "customCodePlaceholderCertbot": "example",
       "envVarKeyName": "Nome variabile env / chiave",
       "value": "Valore",
       "addCredential": "+ Aggiungi credenziale",
       "selectEllipsis": "Seleziona..."
-    },
-    "uploadModal": {
-      "title": "Carica Certificato",
-      "upload": "Carica"
     },
     "issueModal": {
       "reissueTitle": "Ri-emetti Certificato",
@@ -1419,39 +1389,12 @@
       "cancel": "Annulla",
       "renewNow": "Rinnova Ora"
     },
-    "sansModal": {
-      "title": "SAN per {{name}}",
-      "titleDefault": "SAN"
-    },
     "errors": {
       "bulkRenewFailed": "Rinnovo massivo fallito",
-      "failedToQueueIssueTask": "Accodamento task di emissione fallito",
-      "taskCancelled": "Task annullato dall'utente.",
-      "queuedForBackgroundProcessing": "Accodato per elaborazione in background",
-      "timedOut": "Timeout in attesa del completamento del task. Il task potrebbe essere ancora in esecuzione in background — ricarica la pagina per verificare."
+      "failedToQueueIssueTask": "Accodamento task di emissione fallito"
     },
     "tooltips": {
-      "name": "Nome visualizzato per questo record di certificato.",
-      "kind": "Se il certificato è un certificato server, certificato client o bundle CA.",
-      "domain": "Dominio principale per cui richiedere il certificato.",
-      "acmeCa": "Autorità di certificazione / directory ACME usata per l'emissione.",
-      "acmeCaCustom": "Inserisci un URL di directory ACME personalizzato.",
-      "email": "Email di contatto passata al provider ACME.",
-      "keyType": "Tipo e dimensione della chiave crittografica per il certificato.",
-      "challenge": "Tipo di challenge ACME: HTTP-01 o DNS-01.",
-      "dnsProvider": "Provider DNS usato per la validazione DNS-01.",
-      "wildcard": "Richiedi un certificato wildcard per *.domain.",
-      "autoRenew": "Riemetti automaticamente il certificato prima della scadenza.",
-      "fullchain": "Certificato end-entity più tutte le CA intermedie, concatenate. Angie serve questa chain.",
-      "privateKey": "La chiave privata corrispondente al certificato.",
-      "chain": "File CA intermedio separato opzionale. Lascia vuoto se le intermedie sono già nel Fullchain PEM.",
-      "caCertificates": "Uno o più certificati CA, concatenati. Non deve essere inclusa alcuna chiave privata.",
-      "additionalCaChain": "Certificati CA aggiuntivi opzionali da accodare al bundle CA.",
-      "dnsCredentials": "Credenziali del provider DNS usate per automatizzare la challenge ACME DNS-01. I valori memorizzati sono solo scrittura.",
-      "dnsCredentialFallback": "Credenziale richiesta dal provider DNS selezionato per la validazione ACME DNS-01.",
-      "customCode": "Codice API DNS acme.sh (es. dns_cf) o nome plugin DNS certbot (es. certbot-dns-example) per la validazione ACME DNS-01.",
-      "customCredentialKey": "Nome della variabile d'ambiente o chiave di credenziale richiesta dal provider DNS.",
-      "customCredentialValue": "Valore per la credenziale. I valori esistenti non vengono mostrati in modifica per sicurezza."
+      "email": "Email di contatto passata al provider ACME."
     }
   },
   "securityRules": {

@@ -81,3 +81,17 @@ def test_a_free_listener_goes_with_its_routing_rules(client, db):
     assert client.delete(f"/api/v1/listeners/{edge.id}").status_code == 200
     assert db.query(BackendRule).count() == 0
     assert db.query(Listener).count() == 0
+
+
+def test_every_use_of_a_certificate_is_known():
+    """Also the columns that the database would clear by itself."""
+    keys = {
+        f"{fk.parent.table.name}.{fk.parent.name}"
+        for t in Base.metadata.tables.values()
+        for fk in t.foreign_keys
+        if fk.column.table.name == "certificates"
+    }
+    known = {f"{c.class_.__tablename__}.{c.key}" for _, _, columns in references._CERTIFICATE_USERS for c in columns}
+    # Scans go with their certificate; TLS settings of a server have moved to its backend.
+    unused = {"ssllabs_scans.certificate_id", "servers.ca_certificate_id", "servers.client_certificate_id"}
+    assert known | unused == keys | {"listeners.certificate_ids"}
