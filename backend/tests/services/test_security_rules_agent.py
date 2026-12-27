@@ -30,9 +30,9 @@ def test_the_agent_and_the_form_know_every_action():
     enum = re.search(r"pub enum RuleAction \{(.*?)\n\}", (ROOT / "policy-agent/src/config.rs").read_text(), re.S)
     variants = re.findall(r"^    (\w+),$", enum.group(1), re.M)
     assert {re.sub(r"(?<!^)(?=[A-Z])", "_", v).lower() for v in variants} == actions
-    page = (ROOT / "frontend/src/pages/SecurityRules.tsx").read_text()
-    listed = page[page.index("const ACTIONS = [") : page.index("] as const")]
-    assert set(re.findall(r"value: '(\w+)'", listed)) == actions
+    form = (ROOT / "frontend/src/lib/securityRules.ts").read_text()
+    listed = " ".join(re.findall(r"actions: \[(.*?)\]", form)) + re.search(r"SKIP_ALL = (.*)", form).group(1)
+    assert set(re.findall(r"'(\w+)'", listed)) == actions
 
 
 def test_saved_rules_get_the_meaning_that_their_text_has_today(db):

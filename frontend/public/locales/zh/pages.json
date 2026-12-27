@@ -1323,42 +1323,69 @@
   },
   "securityRules": {
     "title": "安全规则",
+    "description": "决定如何处理与表达式匹配的请求。规则从上到下检查，由第一条匹配的规则决定。仅记录日志的规则不会终止检查。",
     "addRule": "添加规则",
-    "executionOrder": "执行顺序：",
-    "securityRulesPhase": "安全规则",
-    "rateLimitingPhase": "速率限制",
-    "wafSignaturesPhase": "WAF签名",
-    "skipActionsNote": "跳过操作会影响后续阶段",
-    "allListeners": "所有监听器",
-    "noRulesForAllListeners": "没有适用于所有监听器的规则。",
-    "filterByListener": "按监听器筛选：",
+    "search": "搜索名称或表达式",
     "showAllRules": "所有规则",
-    "globalOnly": "仅全局",
-    "noRulesForListener": "没有适用于此监听器的规则。",
-    "ruleCount": "{{count}}条规则",
-    "rulesCount": "{{count}}条规则",
-    "noRulesYet": "尚无安全规则。点击\"添加规则\"来创建一个。",
+    "globalOnly": "仅适用于所有监听器的规则",
+    "usedOn": "用于 {{name}}",
+    "rulesOn": "{{total}} 条规则中已启用 {{on}} 条",
+    "shownOf": "显示 {{total}} 条规则中的 {{shown}} 条",
+    "noMatches": "没有符合搜索和筛选条件的规则。",
+    "noRulesYet": "还没有安全规则。请从向导开始，或添加自己的规则。",
+    "moveUp": "上移 {{name}}",
+    "moveDown": "下移 {{name}}",
+    "notLogged": "不写入请求日志",
+    "phases": {
+      "request": "请求到达时",
+      "response": "应用响应时",
+      "responseText": "这些规则读取响应，因此在请求通过所有其他检查之后最后运行。"
+    },
+    "problems": {
+      "noPage": "未选择响应页面，因此访问者会看到空白页面。",
+      "pageGone": "所选的响应页面已不存在，因此访问者会看到空白页面。",
+      "crowdsecOff": "CrowdSec 已关闭，因此此规则从中读取的内容为空。"
+    },
     "tableHeaders": {
       "order": "顺序",
       "name": "名称",
       "listeners": "监听器",
       "enabled": "已启用",
       "action": "操作",
-      "expression": "表达式",
-      "updated": "更新时间",
-      "actions": "操作"
+      "updated": "更新时间"
     },
     "actions": {
       "block": "阻止",
       "allow": "允许",
       "redirect": "重定向到URL",
       "customResponse": "自定义响应页面",
-      "challenge": "挑战 (CAPTCHA)",
+      "challenge": "质询",
       "skipRules": "跳过剩余规则",
       "skipRulesRatelimit": "跳过规则 + 速率限制",
       "skipRulesWaf": "跳过规则 + WAF",
       "skipAll": "跳过全部 (规则 + 速率限制 + WAF)",
       "log": "仅记录"
+    },
+    "groups": {
+      "stop": "阻止请求",
+      "pass": "放行请求",
+      "record": "仅观察"
+    },
+    "effects": {
+      "block": "请求被拒绝，不会到达应用。",
+      "challenge": "访问者必须先通过质询。之后会跳过下面的规则，但速率限制和 WAF 仍会检查请求。",
+      "redirect": "访问者会被转到另一个地址。请求不会到达应用。",
+      "customResponse": "访问者会看到您的某个响应页面。请求不会到达应用。",
+      "allow": "跳过下面的规则、速率限制和 WAF。",
+      "skipRules": "跳过下面的规则。速率限制和 WAF 仍会检查请求。",
+      "skipRulesRatelimit": "跳过下面的规则和速率限制，但统计 WAF 命中次数的限制除外。WAF 仍会检查请求。",
+      "skipRulesWaf": "跳过下面的规则和 WAF。速率限制仍会检查请求。",
+      "log": "在日志中添加一个事件，然后继续检查下面的规则。",
+      "earlier": "API Armor 和业务逻辑等更早的步骤无法在此跳过，它们已经运行。",
+      "responseReplace": "应用已经处理了请求。访问者会收到此内容，而不是应用的响应。",
+      "responsePastWaf": "跳过下面的响应规则，并且 WAF 不检查响应。",
+      "responseSkipRules": "跳过下面的响应规则。WAF 仍会检查响应。",
+      "noChallenge": "此处无法进行质询：应用已经作出响应。请选择其他操作。"
     },
     "modal": {
       "editTitle": "编辑安全规则",
@@ -1366,27 +1393,39 @@
       "name": "名称",
       "namePlaceholder": "例如：阻止WP登录",
       "action": "操作",
-      "enabled": "已启用",
-      "logAction": "日志操作",
-      "suppressRequestLog": "抑制请求日志",
+      "enabled": "使用此规则",
       "statusCode": "状态码",
       "redirectUrl": "重定向URL",
       "redirectCode": "重定向代码",
       "customResponsePage": "自定义响应页面",
+      "challengeMode": "质询类型",
       "selectPage": "— 选择页面 —",
-      "listenerScope": "监听器范围",
-      "allListeners": "所有监听器",
-      "selectedListeners": "已选监听器",
-      "cancel": "取消",
-      "update": "更新",
-      "create": "创建",
-      "save": "保存"
+      "added": "已添加“{{name}}”。",
+      "responseHint": "此表达式读取响应，因此规则在应用响应时运行，晚于所有针对请求的规则。",
+      "challengeUrl": "自己的质询页面",
+      "challengeUrlHint": "留空则使用内置页面。您的页面会在参数 cid 中收到质询的 ID。",
+      "log": "将每次匹配记录为事件",
+      "noLog": "不将匹配的请求写入请求日志",
+      "noLogHint": "无论如何处理这些请求，请求日志中都不会有它们的记录。",
+      "noPages": "还没有响应页面。请在此处创建：",
+      "noListeners": "还没有 HTTP 监听器。"
     },
-    "challengeNote": "匹配的请求将被重定向到CAPTCHA挑战页面。挑战有效时长在<a href=\"/captcha\">CAPTCHA页面</a>中全局配置。",
-    "challengeCustomUrl": "使用自定义挑战URL：{{url}}",
+    "errors": {
+      "name": "请输入名称。",
+      "taken": "已存在同名规则。",
+      "expression": "请输入表达式。",
+      "url": "请输入重定向的目标地址。",
+      "status": "请输入 200 到 599 之间的状态码。",
+      "page": "请选择响应页面。"
+    },
+    "challengeNote": "通过质询后的有效时长在此处设置：",
+    "challengeModes": {
+      "captcha": "CAPTCHA（当前提供商）",
+      "pow": "隐形工作量证明",
+      "powHint": "浏览器在后台完成原生（Cap）工作量证明并自动继续，无需用户操作。即使启用了其他 CAPTCHA 提供商，也使用原生站点密钥。难度取决于该站点密钥在 Cap 中的设置。不支持 JavaScript 的客户端无法通过。"
+    },
     "captchaPage": "CAPTCHA页面",
     "confirmDelete": "删除规则\"{{name}}\"？",
-    "noRules": "尚无安全规则。",
     "expression": {
       "label": "表达式",
       "textTab": "文本",
@@ -1407,6 +1446,8 @@
       "valuePlaceholder": "值"
     },
     "fieldGroups": {
+      "risk": "Risk",
+      "crowdsec": "CrowdSec",
       "request": "请求",
       "requestHeadersCookies": "请求头/Cookie",
       "ipGeoip": "IP / GeoIP",
@@ -1416,9 +1457,10 @@
       "apiSchema": "API模式",
       "auth": "认证",
       "profiling": "行为分析",
-      "response": "响应",
-      "risk": "Risk",
-      "crowdsec": "CrowdSec"
+      "response": "响应"
+    },
+    "fieldHints": {
+      "crowdsec": "由 CrowdSec 设置。关闭或未连接时为空。"
     }
   },
   "waf": {
@@ -2212,17 +2254,27 @@
       "schemas": "从流量启用模式学习",
       "profiles": "启用行为配置文件学习",
       "profileRetention": "配置文件保留（天）"
-    }
+    },
+    "pager": "第 {{from}}–{{to}} 条,共 {{total}} 条"
   },
   "businessLogic": {
     "title": "业务逻辑",
     "description": "防止已登录用户打开属于他人的记录或批量收集记录,并要求在访问敏感页面之前先完成某些步骤,例如最近登录过。规则适用于 API,也适用于 PHP 等传统 Web 应用。新规则只记录日志,直到您选择其他操作。",
+    "rules": "规则",
     "addRule": "添加规则",
     "toggleLabel": "启用 {{name}}",
+    "hitsOf": "显示 {{name}} 的命中",
     "confirmDelete": "删除规则 {{name}}?",
-    "empty": "暂无规则。",
-    "applyHint": "应用配置后更改才会生效。",
     "fieldsHint": "由业务逻辑规则设置,即使规则只记录日志。bola.distinct_objects 是设有此类上限的规则为该用户统计到的不同 ID 的最大数量。",
+    "start": {
+      "title": "如何开始",
+      "users": "添加您的登录",
+      "usersText": "告诉 coreX 用户如何登录您的应用。如果您的 API 使用由 API Armor 验证的 JWT,请跳过此步骤。",
+      "rule": "添加规则",
+      "ruleText": "选择一个页面以及 coreX 在该页面检查的内容。“没有规则的页面”会显示可以从哪里开始。",
+      "watch": "先观察,再阻止",
+      "watchText": "新规则只做记录。请应用配置,至少查看一周的命中,然后将规则切换为“阻止”。"
+    },
     "table": {
       "enabled": "启用",
       "name": "名称",
@@ -2231,6 +2283,13 @@
       "action": "操作",
       "hits": "命中(24 小时)"
     },
+    "sections": {
+      "page": "受保护的页面",
+      "check": "检查",
+      "result": "当请求违反规则时",
+      "scope": "适用范围",
+      "more": "更多选项"
+    },
     "usernameAt": "{{logins}} 的用户名",
     "types": {
       "claim_match": "ID 必须与 JWT 声明匹配",
@@ -2238,6 +2297,13 @@
       "enumeration": "限制每个用户的 ID 数量",
       "unseen": "ID 必须向用户显示过",
       "sequence": "必须先完成步骤"
+    },
+    "typeHints": {
+      "claim_match": "适用于使用令牌的 API:用户只能获取带有其令牌中 ID 的记录。",
+      "login_match": "适用于有登录表单的应用:用户只能获取带有其登录名的记录。",
+      "enumeration": "阻止浏览大量记录或猜测 ID 的用户。",
+      "unseen": "用户只能打开您应用的页面以链接形式向其显示过的内容。",
+      "sequence": "例如,打开修改密码的页面之前,要求在过去 15 分钟内登录过。"
     },
     "units": {
       "label": "单位",
@@ -2333,11 +2399,15 @@
       "remember": "记住登录的时长",
       "rememberHint": "从规则最后一次检查的请求开始计算。请至少设置为您的应用保持用户登录的时间。通过“记住我”Cookie 返回的用户不经过表单,会被视为未登录。",
       "seen": {
-        "never": "尚未观察到登录",
+        "never": "尚未观察到登录。请应用配置,然后登录您的应用。",
         "login_failed": "有登录尝试,但没有一次被判定为成功。请检查状态码和重定向。",
         "login_no_user": "登录成功,但其用户名字段缺失或有多个值。",
         "login_no_session": "登录已成功,但未找到会话 Cookie。"
-      }
+      },
+      "empty": "还没有登录。如果您的应用有自己的登录表单,请添加一个。",
+      "usedBy": "使用者",
+      "inUse": "仍有规则在使用此登录:{{names}}。请先更改或删除这些规则。",
+      "noUsername": "没有用户名字段"
     },
     "sources": {
       "param": "查询、表单或 Cookie 字段",
@@ -2350,6 +2420,11 @@
       "log": "记录",
       "challenge": "挑战",
       "block": "阻止"
+    },
+    "actionHints": {
+      "log": "请求会通过,并显示在“最近命中”中。",
+      "challenge": "显示 CAPTCHA 页面。任何通过 CAPTCHA 的人都能继续访问,包括访问他人的记录。只有“阻止”才能保护记录。",
+      "block": "拒绝请求。"
     },
     "reasons": {
       "mismatch": "不属于该用户",
@@ -2370,24 +2445,33 @@
       "capture_off": "豁免条件使用了未采集的数据,因此永远不会生效:{{items}}",
       "login_not_seen": "以下登录尚未观察到完整的登录:{{items}}。在此之前,此规则将所有人视为未登录。"
     },
+    "errors": {
+      "login": "请至少选择一个登录。",
+      "limit": "请至少设置一个上限:不同的 ID 或被拒绝的 ID。",
+      "refusal": "请说明 coreX 如何识别拒绝:通过状态码、重定向或文本。",
+      "statuses": "请输入以逗号分隔的数字状态码,例如 200, 302。",
+      "pathParam": "路径中没有 :{{name}}。请添加它,例如 /users/:{{name}},或为 ID 选择其他来源。",
+      "scope": "{{label}}:请至少选择一项,或选择“全部”。"
+    },
     "events": {
       "title": "最近命中",
       "rule": "规则",
       "allRules": "所有规则",
       "time": "时间",
       "user": "用户",
-      "object": "请求的 ID",
-      "client": "客户端 IP",
       "result": "结果",
       "filterUser": "仅显示此用户",
       "repeats": "另有 {{count}} 条类似",
-      "empty": "没有命中记录。"
+      "empty": "没有命中记录。",
+      "about": "违反规则的请求,包括仅做记录的规则。选择一个用户即可只查看其请求。",
+      "reason": "原因",
+      "newest": "仅显示最新的 {{limit}} 条命中。按规则或操作筛选可查看更早的命中。"
     },
     "form": {
       "editTitle": "编辑 {{name}}",
       "description": "描述",
       "path": "路径",
-      "pathHint": "不含查询字符串。用 :name 表示可变路径段,末尾的 * 表示其下的所有路径,例如 /users/:id/orders/*。",
+      "pathHint": "不含查询字符串。用 :name 表示可变路径段,末尾的 * 表示其下的所有路径,例如 /users/:id/orders/*。您可以粘贴完整地址。",
       "methods": "方法(未选择 = 全部)",
       "conditions": "仅当",
       "addCondition": "添加条件",
@@ -2410,15 +2494,13 @@
       "exemptHint": "与安全规则相同的表达式。可用于客服人员或内部网络。",
       "ignoreCase": "比较时忽略大小写",
       "ignoreCaseHint": "许多应用在登录时接受任意大小写。关闭此项时,登录时输入 Alice 的用户将无法访问 alice 的记录。如果应用将两者视为不同用户,请保持关闭。",
-      "actionHint": "只有阻止才能保护记录。挑战会显示 CAPTCHA 页面;任何通过 CAPTCHA 的人都能继续访问,包括访问他人的记录。",
       "status": "状态码",
       "listeners": "监听器",
       "backends": "后端",
-      "scopeHint": "未选择 = 全部。",
       "enabled": "已启用",
       "type": "规则类型",
       "loginsHint": "所选登录中的任意一个都有效。",
-      "noLogins": "请先在本页的“登录”部分添加登录。",
+      "noLogins": "还没有登录。请添加您应用的登录表单,以便 coreX 识别其用户。",
       "missingLogin": "用户未登录时",
       "unavailable": "Valkey 无响应时",
       "unavailableHint": "仅适用于此 coreX 节点自身未观察到的内容。",
@@ -2426,7 +2508,13 @@
       "ban": "封禁用户的时长",
       "banHint": "可选。禁止该用户访问规则的监听器和后端所提供的一切内容。",
       "rolloutHint": "应用配置之前开始的会话会被视为未登录。请让规则保持“记录”,时长不少于您的应用保持用户登录的时间,然后再切换为“阻止”。",
-      "statusesHint": "用逗号分隔。coreX 无法看到对 HEAD 请求的响应、状态码为 204 或 304 的响应以及超过 1 MB 的响应。"
+      "statusesHint": "用逗号分隔。coreX 无法看到对 HEAD 请求的响应、状态码为 204 或 304 的响应以及超过 1 MB 的响应。",
+      "agentDown": "policy agent 停止运行时,此规则的监听器会返回 503,即使启用了 Fail Open。",
+      "bodyHint": "为此,coreX 必须读取请求正文。监听器随后会在所有路径上拒绝超过 1 MB 的正文,除非其 WAF 规则允许更大的上传。",
+      "bothScopes": "仅在监听器和后端都匹配时适用。",
+      "fromAddress": "该地址还包含以下字段。它们的用途是什么?",
+      "useAsId": "作为 ID 检查",
+      "useAsCondition": "仅限此值"
     }
   },
   "captcha": {
@@ -3447,8 +3535,6 @@
     "title": "Risk Scoring",
     "addRule": "Add Rule",
     "loadBaseline": "Load Baseline Rules",
-    "noRulesYet": "No risk rules yet.",
-    "scoreBudget": "Score Budget",
     "allCategories": "All Categories",
     "categories": {
       "protocol": "Protocol",
@@ -3458,9 +3544,6 @@
       "list": "List-based",
       "trust": "Trust",
       "custom": "Custom"
-    },
-    "fieldGroups": {
-      "crowdsec": "CrowdSec"
     }
   },
   "ssllabs": {
@@ -3646,57 +3729,166 @@
   },
   "crowdsec": {
     "title": "CrowdSec",
-    "subtitle": "将 CrowdSec 判定用作安全规则与风险评分的信号 — 而非自动封禁。",
+    "subtitle": "CrowdSec 知道哪些地址攻击过您或其他人。它本身不会在这里阻止任何人：如何处理名单中的地址，由您在此页面决定。",
     "tabs": {
-      "settings": "设置",
-      "status": "状态",
-      "decisions": "判定"
+      "overview": "概览",
+      "decisions": "判定",
+      "settings": "设置"
     },
-    "settings": {
-      "help": "连接到外部 CrowdSec LAPI。判定会填充规则使用的 crowdsec.* 字段。若配置了 CTI API 密钥，crowdsec.score 使用实时信誉；否则根据判定类型生成合成分数。",
-      "enabled": "启用 CrowdSec 集成",
-      "lapiUrl": "LAPI URL",
-      "apiKey": "LAPI 拦截器 API 密钥",
-      "tlsVerify": "验证 LAPI TLS 证书",
-      "scopes": "判定范围",
-      "secretConfigured": "已配置 — 输入新值以替换",
-      "secretPlaceholder": "拦截器 API 密钥",
-      "ctiTitle": "CrowdSec CTI（可选）",
-      "ctiHelp": "设置 CTI API 密钥后，crowdsec.score 来自 CTI 信誉（带缓存）。未设置时，分数由 LAPI 判定合成。",
-      "ctiEnabled": "对 crowdsec.score 使用 CTI 信誉",
-      "ctiApiKey": "CTI API 密钥",
-      "saved": "CrowdSec 设置已保存 — 请应用配置以推送到策略代理",
-      "testLapi": "测试 LAPI",
-      "testCti": "测试 CTI",
-      "testing": "测试中…",
-      "testOk": "LAPI 连接成功",
-      "testFailed": "LAPI 连接失败",
-      "testCtiOk": "CTI 连接成功（示例分数 {{score}}）",
-      "testCtiFailed": "CTI 连接失败"
+    "setUp": "设置 CrowdSec",
+    "checkSettings": "检查设置",
+    "updated": "更新于{{when}}",
+    "state": {
+      "off": "CrowdSec 已关闭",
+      "stillOn": "已关闭，但尚未应用",
+      "noAgent": "Policy Agent 没有响应",
+      "unapplied": "尚未应用",
+      "connecting": "正在连接",
+      "failing": "上次更新失败",
+      "ok": "已连接"
     },
-    "status": {
-      "help": "来自策略代理的实时同步状态。需要启用 CrowdSec 并已应用配置。",
-      "enabled": "已启用",
-      "poller": "LAPI 轮询器",
-      "running": "运行中",
-      "stopped": "已停止",
-      "lastSync": "上次成功同步",
-      "never": "从未",
-      "decisions": "活动判定",
-      "cti": "已启用 CTI",
-      "ctiCache": "CTI 缓存条目",
-      "lapiError": "LAPI 错误",
-      "ctiError": "CTI 错误"
+    "stateText": {
+      "off": "首先请输入 CrowdSec 服务器的地址和 bouncer 密钥。",
+      "stillOn": "在您应用配置之前，Policy Agent 会继续使用 CrowdSec。",
+      "noAgent": "没有它就没有实时信息。您的设置不受影响。",
+      "unapplied": "在您应用配置之前，Policy Agent 使用的是其他设置。",
+      "connecting": "Policy Agent 正在首次加载判定。",
+      "failing": "已加载的判定在到期前继续有效。Policy Agent 每 10 秒重试一次。",
+      "ok": "Policy Agent 每 10 秒获取一次新判定。"
+    },
+    "counts": {
+      "bans": "封禁",
+      "captchas": "验证码",
+      "others": "其他判定",
+      "own": "来自您自己的服务器",
+      "shared": "来自共享名单"
+    },
+    "types": {
+      "ban": "封禁",
+      "captcha": "验证码",
+      "throttle": "限速"
+    },
+    "uses": {
+      "title": "如何处理名单中的地址",
+      "text": "请求按此顺序经过以下步骤。您可以使用其中一个，也可以组合使用。",
+      "nothing": "目前没有任何地方使用这些判定，因此不会有访问者因 CrowdSec 被阻止。请至少选择下面的一个步骤。",
+      "fieldsEmpty": "CrowdSec 已关闭，因此以下规则从中读取的内容为空：{{names}}",
+      "limits": "使用 CrowdSec 的速率限制："
+    },
+    "xdp": {
+      "title": "在内核中丢弃 (XDP)",
+      "text": "开销最小：来自被封禁地址的数据包在到达代理之前就被丢弃。任何规则都无法放行，也不会出现在任何日志中。",
+      "switch": "在内核中丢弃被封禁的地址",
+      "turnOn": "开启",
+      "open": "打开 Host Defense",
+      "waiting": "您的更改在应用配置后生效。",
+      "counting": "Host Defense 处于 Monitor 模式：数据包只计数，不丢弃。内核中被封禁的网络：{{n}}。",
+      "dropping": "内核中被封禁的网络：{{n}}。",
+      "skipped": "因空间不足或范围过大而略过：{{n}}。",
+      "problems": {
+        "unknown": "无法加载 XDP Host Defense 的状态。",
+        "realip": "此处无法使用：某个后端从请求头读取访问者地址，因此内核只能看到您的 CDN 或负载均衡器。请改用安全规则。",
+        "off": "XDP Host Defense 已关闭，因此不会丢弃任何内容。",
+        "modeOff": "XDP Host Defense 的 IP / CIDR 模式已关闭，因此会忽略地址。",
+        "notReady": "XDP Host Defense 尚未就绪，因此不会丢弃任何内容。"
+      },
+      "notes": {
+        "noRule": "任何规则都无法放行被封禁的地址，即使操作为“允许”也不行。",
+        "noLog": "被丢弃的数据包不会出现在任何日志中。Host Defense 只显示其数量。",
+        "bansOnly": "只丢弃封禁。验证码判定留给您的安全规则处理。"
+      },
+      "monitorFirst": "Host Defense 处于 Monitor 模式，因此目前只对数据包计数。数字看起来正确后，请切换到 Enforce。",
+      "allow": "从不丢弃这些地址",
+      "allowHint": "每行一个 IP 地址或网络。请添加您用来管理此主机的地址。该名单也会保护它们不被 XDP 因其他原因丢弃。"
+    },
+    "risk": {
+      "title": "计入风险评分",
+      "text": "名单中的地址会获得分数。仅此不会阻止任何人：还需要读取该评分的安全规则或速率限制。",
+      "add": "添加风险规则",
+      "name": "被 CrowdSec 列入名单",
+      "none": "没有风险规则使用 CrowdSec。"
+    },
+    "security": {
+      "title": "在安全规则中决定",
+      "text": "阻止、质询或重定向，并记录日志，且只针对您选择的监听器。由第一条匹配的规则决定，新规则会添加到列表末尾。",
+      "block": "阻止封禁",
+      "challenge": "质询验证码判定",
+      "none": "没有安全规则使用 CrowdSec。",
+      "names": {
+        "block": "CrowdSec 封禁",
+        "challenge": "CrowdSec 验证码"
+      }
     },
     "decisions": {
-      "help": "可作为 crowdsec.* 匹配字段的已缓存 LAPI 判定。",
-      "value": "值",
-      "scope": "范围",
-      "type": "类型",
-      "scenario": "场景",
+      "search": "地址、场景或来源",
+      "searchHint": "输入完整的 IP 地址也会找到包含它的网络。",
+      "type": "判定",
+      "allTypes": "所有判定",
+      "found": "{{found}} / {{total}}",
+      "address": "地址",
+      "reason": "原因",
       "origin": "来源",
-      "ttl": "TTL",
-      "empty": "尚无缓存判定。"
+      "left": "剩余时间",
+      "none": "没有加载任何判定。",
+      "noMatch": "未找到任何内容。如果您搜索的是地址，则 CrowdSec 没有针对它的判定。",
+      "cut": "只显示前 {{n}} 条。请通过搜索查找其他判定。",
+      "lift": "要解除判定，请在您的 CrowdSec 服务器上将其删除："
+    },
+    "origins": {
+      "community": "CrowdSec 社区",
+      "list": "阻止名单",
+      "manual": "手动添加",
+      "console": "CrowdSec Console",
+      "own": "您自己的服务器"
+    },
+    "settings": {
+      "server": "CrowdSec 服务器",
+      "serverText": "Policy Agent 从 CrowdSec 服务器的 Local API 加载判定。",
+      "enabled": "使用 CrowdSec",
+      "url": "Local API 的地址",
+      "urlHint": "即 Policy Agent 访问它所用的地址，可能与您电脑上的地址不同。",
+      "key": "Bouncer 密钥",
+      "keyHint": "要创建密钥，请在 CrowdSec 服务器上运行：",
+      "keySaved": "已保存。输入即可替换。",
+      "keyGoes": "保存时将移除该密钥。",
+      "keepKey": "保留",
+      "tls": "检查证书",
+      "tlsHint": "仅当在您信任的网络中使用自签名证书时才关闭。",
+      "scopes": "要加载的判定",
+      "ip": "单个地址",
+      "range": "网络",
+      "test": "测试连接",
+      "testing": "正在测试…",
+      "testOk": "服务器有响应并接受该密钥。",
+      "saved": "已保存。请应用配置以使用新设置。"
+    },
+    "reputation": {
+      "title": "信誉查询",
+      "text": "向 CrowdSec 查询访问者的信誉，并将其用作 crowdsec.score，也适用于没有判定的地址。不查询时由判定决定分数：封禁 80，验证码 50，限速 25。",
+      "enabled": "查询访问者",
+      "privacy": "将每位访问者的地址发送给 CrowdSec (cti.api.crowdsec.net)。请检查您的隐私政策以及配额是否足够。结果会保留一小时。",
+      "key": "CTI API 密钥",
+      "keyHint": "来自您在 CrowdSec Console 中的账户。",
+      "test": "测试密钥",
+      "testOk": "CrowdSec 接受该密钥。",
+      "remembered": "信誉查询已开启。已保留的地址：{{n}}。",
+      "failed": "上次信誉查询失败：{{error}}"
+    },
+    "problems": {
+      "url": "请输入类似 http://crowdsec:8080 的地址。",
+      "keyMissing": "请先输入密钥。",
+      "keyAgain": "请重新输入密钥。已保存的密钥只会发送到已保存的地址。",
+      "key": "密钥被拒绝。请检查或创建新密钥。",
+      "notLapi": "此地址有响应，但不是 CrowdSec Local API。",
+      "certificate": "服务器的证书不受信任。",
+      "unreachable": "服务器没有响应。请检查地址，以及能否从这里访问该服务器。",
+      "quota": "密钥有效，但其配额已用完。"
+    },
+    "errors": {
+      "url": "请输入 Local API 的地址，或关闭 CrowdSec。",
+      "key": "请输入 bouncer 密钥，或关闭 CrowdSec。",
+      "scopes": "请至少选择一种要加载的判定。",
+      "ctiKey": "请输入 CTI API 密钥，或关闭信誉查询。"
     }
   },
   "systemPolicyAgent": {

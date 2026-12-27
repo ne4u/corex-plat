@@ -45,7 +45,9 @@
     "publish": "公開",
     "rollback": "ロールバック",
     "details": "詳細",
-    "importing": "インポート中..."
+    "importing": "インポート中...",
+    "saveAndAdd": "保存して続けて追加",
+    "duplicate": "複製"
   },
   "status": {
     "enabled": "有効",
@@ -128,6 +130,8 @@
     "gigabytes": "GB"
   },
   "scope": {
-    "all": "すべて"
+    "all": "すべて",
+    "some": "一部のみ",
+    "search": "{{label}}を検索"
   }
 }

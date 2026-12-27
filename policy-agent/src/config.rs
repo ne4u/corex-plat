@@ -383,6 +383,9 @@ pub struct XdpCfg {
     pub mirror_ip_bans: bool,
     /// Mirror IP-keyed rate-limit bans (action `block` only).
     pub mirror_rate_bans: bool,
+    /// Drop the addresses that CrowdSec bans. Off unless the operator asks
+    /// for it: rules that allow a visitor never see what the kernel drops.
+    pub mirror_crowdsec: bool,
     /// Network-kind list names pushed as CIDR denies.
     pub cidr_lists: Vec<String>,
     /// JA4T-kind list names pushed as fingerprint denies.
@@ -407,6 +410,7 @@ impl Default for XdpCfg {
             sample_rate: 0,
             mirror_ip_bans: true,
             mirror_rate_bans: true,
+            mirror_crowdsec: false,
             cidr_lists: Vec::new(),
             ja4t_lists: Vec::new(),
             allow_cidrs: Vec::new(),

@@ -29,6 +29,7 @@
     "crowdsec": "CrowdSec",
     "agentGovernance": "エージェントガバナンス"
   },
+  "checkOrder": "チェックの順序",
   "unapplied": {
     "title": "未適用の設定変更",
     "commentPlaceholder": "この変更のコメント（任意）...",

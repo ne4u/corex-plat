@@ -107,6 +107,25 @@ describe('XdpGuardCard', () => {
     expect(screen.getByText('3 / 131072')).toBeInTheDocument()
   })
 
+  it('drops what CrowdSec bans only if asked to, and says how much that is', async () => {
+    h.status.mockResolvedValue(readyStatus())
+    const { unmount } = render(<XdpGuardCard />)
+    const box = await screen.findByRole('checkbox', { name: /Drop addresses that CrowdSec bans/ })
+    expect(box).not.toBeChecked()
+    expect(screen.queryByText('Of these, only from CrowdSec')).toBeNull()
+    await userEvent.click(box)
+    await userEvent.click(screen.getByRole('button', { name: 'Save XDP settings' }))
+    await waitFor(() => expect(h.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ mirror_crowdsec: true })))
+    unmount()
+
+    const status = readyStatus({ settings: { ...settings, mirror_crowdsec: true } })
+    status.data.agent.mirrored = { ...status.data.agent.mirrored, crowdsec: 9 } as typeof status.data.agent.mirrored
+    h.status.mockResolvedValue(status)
+    render(<XdpGuardCard />)
+    expect((await screen.findByText('Of these, only from CrowdSec')).parentElement).toHaveTextContent('9')
+    expect(screen.getByRole('checkbox', { name: /Drop addresses that CrowdSec bans/ })).toBeChecked()
+  })
+
   it('shows help tips for host defense settings', async () => {
     h.status.mockResolvedValue(readyStatus())
     render(<XdpGuardCard />)

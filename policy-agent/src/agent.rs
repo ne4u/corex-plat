@@ -1,9 +1,10 @@
 //! PolicyAgent — the unified decision pipeline behind one XNAP socket.
 //!
-//! Ordering mirrors the HAProxy request pipeline it replaces:
-//!   bans (stick-table equivalents) → rate limits → security rules
-//!   → api-armor → WAF (coraza profile) → risk score → allow
-//! Skip actions set the same stage gates today's txn.sec.* vars did.
+//! Order of a request (`decide_request`):
+//!   bans → api-armor → governance → business logic → risk score
+//!   → security rules → rate limits → WAF → allow
+//! The admin UI shows this order: frontend/src/components/CheckOrder.tsx.
+//! Skip actions of the security rules leave out later stages only.
 
 use std::future::Future;
 use std::net::IpAddr;
@@ -506,6 +507,7 @@ impl PolicyAgent {
         });
         let (waf_bypass, limit_bypass) = (Bypass::waf(&bundle), Bypass::rate_limits(&bundle));
         let crowdsec = Arc::new(CrowdsecEngine::new());
+        crowdsec.mirror_to(xdp.clone());
         crowdsec.reconfigure(&bundle.crowdsec);
         let jwks = crate::modules::armor::new_jwks_cache();
         let discovery_core = crate::modules::armor::discovery::new_core();

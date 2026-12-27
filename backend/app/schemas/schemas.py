@@ -145,6 +145,7 @@ __all__ = [
     "RewriteResponse",
     "RewriteUpdate",
     "SecurityRuleBase",
+    "SecurityRuleCheckRequest",
     "SecurityRuleCreate",
     "SecurityRuleReorder",
     "SecurityRuleResponse",

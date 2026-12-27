@@ -1,26 +1,17 @@
-"""Risk Scoring engine: Cloudflare-style expression + signed integer points.
+"""Risk Scoring: Cloudflare-style expressions with signed integer points.
 
-A Risk Rule is an ordered rule with a Cloudflare-parity expression and a
-signed integer ``points`` value. When a request matches the rule's expression,
-the points are added to ``txn.risk.score`` (clamped 0..99). The score is
-computed **before** Security Rules so the Security Rules engine can reference
-``risk.score`` and ``risk.rules_hit`` in its own expressions.
-
-Architecture (three-phase hybrid):
-1. ``lua.risk_capture`` (pure Lua) — derives 10 metadata fields from
-   ``txn.req_fp.*`` vars + raw headers + GeoIP, stores in ``txn.risk_fp.*``.
-2. Per-rule match flags — Python translates each rule's expression to a
-   HAProxy condition and emits ``set-var(txn.risk.match_<id>) bool(1) if {cond}``.
-3. ``lua.risk_compute`` (pure Lua) — reads match flags + a generated points
-   table (``risk_rules_data.lua``), sums points, clamps to [0,99], sets
-   ``txn.risk.score`` and ``txn.risk.rules_hit``.
+Every enabled rule that matches a request adds its points to the score of its
+ruleset. The policy agent (``modules/risk.rs``) sums them up, limits the total
+to 0..99 and only then runs the Security Rules, which read it as
+``risk.score`` (Default ruleset) or ``risk.<slug>.score``. All rules are
+evaluated, so their order does not matter. Nothing is scored while
+``req_fp_enabled`` is off (see ``policy_agent._risk``).
 
 This module provides:
 - Expression validation (reuses ``security_rules.parse_expression`` / ``translate``).
 - Category derivation from expression AST fields.
-- Score budget enforcement (sum of enabled positive points ≤ 99).
+- Ruleset helpers and slugs.
 - Baseline seeding (Default ruleset, its rules, and seed security lists).
-- Data file writer (``write_risk_rules_data_file``).
 """
 
 import logging
@@ -328,8 +319,10 @@ def validate_expression(text: str, db: Session | None = None) -> tuple[bool, dic
     """Validate a risk rule expression.
 
     Returns (ok, ast, error). Rejects response-phase expressions (all risk
-    scoring is request-phase). If db is provided, also resolves list references
-    via translate() to catch field/list errors early.
+    scoring is request-phase) and ``risk.*`` fields: the score is not there
+    before the rules have run, and ``!=`` is true for a field that is not set,
+    so such a rule would match nothing or everything. If db is provided, also
+    resolves list references via translate() to catch field/list errors early.
     """
     if not text or not text.strip():
         return True, None, None
@@ -344,6 +337,8 @@ def validate_expression(text: str, db: Session | None = None) -> tuple[bool, dic
             phase = security_rules._determine_phase(ast)
             if phase == "response":
                 return False, None, "Risk rules must be request-phase (cannot reference response fields)"
+        if security_rules._reads_field(ast, ("risk.",)):
+            return False, None, "Risk rules cannot use risk fields: the score is only known after all of them have run"
         return True, ast, None
     except ValueError as e:
         return False, None, str(e)

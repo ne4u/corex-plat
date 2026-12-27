@@ -45,7 +45,9 @@
     "publish": "Pubblica",
     "rollback": "Ripristina",
     "details": "Dettagli",
-    "importing": "Importazione..."
+    "importing": "Importazione...",
+    "saveAndAdd": "Salva e aggiungi un'altra",
+    "duplicate": "Duplica"
   },
   "status": {
     "enabled": "Abilitato",
@@ -128,6 +130,8 @@
     "gigabytes": "GB"
   },
   "scope": {
-    "all": "Tutti"
+    "all": "Tutti",
+    "some": "Solo alcuni",
+    "search": "Cerca in {{label}}"
   }
 }

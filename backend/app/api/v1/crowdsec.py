@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -120,14 +121,9 @@ def test_crowdsec_cti(
     return result
 
 
-@router.get("/crowdsec/status")
-def crowdsec_status(
-    db: Session = Depends(get_db),
-    user=Depends(get_current_user),
-    _=Depends(rate_limit),
-    __=Depends(_require_crowdsec_feature),
-) -> dict[str, Any]:
-    data = _agent_get("/debug/crowdsec")
+def _live(query: dict[str, str] | None = None) -> dict[str, Any]:
+    suffix = f"?{urlencode(query)}" if query else ""
+    data = _agent_get(f"/debug/crowdsec{suffix}")
     if data is None:
         raise HTTPException(
             status_code=503,
@@ -136,19 +132,29 @@ def crowdsec_status(
     return data
 
 
-@router.get("/crowdsec/decisions")
-def crowdsec_decisions(
+@router.get("/crowdsec/status")
+def crowdsec_status(
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
     __=Depends(_require_crowdsec_feature),
 ) -> dict[str, Any]:
-    data = _agent_get("/debug/crowdsec")
-    if data is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Policy agent CrowdSec debug endpoint unavailable",
-        )
+    """How the policy agent is doing. The decisions have an endpoint of their own."""
+    # An agent that does not know the parameter sends them all the same.
+    return {key: value for key, value in _live({"decisions": "0"}).items() if key != "decisions"}
+
+
+@router.get("/crowdsec/decisions")
+def crowdsec_decisions(
+    q: str = Query(default="", max_length=200, description="An address, or part of a value, scenario or origin"),
+    decision_type: str = Query(default="", alias="type", max_length=50),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+    __=Depends(_require_crowdsec_feature),
+) -> dict[str, Any]:
+    """The first decisions that match, and how many there are."""
+    data = _live({key: value for key, value in (("q", q.strip()), ("type", decision_type.strip())) if value})
     return {
         "enabled": data.get("enabled", False),
         "decisions": data.get("decisions") or [],

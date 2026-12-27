@@ -45,7 +45,9 @@
     "publish": "Publicar",
     "rollback": "Revertir",
     "details": "Detalles",
-    "importing": "Importando..."
+    "importing": "Importando...",
+    "saveAndAdd": "Guardar y añadir otra",
+    "duplicate": "Duplicar"
   },
   "status": {
     "enabled": "Activado",
@@ -128,6 +130,8 @@
     "gigabytes": "GB"
   },
   "scope": {
-    "all": "Todas"
+    "all": "Todas",
+    "some": "Solo algunas",
+    "search": "Buscar en {{label}}"
   }
 }

@@ -543,3 +543,14 @@ class TestRulesetCRUD:
         rule_id = rule.id
         risk_scoring.delete_ruleset(db, rs.id)
         assert db.get(RiskRule, rule_id) is None
+
+
+def test_a_rule_without_an_expression_does_not_reach_the_agent_enabled(db):
+    """It could be saved before, and the agent refuses the whole bundle for it."""
+    from app.services.policy_agent import _risk
+
+    fine = 'http.host = "a"'
+    db.add(RiskRule(name="empty", expression="", points=5, enabled=True, ruleset_id=1))
+    db.add(RiskRule(name="fine", expression=fine, expression_ast=risk_scoring.parse_expression(fine), points=5, enabled=True, ruleset_id=1))
+    db.commit()
+    assert {r["name"]: r["enabled"] for r in _risk(db)["rules"]} == {"empty": False, "fine": True}

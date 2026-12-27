@@ -29,6 +29,7 @@
     "crowdsec": "CrowdSec",
     "agentGovernance": "Agent-Governance"
   },
+  "checkOrder": "Reihenfolge der Prüfungen",
   "unapplied": {
     "title": "Nicht angewendete Konfigurationsänderungen",
     "commentPlaceholder": "Optionaler Kommentar für diese Änderung...",

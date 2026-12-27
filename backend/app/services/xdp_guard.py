@@ -51,6 +51,7 @@ _DEFAULTS: dict[str, Any] = {
     "max_ttl_secs": 86400,
     "sample_rate": 0,
     "mirror_rate_bans": True,
+    "mirror_crowdsec": False,
     "cidr_lists": [],
     "ja4t_lists": [],
     "allow_cidrs": [],
@@ -98,6 +99,7 @@ def get_xdp_settings(db: Session) -> dict[str, Any]:
         "max_ttl_secs": _int(get_setting(db, _KEY("max_ttl_secs"), None), d["max_ttl_secs"]),
         "sample_rate": _int(get_setting(db, _KEY("sample_rate"), None), d["sample_rate"]),
         "mirror_rate_bans": _truthy(get_setting(db, _KEY("mirror_rate_bans"), "true"), default=True),
+        "mirror_crowdsec": _truthy(get_setting(db, _KEY("mirror_crowdsec"), "false")),
         "cidr_lists": [str(x) for x in _json_list(get_setting(db, _KEY("cidr_lists"), None), [])],
         "ja4t_lists": [str(x) for x in _json_list(get_setting(db, _KEY("ja4t_lists"), None), [])],
         "allow_cidrs": [str(x) for x in _json_list(get_setting(db, _KEY("allow_cidrs"), None), [])],
@@ -140,9 +142,9 @@ def _validate_allow_cidrs(value: Any) -> list[str]:
         try:
             net = ipaddress.ip_network(str(item).strip(), strict=False)
         except ValueError:
-            raise ValueError(f"allow_cidrs: {item!r} is not an IP address or CIDR") from None
+            raise ValueError(f"Never drop these addresses: {item!r} is not an IP address or network") from None
         if net.prefixlen == 0:
-            raise ValueError(f"allow_cidrs: {item!r} would allow every address")
+            raise ValueError(f"Never drop these addresses: {item!r} would protect every address")
         if str(net) not in out:
             out.append(str(net))
     if len(out) > MAX_ALLOW_CIDRS:
@@ -184,6 +186,8 @@ def update_xdp_settings(db: Session, patch: dict[str, Any]) -> dict[str, Any]:
         new["enabled"] = bool(patch["enabled"])
     if patch.get("mirror_rate_bans") is not None:
         new["mirror_rate_bans"] = bool(patch["mirror_rate_bans"])
+    if patch.get("mirror_crowdsec") is not None:
+        new["mirror_crowdsec"] = bool(patch["mirror_crowdsec"])
     if patch.get("ports") is not None:
         new["ports"] = _validate_ports(patch["ports"])
     if patch.get("max_ttl_secs") is not None:
@@ -221,6 +225,7 @@ def update_xdp_settings(db: Session, patch: dict[str, Any]) -> dict[str, Any]:
     set_setting(db, _KEY("max_ttl_secs"), str(new["max_ttl_secs"]))
     set_setting(db, _KEY("sample_rate"), str(new["sample_rate"]))
     set_setting(db, _KEY("mirror_rate_bans"), "true" if new["mirror_rate_bans"] else "false")
+    set_setting(db, _KEY("mirror_crowdsec"), "true" if new["mirror_crowdsec"] else "false")
     set_setting(db, _KEY("cidr_lists"), json.dumps(new["cidr_lists"]))
     set_setting(db, _KEY("ja4t_lists"), json.dumps(new["ja4t_lists"]))
     set_setting(db, _KEY("allow_cidrs"), json.dumps(new["allow_cidrs"]))
@@ -247,6 +252,8 @@ def bundle_xdp(db: Session) -> dict[str, Any]:
         # agent's src-ip is a different address, so never mirror those.
         "mirror_ip_bans": not realip,
         "mirror_rate_bans": s["mirror_rate_bans"],
+        # The agent also leaves these out when mirror_ip_bans is off.
+        "mirror_crowdsec": s["mirror_crowdsec"],
         "cidr_lists": s["cidr_lists"],
         "ja4t_lists": s["ja4t_lists"],
         "allow_cidrs": s["allow_cidrs"],

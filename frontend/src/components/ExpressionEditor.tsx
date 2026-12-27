@@ -1,18 +1,23 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useId, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Code2, SlidersHorizontal } from 'lucide-react'
+import { Code2, SlidersHorizontal, X } from 'lucide-react'
 import { securityLists, riskRulesets } from '../services/api'
 import ErrorBoundary from './ErrorBoundary'
 import LabelWithTooltip from './LabelWithTooltip'
-import { Tabs } from './ui'
+import { IconButton, Tabs } from './ui'
 import { FIELD_CHOICES, fitsBuilder, parseToGroups, serializeGroups } from '../lib/expression-parser'
 import type { BuilderCondition, BuilderGroup } from '../lib/expression-parser'
 
 const RESPONSE_GROUP = 'securityRules.fieldGroups.response'
+const RISK_GROUP = 'securityRules.fieldGroups.risk'
+const LOGIC_GROUP = 'businessLogic.title'
+
+/** Fields that are not set yet when the rules of a stage run. */
+const NOT_YET: Record<'logic' | 'risk', string[]> = { logic: [LOGIC_GROUP, RISK_GROUP], risk: [RISK_GROUP] }
 
 const FIELD_GROUPS = [
   {
-    labelKey: 'securityRules.fieldGroups.risk',
+    labelKey: RISK_GROUP,
     fields: [
       'risk.score', 'risk.rules_hit', 'risk.rules_hit_count', 'risk.hit_density',
     ],
@@ -105,7 +110,7 @@ const FIELD_GROUPS = [
     ],
   },
   {
-    labelKey: 'businessLogic.title',
+    labelKey: LOGIC_GROUP,
     fields: [
       'bola.flagged', 'bola.distinct_objects', 'sequence.violated',
     ],
@@ -134,9 +139,20 @@ const FIELD_HINT_KEYS: Record<string, string> = {
   'bot.verified': 'securityRules.fieldHints.bot',
   'bot.matched': 'securityRules.fieldHints.bot',
   'bot.verification_pending': 'securityRules.fieldHints.botPending',
+  'crowdsec.matched': 'securityRules.fieldHints.crowdsec',
+  'crowdsec.decision': 'securityRules.fieldHints.crowdsec',
+  'crowdsec.scenario': 'securityRules.fieldHints.crowdsec',
+  'crowdsec.origin': 'securityRules.fieldHints.crowdsec',
+  'crowdsec.score': 'securityRules.fieldHints.crowdsec',
   'bola.flagged': 'businessLogic.fieldsHint',
   'bola.distinct_objects': 'businessLogic.fieldsHint',
   'sequence.violated': 'businessLogic.fieldsHint',
+}
+
+/** Usual values of fields that can also have others. */
+const SUGGESTIONS: Record<string, string[]> = {
+  'crowdsec.decision': ['ban', 'captcha', 'throttle'],
+  'crowdsec.score_source': ['cti', 'synthetic', 'none'],
 }
 
 const STRING_OPS = ['=', '!=', '~', '!~', 'contains', 'starts_with', 'ends_with', 'in', 'exists']
@@ -240,13 +256,17 @@ interface ExpressionEditorProps {
   validate: (expression: string) => Promise<{ data: { ok: boolean; error: string | null } }>
   /** For expressions that only run on requests: offers no fields of the response. */
   requestOnly?: boolean
+  /** For rules that run before the security rules: offers no fields that are set only later. */
+  stage?: keyof typeof NOT_YET
   tooltip?: string
 }
 
-export default function ExpressionEditor({ value, onChange, validate: check, requestOnly = false, tooltip }: ExpressionEditorProps) {
+export default function ExpressionEditor({ value, onChange, validate: check, requestOnly = false, stage, tooltip }: ExpressionEditorProps) {
   const { t } = useTranslation(['pages', 'common'])
   // The builder would drop what it cannot show, so such an expression opens as text.
   const [tab, setTab] = useState<'text' | 'builder'>(() => fitsBuilder(value) ? 'builder' : 'text')
+  // Looked at when the builder opens, not while typing into it: half a condition may not fit.
+  const [fits, setFits] = useState(true)
   const [validation, setValidation] = useState<{ ok: boolean; error: string | null }>({ ok: true, error: null })
   const [validating, setValidating] = useState(false)
 
@@ -268,6 +288,11 @@ export default function ExpressionEditor({ value, onChange, validate: check, req
     return () => clearTimeout(timer)
   }, [value, validate])
 
+  const openTab = (id: string) => {
+    if (id === 'builder') setFits(fitsBuilder(value))
+    setTab(id as 'text' | 'builder')
+  }
+
   return (
     <div>
       {tooltip
@@ -279,7 +304,7 @@ export default function ExpressionEditor({ value, onChange, validate: check, req
           { id: 'builder', label: t('securityRules.expression.builderTab'), icon: SlidersHorizontal },
         ]}
         active={tab}
-        onChange={(id) => setTab(id as 'text' | 'builder')}
+        onChange={openTab}
         className="mb-2"
       />
 
@@ -299,10 +324,15 @@ export default function ExpressionEditor({ value, onChange, validate: check, req
             <div className="text-green-400 text-xs mt-1">{t('securityRules.expression.valid')}</div>
           )}
         </div>
-      ) : (
+      ) : fits || !value.trim() ? (
         <ErrorBoundary fallbackTitle="Builder error" fallbackHint="Switch to Text mode to edit the expression manually.">
-          <ExpressionBuilder value={value} onChange={onChange} requestOnly={requestOnly} />
+          <ExpressionBuilder value={value} onChange={onChange} requestOnly={requestOnly} stage={stage} />
+          {validation.error && isComplete(value) && (
+            <div className="text-red-400 text-xs mt-1">{validation.error}</div>
+          )}
         </ErrorBoundary>
+      ) : (
+        <p className="rounded-lg border border-border bg-card/50 p-3 text-sm text-muted-foreground">{t('securityRules.expression.tooNested')}</p>
       )}
     </div>
   )
@@ -339,18 +369,24 @@ function useListCache(listType: string | null): ListRow[] {
   return listType ? (_listCache[listType] || []) : []
 }
 
-function ExpressionBuilder({ value, onChange, requestOnly }: Pick<ExpressionEditorProps, 'value' | 'onChange' | 'requestOnly'>) {
+/** Whether each condition has its value, so that an error is not just about one that is still missing. */
+function isComplete(expression: string): boolean {
+  return parseToGroups(expression).every(g => g.conditions.every(c => c.op === 'exists' || c.op === 'literal' || c.value !== ''))
+}
+
+function ExpressionBuilder({ value, onChange, requestOnly, stage }: Pick<ExpressionEditorProps, 'value' | 'onChange' | 'requestOnly' | 'stage'>) {
   const { t } = useTranslation(['pages', 'common'])
   // Fetch risk rulesets for dynamic field groups
   const [riskRulesetList, setRiskRulesetList] = useState<RiskRulesetInfo[]>([])
   useEffect(() => {
+    if (stage) return
     riskRulesets.list().then(res => {
       setRiskRulesetList((res.data as RiskRulesetInfo[]).filter(rs => rs.slug !== 'default'))
     }).catch(() => { /* fallback to static field groups */ })
-  }, [])
+  }, [stage])
   // Build dynamic field groups: static FIELD_GROUPS + per-ruleset risk groups
   const dynamicFieldGroups = useMemo(() => {
-    const fieldGroups = requestOnly ? FIELD_GROUPS.filter(g => g.labelKey !== RESPONSE_GROUP) : FIELD_GROUPS
+    const fieldGroups = FIELD_GROUPS.filter(g => !(requestOnly && g.labelKey === RESPONSE_GROUP) && !(stage && NOT_YET[stage].includes(g.labelKey)))
     if (riskRulesetList.length === 0) return fieldGroups
     const rulesetGroups = riskRulesetList.map(rs => ({
       labelKey: `Risk: ${rs.name}`,
@@ -362,7 +398,7 @@ function ExpressionBuilder({ value, onChange, requestOnly }: Pick<ExpressionEdit
       ],
     }))
     return [...fieldGroups, ...rulesetGroups]
-  }, [riskRulesetList, requestOnly])
+  }, [riskRulesetList, requestOnly, stage])
   // Parse the current text into DNF groups for the builder UI
   // For simplicity, we provide a basic builder that constructs conditions
   // and serializes them to the text expression
@@ -412,7 +448,7 @@ function ExpressionBuilder({ value, onChange, requestOnly }: Pick<ExpressionEdit
           {gi > 0 && <div className="text-xs text-muted-foreground font-medium uppercase">{t('securityRules.expression.or')}</div>}
           {group.conditions.map((cond, ci) => (
             <div key={ci} className="flex items-center gap-2 flex-wrap">
-              {ci > 0 && <span className="text-xs text-muted-foreground">{t('securityRules.expression.and')}</span>}
+              {group.conditions.length > 1 && <span className="w-6 shrink-0 text-xs text-muted-foreground">{ci > 0 && t('securityRules.expression.and')}</span>}
               <label className="flex items-center gap-1 text-xs">
                 <input
                   type="checkbox"
@@ -422,7 +458,8 @@ function ExpressionBuilder({ value, onChange, requestOnly }: Pick<ExpressionEdit
                 {t('securityRules.expression.not')}
               </label>
               <select
-                className="input text-xs py-1"
+                className="input text-xs py-1 flex-[2] min-w-48"
+                aria-label={t('securityRules.expression.field')}
                 value={getFieldBase(cond.field)}
                 onChange={e => {
                   const newField = e.target.value
@@ -441,14 +478,15 @@ function ExpressionBuilder({ value, onChange, requestOnly }: Pick<ExpressionEdit
               </select>
               {isBracketField(cond.field) && (
                 <input
-                  className="input text-xs py-1 w-24"
+                  className="input text-xs py-1 !w-32"
                   placeholder={t('securityRules.expression.headerNamePlaceholder')}
                   value={getBracketKey(cond.field)}
                   onChange={e => updateCondition(gi, ci, { field: setBracketKey(cond.field, e.target.value) })}
                 />
               )}
               <select
-                className="input text-xs py-1"
+                className="input text-xs py-1 !w-28 shrink-0"
+                aria-label={t('securityRules.expression.operator')}
                 value={cond.op}
                 onChange={e => updateCondition(gi, ci, { op: e.target.value as string })}
               >
@@ -462,7 +500,10 @@ function ExpressionBuilder({ value, onChange, requestOnly }: Pick<ExpressionEdit
                   onChange={v => updateCondition(gi, ci, { value: v })}
                 />
               )}
-              <button type="button" onClick={() => removeCondition(gi, ci)} className="text-red-400 text-xs hover:underline">{t('securityRules.expression.remove')}</button>
+              <IconButton icon={X} aria-label={t('securityRules.expression.remove')} onClick={() => removeCondition(gi, ci)} />
+              {FIELD_HINT_KEYS[getFieldBase(cond.field)] && group.conditions.findIndex(c => getFieldBase(c.field) === getFieldBase(cond.field)) === ci && (
+                <p className="w-full text-xs text-muted-foreground">{t(FIELD_HINT_KEYS[getFieldBase(cond.field)])}</p>
+              )}
             </div>
           ))}
           <button type="button" onClick={() => addCondition(gi)} className="text-xs text-primary hover:underline">{t('securityRules.expression.addCondition')}</button>
@@ -495,6 +536,8 @@ function ListValueInput({
   const lists = useListCache(useDropdown ? listEntry!.type : null)
   const [showOther, setShowOther] = useState(false)
   const choices = getChoices(field)
+  const suggestions = SUGGESTIONS[base]
+  const suggestionsId = useId()
 
   // Reset "Other" mode when the field or operator changes so the dropdown
   // re-derives its selection from the current value.
@@ -504,7 +547,7 @@ function ListValueInput({
   if (!useDropdown && choices) {
     return (
       <select
-        className="input text-xs py-1 flex-1 min-w-[120px]"
+        className="input text-xs py-1 flex-1 min-w-40"
         value={value}
         onChange={e => onChange(e.target.value)}
       >
@@ -516,12 +559,16 @@ function ListValueInput({
 
   if (!useDropdown) {
     return (
-      <input
-        className="input text-xs py-1 flex-1 min-w-[120px]"
-        placeholder={t('securityRules.expression.valuePlaceholder')}
-        value={value}
-        onChange={e => onChange(e.target.value)}
-      />
+      <>
+        <input
+          className="input text-xs py-1 flex-1 min-w-40"
+          placeholder={t('securityRules.expression.valuePlaceholder')}
+          list={suggestions && suggestionsId}
+          value={value}
+          onChange={e => onChange(e.target.value)}
+        />
+        {suggestions && <datalist id={suggestionsId}>{suggestions.map(one => <option key={one} value={one} />)}</datalist>}
+      </>
     )
   }
 
@@ -535,9 +582,9 @@ function ListValueInput({
   const selectValue = otherActive ? OTHER_VALUE : value
 
   return (
-    <div className="flex items-center gap-2 flex-1 min-w-[120px]">
+    <div className="flex items-center gap-2 flex-1 min-w-40">
       <select
-        className="input text-xs py-1 flex-1"
+        className="input text-xs py-1 flex-1 min-w-40"
         value={selectValue}
         onChange={e => {
           const v = e.target.value
@@ -558,7 +605,7 @@ function ListValueInput({
       </select>
       {otherActive && (
         <input
-          className="input text-xs py-1 flex-1"
+          className="input text-xs py-1 flex-1 min-w-40"
           placeholder="$type:name or [a, b, c]"
           value={value}
           onChange={e => onChange(e.target.value)}

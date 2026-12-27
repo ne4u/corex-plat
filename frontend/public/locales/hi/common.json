@@ -45,7 +45,9 @@
     "publish": "प्रकाशित करें",
     "rollback": "रोलबैक",
     "details": "विवरण",
-    "importing": "आयात कर रहे हैं..."
+    "importing": "आयात कर रहे हैं...",
+    "saveAndAdd": "सहेजें और एक और जोड़ें",
+    "duplicate": "डुप्लिकेट बनाएँ"
   },
   "status": {
     "enabled": "सक्षम",
@@ -128,6 +130,8 @@
     "gigabytes": "जीबी"
   },
   "scope": {
-    "all": "सभी"
+    "all": "सभी",
+    "some": "केवल कुछ",
+    "search": "{{label}} में खोजें"
   }
 }

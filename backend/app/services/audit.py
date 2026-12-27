@@ -86,6 +86,7 @@ _SPECIAL_CASES = [
     # Risk rules
     (r"^/risk-rules/reorder$", "PUT", "reorder_risk_rules", "risk_rule", None),
     (r"^/risk-rules/validate$", "POST", "validate_risk_rule", None, None),
+    (r"^/business-logic/validate-exemption$", "POST", "validate_business_logic_exemption", None, None),
     (r"^/risk-rules/seed-baseline$", "POST", "seed_baseline_risk_rules", "risk_rule", None),
     (r"^/verified-bots/test$", "POST", "test_verified_bot", None, None),
     # Risk rulesets
@@ -188,6 +189,7 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     # --- Validation-only endpoints (no DB write) ---
     ("POST", r"^/security-rules/validate$"),
     ("POST", r"^/risk-rules/validate$"),
+    ("POST", r"^/business-logic/validate-exemption$"),
     ("POST", r"^/verified-bots/test$"),
     ("POST", r"^/resp-transforms/validate$"),
     ("POST", r"^/resp-transforms/preview$"),

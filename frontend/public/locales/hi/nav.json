@@ -29,6 +29,7 @@
     "crowdsec": "CrowdSec",
     "agentGovernance": "एजेंट गवर्नेंस"
   },
+  "checkOrder": "जाँच का क्रम",
   "unapplied": {
     "title": "अप्रयुक्त कॉन्फ़िगरेशन परिवर्तन",
     "commentPlaceholder": "इस परिवर्तन के लिए वैकल्पिक टिप्पणी...",

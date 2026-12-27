@@ -29,6 +29,7 @@
     "crowdsec": "CrowdSec",
     "agentGovernance": "智能体治理"
   },
+  "checkOrder": "检查顺序",
   "unapplied": {
     "title": "未应用的配置变更",
     "commentPlaceholder": "为此变更添加可选备注...",

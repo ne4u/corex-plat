@@ -300,3 +300,34 @@ class TestRiskRulesAPI:
             },
         )
         assert resp.json()["category"] == "custom"
+
+    def test_needs_an_expression(self, client, db):
+        """The agent refuses all of its configuration for a rule without one."""
+        rule = {"name": "Empty", "points": 5}
+        for expression in ("", "   "):
+            resp = client.post("/api/v1/risk-rules", json={**rule, "expression": expression})
+            assert (resp.status_code, resp.json()["detail"]) == (400, "Expression is required")
+        rid = client.post("/api/v1/risk-rules", json={**rule, "expression": 'http.host = "a"'}).json()["id"]
+        assert client.put(f"/api/v1/risk-rules/{rid}", json={"expression": ""}).status_code == 400
+        assert client.get("/api/v1/risk-rules").json()[0]["expression"] == 'http.host = "a"'
+
+    def test_cannot_use_its_own_score(self, client, db):
+        for expression in ("risk.score > 10", 'http.host = "a" and not risk.default.rules_hit_count != 1'):
+            checked = client.post("/api/v1/risk-rules/validate", json={"expression": expression}).json()
+            assert (checked["ok"], "cannot use risk fields" in checked["error"]) == (False, True)
+            resp = client.post("/api/v1/risk-rules", json={"name": "Loop", "points": 5, "expression": expression})
+            assert resp.status_code == 400
+
+    def test_name_is_unique_in_a_ruleset(self, client, db):
+        other = client.post("/api/v1/risk-rulesets", json={"name": "Other"}).json()["id"]
+        rule = {"name": "Same", "points": 5, "expression": 'http.host = "a"'}
+        first = client.post("/api/v1/risk-rules", json=rule).json()["id"]
+        again = client.post("/api/v1/risk-rules", json=rule)
+        assert (again.status_code, "'Same'" in again.json()["detail"]) == (409, True)
+        elsewhere = client.post("/api/v1/risk-rules", json={**rule, "ruleset_id": other})
+        assert elsewhere.status_code == 200
+        second = client.post("/api/v1/risk-rules", json={**rule, "name": "Second"}).json()["id"]
+        assert client.put(f"/api/v1/risk-rules/{second}", json={"name": "Same"}).status_code == 409
+        assert client.put(f"/api/v1/risk-rules/{elsewhere.json()['id']}", json={"ruleset_id": 1}).status_code == 409
+        # Saving a rule under its own name is no conflict.
+        assert client.put(f"/api/v1/risk-rules/{first}", json={**rule, "points": 6}).json()["points"] == 6

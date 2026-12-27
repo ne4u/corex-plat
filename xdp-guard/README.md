@@ -21,8 +21,9 @@ xdp-guard    ──(loads, attaches, pins, owns the program lifecycle)
 - **Not supported:** Docker Desktop / macOS / Windows.
 - Direct peers only: the program sees the packet source address. If a CDN or
   load balancer sits in front (any Backend with *restore client IP* enabled),
-  IP bans are **not** mirrored (the backend turns `mirror_ip_bans` off and the UI
-  shows a warning). JA4T and CIDR entries still apply.
+  IP bans, also those of CrowdSec, are **not** mirrored (the backend turns
+  `mirror_ip_bans` off and the UI shows a warning). JA4T and CIDR entries still
+  apply.
 
 ## Enable
 
@@ -77,7 +78,24 @@ restart.
 | policy-agent IP bans, JA4T bans | `ban_*`, `ja4t` | TTL clamped to *Max entry TTL* |
 | Rate-limit trips with a `block` action | `ban_*` (edge-only) | Only src-IP keyed limits; header-keyed trips are never mirrored |
 | Network lists (CIDR) | `cidr_*` | Prefixes shorter than /8 (v4) or /16 (v6) are skipped |
+| CrowdSec decisions of type `ban` | `cidr_*` | Only with *Drop addresses that CrowdSec bans*; see below |
 | JA4T lists | `ja4t` | Monitor-flagged unless JA4T mode is *enforce* |
+
+CrowdSec bans are off by default. Turn them on under **CrowdSec → Overview** or
+**System → Host Defense**; both change the same setting. They follow the IP /
+CIDR mode, and:
+
+- They share the room of the Network lists (50,000 networks) and come after them.
+  Those that your own CrowdSec found come before those of shared lists. What does
+  not fit, or is too broad, is counted as `skipped_crowdsec` in `/debug/xdp`.
+- A decision that is deleted in CrowdSec leaves the kernel with the next update,
+  within about 10 seconds. One that runs out leaves within the next 30 seconds,
+  also while CrowdSec cannot be reached.
+- After a change of the LAPI address, key or kinds of decisions, none are dropped
+  until the first update with the new settings has succeeded.
+- Captcha and other decisions are never dropped. Use a security rule for them.
+- A dropped address reaches no rule and no log, so *Allow* in a security rule does
+  not help it. Put exceptions under *Never drop these addresses*.
 
 Loopback, unspecified, multicast, link-local and broadcast addresses are never
 mirrored. JA4T entries use the format `window_options_mss_wscale`

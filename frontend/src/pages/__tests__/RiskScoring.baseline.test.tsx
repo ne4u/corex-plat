@@ -2,6 +2,7 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import RiskScoring from '../RiskScoring'
 
@@ -24,6 +25,9 @@ vi.mock('../../services/api', () => {
     riskRules: { list: list(), seedBaseline: mocks.seedBaseline },
     riskRulesets: { list: list() },
     listeners: { list: list() },
+    securityRules: { list: list() },
+    rateLimits: { list: list() },
+    settings: { get: vi.fn(() => Promise.resolve({ data: { value: 'true' } })) },
     securityLists: {
       network: { list: list() },
       asn: { list: list() },
@@ -32,8 +36,7 @@ vi.mock('../../services/api', () => {
       pattern: { list: list() },
     },
     getErrorDetail: () => 'error',
-    applyConfig: vi.fn(),
-    getConfigStatus: vi.fn(() => Promise.resolve({ data: false })),
+    getConfigStatus: vi.fn(() => Promise.resolve({ data: { unapplied: false } })),
   }
 })
 
@@ -45,8 +48,10 @@ const NONE = {
 
 async function loadBaseline(data: Partial<typeof NONE>) {
   mocks.seedBaseline.mockResolvedValue({ data: { ...NONE, ...data } })
-  render(<RiskScoring />)
-  await userEvent.click(await screen.findByRole('button', { name: 'Load Baseline Rules' }))
+  render(<MemoryRouter><RiskScoring /></MemoryRouter>)
+  const load = await screen.findByRole('button', { name: 'Load Baseline Rules' })
+  await waitFor(() => expect(load).toBeEnabled())
+  await userEvent.click(load)
   await waitFor(() => expect(mocks.addNotification).toHaveBeenCalled())
   return mocks.addNotification.mock.calls[0][0]
 }

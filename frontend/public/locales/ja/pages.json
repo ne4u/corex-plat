@@ -1323,42 +1323,69 @@
   },
   "securityRules": {
     "title": "セキュリティルール",
+    "description": "式に一致するリクエストをどう扱うかを決めます。ルールは上から順にチェックされ、最初に一致したルールが適用されます。ログのみのルールでチェックが終わることはありません。",
     "addRule": "ルールを追加",
-    "executionOrder": "実行順序:",
-    "securityRulesPhase": "セキュリティルール",
-    "rateLimitingPhase": "レート制限",
-    "wafSignaturesPhase": "WAFシグネチャ",
-    "skipActionsNote": "スキップアクションは後続のフェーズに影響します",
-    "allListeners": "すべてのリスナー",
-    "noRulesForAllListeners": "すべてのリスナーに適用されるルールはありません。",
-    "filterByListener": "リスナーで絞り込み:",
+    "search": "名前または式を検索",
     "showAllRules": "すべてのルール",
-    "globalOnly": "グローバルのみ",
-    "noRulesForListener": "このリスナーに適用されるルールはありません。",
-    "ruleCount": "{{count}}件のルール",
-    "rulesCount": "{{count}}件のルール",
-    "noRulesYet": "セキュリティルールがまだありません。「ルールを追加」をクリックして作成してください。",
+    "globalOnly": "すべてのリスナー向けのルールのみ",
+    "usedOn": "{{name}} で使用",
+    "rulesOn": "{{total}} 件中 {{on}} 件のルールが有効",
+    "shownOf": "{{total}} 件中 {{shown}} 件のルールを表示",
+    "noMatches": "検索とフィルターに一致するルールはありません。",
+    "noRulesYet": "セキュリティルールはまだありません。ウィザードから始めるか、独自のルールを追加してください。",
+    "moveUp": "{{name}} を上へ移動",
+    "moveDown": "{{name}} を下へ移動",
+    "notLogged": "リクエストログに記録しない",
+    "phases": {
+      "request": "リクエストの受信時",
+      "response": "アプリケーションの応答時",
+      "responseText": "これらのルールはレスポンスを読み取るため、リクエストが他のすべてのチェックを通過した後、最後に実行されます。"
+    },
+    "problems": {
+      "noPage": "応答ページが選択されていないため、訪問者には空のページが表示されます。",
+      "pageGone": "選択した応答ページは存在しないため、訪問者には空のページが表示されます。",
+      "crowdsecOff": "CrowdSec がオフのため、このルールが読み取る値は空です。"
+    },
     "tableHeaders": {
       "order": "順序",
       "name": "名前",
       "listeners": "リスナー",
       "enabled": "有効",
       "action": "アクション",
-      "expression": "式",
-      "updated": "更新日",
-      "actions": "アクション"
+      "updated": "更新日"
     },
     "actions": {
       "block": "ブロック",
       "allow": "許可",
       "redirect": "URLへリダイレクト",
       "customResponse": "カスタムレスポンスページ",
-      "challenge": "チャレンジ (CAPTCHA)",
+      "challenge": "チャレンジ",
       "skipRules": "残りのルールをスキップ",
       "skipRulesRatelimit": "ルール + レート制限をスキップ",
       "skipRulesWaf": "ルール + WAFをスキップ",
       "skipAll": "すべてスキップ (ルール + レート制限 + WAF)",
       "log": "記録のみ"
+    },
+    "groups": {
+      "stop": "リクエストを止める",
+      "pass": "リクエストを通す",
+      "record": "監視のみ"
+    },
+    "effects": {
+      "block": "リクエストは拒否され、アプリケーションには届きません。",
+      "challenge": "訪問者はまずチャレンジを通過する必要があります。その後、下のルールはスキップされますが、レート制限と WAF は引き続きリクエストをチェックします。",
+      "redirect": "訪問者は別のアドレスに転送されます。リクエストはアプリケーションに届きません。",
+      "customResponse": "訪問者には設定した応答ページが表示されます。リクエストはアプリケーションに届きません。",
+      "allow": "下のルール、レート制限、WAF をスキップします。",
+      "skipRules": "下のルールをスキップします。レート制限と WAF は引き続きリクエストをチェックします。",
+      "skipRulesRatelimit": "下のルールとレート制限をスキップします。ただし、WAF の検出数を数える制限は除きます。WAF は引き続きリクエストをチェックします。",
+      "skipRulesWaf": "下のルールと WAF をスキップします。レート制限は引き続きリクエストをチェックします。",
+      "log": "ログにイベントを追加し、下のルールへ進みます。",
+      "earlier": "API Armor やビジネスロジックなど、前のステップはここではスキップできません。すでに実行されています。",
+      "responseReplace": "アプリケーションはすでにリクエストを処理しています。訪問者にはその応答の代わりにこれが返されます。",
+      "responsePastWaf": "下のレスポンスルールをスキップし、WAF もレスポンスをチェックしません。",
+      "responseSkipRules": "下のレスポンスルールをスキップします。WAF は引き続きレスポンスをチェックします。",
+      "noChallenge": "ここではチャレンジを使えません。アプリケーションがすでに応答しています。別のアクションを選択してください。"
     },
     "modal": {
       "editTitle": "セキュリティルールを編集",
@@ -1366,27 +1393,39 @@
       "name": "名前",
       "namePlaceholder": "例: WPログインをブロック",
       "action": "アクション",
-      "enabled": "有効",
-      "logAction": "ログアクション",
-      "suppressRequestLog": "リクエストログを抑制",
+      "enabled": "このルールを使用する",
       "statusCode": "ステータスコード",
       "redirectUrl": "リダイレクトURL",
       "redirectCode": "リダイレクトコード",
       "customResponsePage": "カスタムレスポンスページ",
+      "challengeMode": "チャレンジの種類",
       "selectPage": "— ページを選択 —",
-      "listenerScope": "リスナースコープ",
-      "allListeners": "すべてのリスナー",
-      "selectedListeners": "選択したリスナー",
-      "cancel": "キャンセル",
-      "update": "更新",
-      "create": "作成",
-      "save": "保存"
+      "added": "「{{name}}」を追加しました。",
+      "responseHint": "この式はレスポンスを読み取るため、ルールはアプリケーションの応答時に、リクエスト用のすべてのルールの後で実行されます。",
+      "challengeUrl": "独自のチャレンジページ",
+      "challengeUrlHint": "空欄の場合は組み込みのページを使用します。独自のページには、パラメーター cid でチャレンジの ID が渡されます。",
+      "log": "一致するたびにイベントとして記録する",
+      "noLog": "一致したリクエストをリクエストログに残さない",
+      "noLogHint": "リクエストの処理結果にかかわらず、ログには一切記録されません。",
+      "noPages": "応答ページはまだありません。作成はこちら：",
+      "noListeners": "HTTP リスナーはまだありません。"
     },
-    "challengeNote": "一致するリクエストはCAPTCHAチャレンジページにリダイレクトされます。チャレンジの有効期間は<a href=\"/captcha\">CAPTCHAページ</a>でグローバルに設定されています。",
-    "challengeCustomUrl": "カスタムチャレンジURLを使用中: {{url}}",
+    "errors": {
+      "name": "名前を入力してください。",
+      "taken": "この名前のルールはすでにあります。",
+      "expression": "式を入力してください。",
+      "url": "リダイレクト先のアドレスを入力してください。",
+      "status": "200 から 599 までのステータスコードを入力してください。",
+      "page": "応答ページを選択してください。"
+    },
+    "challengeNote": "通過したチャレンジの有効期間の設定はこちら：",
+    "challengeModes": {
+      "captcha": "CAPTCHA（有効なプロバイダー）",
+      "pow": "非表示のプルーフオブワーク",
+      "powHint": "ブラウザーがネイティブ（Cap）のプルーフオブワークをバックグラウンドで解き、ユーザーの操作なしで自動的に続行します。別の CAPTCHA プロバイダーが有効でも、ネイティブのサイトキーを使用します。難易度は Cap のそのサイトキーの設定で決まります。JavaScript のないクライアントは通過できません。"
+    },
     "captchaPage": "CAPTCHAページ",
     "confirmDelete": "ルール「{{name}}」を削除しますか?",
-    "noRules": "セキュリティルールがまだありません。",
     "expression": {
       "label": "式",
       "textTab": "テキスト",
@@ -1407,6 +1446,8 @@
       "valuePlaceholder": "値"
     },
     "fieldGroups": {
+      "risk": "Risk",
+      "crowdsec": "CrowdSec",
       "request": "リクエスト",
       "requestHeadersCookies": "リクエストヘッダー/Cookie",
       "ipGeoip": "IP / GeoIP",
@@ -1416,9 +1457,10 @@
       "apiSchema": "APIスキーマ",
       "auth": "認証",
       "profiling": "プロファイリング",
-      "response": "レスポンス",
-      "risk": "Risk",
-      "crowdsec": "CrowdSec"
+      "response": "レスポンス"
+    },
+    "fieldHints": {
+      "crowdsec": "CrowdSec が設定します。オフまたは未接続の間は空です。"
     }
   },
   "waf": {
@@ -2212,17 +2254,27 @@
       "schemas": "トラフィックからのスキーマ学習を有効化",
       "profiles": "行動プロファイル学習を有効化",
       "profileRetention": "プロファイル保持（日）"
-    }
+    },
+    "pager": "{{total}} 件中 {{from}}–{{to}}"
   },
   "businessLogic": {
     "title": "ビジネスロジック",
     "description": "ログイン済みのユーザーが他人のレコードを開いたり、レコードを大量に収集したりするのを防ぎ、重要なページの前に最近のログインなどの手順を必須にします。ルールは API でも、PHP のような従来型の Web アプリでも使えます。新しいルールは、別のアクションを選ぶまで記録のみ行います。",
+    "rules": "ルール",
     "addRule": "ルールを追加",
     "toggleLabel": "{{name}} を有効にする",
+    "hitsOf": "{{name}} の検出を表示",
     "confirmDelete": "ルール {{name}} を削除しますか?",
-    "empty": "ルールはまだありません。",
-    "applyHint": "変更は設定を適用すると有効になります。",
     "fieldsHint": "ビジネスロジックのルールが設定します(記録のみのルールも含む)。bola.distinct_objects は、この上限を持つルールがこのユーザーについて数えた異なる ID の最大数です。",
+    "start": {
+      "title": "はじめに",
+      "users": "ログインを追加する",
+      "usersText": "ユーザーがアプリにサインインする方法を coreX に設定します。API が API Armor で検証される JWT を使う場合、この手順は不要です。",
+      "rule": "ルールを追加する",
+      "ruleText": "ページと、そこで coreX が確認する内容を選びます。どこから始めるかは「ルールのないページ」で確認できます。",
+      "watch": "様子を見てからブロックする",
+      "watchText": "新しいルールは記録だけを行います。設定を適用し、少なくとも 1 週間は検出を確認してから、ルールを「ブロック」に切り替えてください。"
+    },
     "table": {
       "enabled": "有効",
       "name": "名前",
@@ -2231,6 +2283,13 @@
       "action": "アクション",
       "hits": "検出数(24 時間)"
     },
+    "sections": {
+      "page": "保護するページ",
+      "check": "確認内容",
+      "result": "リクエストがルールに違反した場合",
+      "scope": "適用範囲",
+      "more": "その他のオプション"
+    },
     "usernameAt": "{{logins}} のユーザー名",
     "types": {
       "claim_match": "ID が JWT クレームと一致すること",
@@ -2238,6 +2297,13 @@
       "enumeration": "ユーザーごとの ID 数を制限",
       "unseen": "ID がユーザーに表示されたものであること",
       "sequence": "先に手順を済ませていること"
+    },
+    "typeHints": {
+      "claim_match": "トークンを使う API 向け: ユーザーが取得できるのは、自分のトークンの ID を持つレコードだけです。",
+      "login_match": "ログインフォームのあるアプリ向け: ユーザーが取得できるのは、サインインに使った名前のレコードだけです。",
+      "enumeration": "多数のレコードを順に開くユーザーや、ID を推測するユーザーを止めます。",
+      "unseen": "ユーザーが開けるのは、アプリのページにリンクとして表示されたものだけです。",
+      "sequence": "例: パスワード変更ページの前に、過去 15 分以内のログインを求めます。"
     },
     "units": {
       "label": "単位",
@@ -2333,11 +2399,15 @@
       "remember": "ログインを記憶する期間",
       "rememberHint": "ルールが最後に確認したリクエストから数えます。アプリがログイン状態を保つ時間以上にしてください。「ログイン状態を保持」の Cookie で戻ったユーザーはフォームを通らないため、未ログインとして扱われます。",
       "seen": {
-        "never": "ログインはまだ確認されていません",
+        "never": "ログインはまだ確認されていません。設定を適用してから、アプリにログインしてください。",
         "login_failed": "ログインの試行はありましたが、成功と判定されたものがありません。ステータスとリダイレクト先を確認してください。",
         "login_no_user": "ログインは成功しましたが、ユーザー名フィールドがないか、複数の値がありました。",
         "login_no_session": "ログインは成功しましたが、セッション Cookie が見つかりませんでした。"
-      }
+      },
+      "empty": "ログインはまだありません。アプリに独自のログインフォームがある場合は追加してください。",
+      "usedBy": "使用中のルール",
+      "inUse": "このログインはまだルールで使われています: {{names}}。先にそれらを変更または削除してください。",
+      "noUsername": "ユーザー名の項目なし"
     },
     "sources": {
       "param": "クエリ、フォーム、または Cookie の項目",
@@ -2350,6 +2420,11 @@
       "log": "記録",
       "challenge": "チャレンジ",
       "block": "ブロック"
+    },
+    "actionHints": {
+      "log": "リクエストは通過し、「最近の検出」に表示されます。",
+      "challenge": "CAPTCHA ページを表示します。CAPTCHA を解決した人は他人のレコードにもアクセスできます。レコードを保護するのは「ブロック」だけです。",
+      "block": "リクエストを拒否します。"
     },
     "reasons": {
       "mismatch": "このユーザーのものではありません",
@@ -2370,24 +2445,33 @@
       "capture_off": "除外条件が収集されていないデータを使っているため、適用されることはありません: {{items}}",
       "login_not_seen": "次のログインでは、完全なログインがまだ確認されていません: {{items}}。確認されるまで、このルールは全員を未ログインとして扱います。"
     },
+    "errors": {
+      "login": "ログインを 1 つ以上選んでください。",
+      "limit": "異なる ID または拒否された ID の上限を 1 つ以上設定してください。",
+      "refusal": "coreX が拒否を見分ける方法 (ステータス、リダイレクト、テキスト) を指定してください。",
+      "statuses": "ステータスはカンマ区切りの数値で入力してください (例: 200, 302)。",
+      "pathParam": "パスに :{{name}} がありません。/users/:{{name}} のように追加するか、ID の別の取得元を選んでください。",
+      "scope": "{{label}}: 1 つ以上選ぶか、「すべて」を選んでください。"
+    },
     "events": {
       "title": "最近の検出",
       "rule": "ルール",
       "allRules": "すべてのルール",
       "time": "時刻",
       "user": "ユーザー",
-      "object": "要求された ID",
-      "client": "クライアント IP",
       "result": "結果",
       "filterUser": "このユーザーのみ表示",
       "repeats": "他 {{count}} 件の類似",
-      "empty": "検出の記録はありません。"
+      "empty": "検出の記録はありません。",
+      "about": "ルールに違反したリクエストです。記録のみのルールも含みます。ユーザーを選ぶと、そのユーザーのリクエストだけを表示します。",
+      "reason": "理由",
+      "newest": "最新の {{limit}} 件のみ表示しています。古い検出を見るには、ルールまたはアクションで絞り込んでください。"
     },
     "form": {
       "editTitle": "{{name}} を編集",
       "description": "説明",
       "path": "パス",
-      "pathHint": "クエリ文字列は含めません。可変セグメントには :name、末尾の * はそれ以下すべてを表します。例: /users/:id/orders/*",
+      "pathHint": "クエリ文字列は含めません。可変セグメントには :name、末尾の * はそれ以下すべてを表します。例: /users/:id/orders/*アドレス全体を貼り付けることもできます。",
       "methods": "メソッド(未選択 = すべて)",
       "conditions": "次の場合のみ",
       "addCondition": "条件を追加",
@@ -2410,15 +2494,13 @@
       "exemptHint": "セキュリティルールと同じ式です。サポート担当者や社内ネットワークに使います。",
       "ignoreCase": "大文字と小文字を区別せずに比較する",
       "ignoreCaseHint": "多くのアプリは、ログイン時に大文字と小文字のどちらでも受け付けます。これをオフにすると、Alice と入力してログインしたユーザーは alice のレコードを拒否されます。アプリが両者を別のユーザーとして扱う場合は、オフのままにしてください。",
-      "actionHint": "レコードを保護するのはブロックだけです。チャレンジは CAPTCHA ページを表示し、CAPTCHA を解決した人は他人のレコードにもアクセスできます。",
       "status": "ステータスコード",
       "listeners": "リスナー",
       "backends": "バックエンド",
-      "scopeHint": "未選択 = すべて",
       "enabled": "有効",
       "type": "ルールの種類",
       "loginsHint": "選択したログインのいずれかが有効です。",
-      "noLogins": "先にこのページの「ログイン」でログインを追加してください。",
+      "noLogins": "ログインはまだありません。coreX がユーザーを識別できるように、アプリのログインフォームを追加してください。",
       "missingLogin": "ユーザーがログインしていない場合",
       "unavailable": "Valkey が応答しない場合",
       "unavailableHint": "この coreX ノード自身が確認していないものにのみ適用されます。",
@@ -2426,7 +2508,13 @@
       "ban": "ユーザーを禁止する期間",
       "banHint": "任意。ルールのリスナーとバックエンドが提供するすべてへのアクセスを禁止します。",
       "rolloutHint": "設定を適用する前に始まったセッションは未ログインとして扱われます。アプリがログイン状態を保つ時間が過ぎるまでルールを「記録」のままにし、その後「ブロック」に切り替えてください。",
-      "statusesHint": "カンマ区切り。coreX は HEAD リクエストへの応答、ステータス 204 または 304 の応答、1 MB を超える応答を確認できません。"
+      "statusesHint": "カンマ区切り。coreX は HEAD リクエストへの応答、ステータス 204 または 304 の応答、1 MB を超える応答を確認できません。",
+      "agentDown": "policy agent が停止している間、このルールのリスナーは Fail Open でも 503 を返します。",
+      "bodyHint": "このために coreX はリクエスト本文を読み取ります。リスナーは、WAF ルールでより大きなアップロードを許可していない限り、すべてのパスで 1 MB を超える本文を拒否します。",
+      "bothScopes": "リスナーとバックエンドの両方が一致する場所にのみ適用されます。",
+      "fromAddress": "アドレスには次の項目も含まれていました。用途を選んでください。",
+      "useAsId": "ID として確認",
+      "useAsCondition": "この値の場合のみ"
     }
   },
   "captcha": {
@@ -3447,8 +3535,6 @@
     "title": "Risk Scoring",
     "addRule": "Add Rule",
     "loadBaseline": "Load Baseline Rules",
-    "noRulesYet": "No risk rules yet.",
-    "scoreBudget": "Score Budget",
     "allCategories": "All Categories",
     "categories": {
       "protocol": "Protocol",
@@ -3458,9 +3544,6 @@
       "list": "List-based",
       "trust": "Trust",
       "custom": "Custom"
-    },
-    "fieldGroups": {
-      "crowdsec": "CrowdSec"
     }
   },
   "ssllabs": {
@@ -3646,57 +3729,166 @@
   },
   "crowdsec": {
     "title": "CrowdSec",
-    "subtitle": "CrowdSec の判定をセキュリティルールとリスクスコアのシグナルとして使用します — 自動バンではありません。",
+    "subtitle": "CrowdSec は、あなたや他の人を攻撃したアドレスを把握しています。それだけでは誰もブロックしません。リストにあるアドレスをどう扱うかは、このページで決めます。",
     "tabs": {
-      "settings": "設定",
-      "status": "ステータス",
-      "decisions": "判定"
+      "overview": "概要",
+      "decisions": "判定",
+      "settings": "設定"
     },
-    "settings": {
-      "help": "外部の CrowdSec LAPI に接続します。判定はルール用の crowdsec.* フィールドに反映されます。CTI API キーがある場合、crowdsec.score はライブレピュテーションを使用し、ない場合は判定タイプから合成スコアを導出します。",
-      "enabled": "CrowdSec 連携を有効化",
-      "lapiUrl": "LAPI URL",
-      "apiKey": "LAPI バウンサー API キー",
-      "tlsVerify": "LAPI TLS 証明書を検証",
-      "scopes": "判定スコープ",
-      "secretConfigured": "設定済み — 置き換えるには新しい値を入力",
-      "secretPlaceholder": "バウンサー API キー",
-      "ctiTitle": "CrowdSec CTI（任意）",
-      "ctiHelp": "CTI API キーを設定すると、crowdsec.score は CTI レピュテーション（キャッシュ）から取得されます。未設定の場合は LAPI 判定から合成されます。",
-      "ctiEnabled": "crowdsec.score に CTI レピュテーションを使用",
-      "ctiApiKey": "CTI API キー",
-      "saved": "CrowdSec 設定を保存しました — ポリシーエージェントへ反映するには設定を適用してください",
-      "testLapi": "LAPI をテスト",
-      "testCti": "CTI をテスト",
-      "testing": "テスト中…",
-      "testOk": "LAPI 接続に成功しました",
-      "testFailed": "LAPI 接続に失敗しました",
-      "testCtiOk": "CTI 接続に成功しました（サンプルスコア {{score}}）",
-      "testCtiFailed": "CTI 接続に失敗しました"
+    "setUp": "CrowdSec を設定",
+    "checkSettings": "設定を確認",
+    "updated": "{{when}}に更新",
+    "state": {
+      "off": "CrowdSec はオフです",
+      "stillOn": "オフにしましたが、まだ適用されていません",
+      "noAgent": "Policy Agent が応答しません",
+      "unapplied": "まだ適用されていません",
+      "connecting": "接続中",
+      "failing": "前回の更新に失敗しました",
+      "ok": "接続済み"
     },
-    "status": {
-      "help": "ポリシーエージェントからのライブ同期状態です。CrowdSec の有効化と設定の適用が必要です。",
-      "enabled": "有効",
-      "poller": "LAPI ポーラー",
-      "running": "実行中",
-      "stopped": "停止",
-      "lastSync": "最後の成功同期",
-      "never": "なし",
-      "decisions": "アクティブな判定",
-      "cti": "CTI 有効",
-      "ctiCache": "CTI キャッシュ件数",
-      "lapiError": "LAPI エラー",
-      "ctiError": "CTI エラー"
+    "stateText": {
+      "off": "始めるには、CrowdSec サーバーのアドレスと bouncer キーを入力してください。",
+      "stillOn": "設定を適用するまで、Policy Agent は CrowdSec を使い続けます。",
+      "noAgent": "Policy Agent がないと、最新の情報は表示されません。設定には影響ありません。",
+      "unapplied": "設定を適用するまで、Policy Agent は別の設定で動作します。",
+      "connecting": "Policy Agent が初めて判定を読み込んでいます。",
+      "failing": "読み込み済みの判定は、期限が切れるまで有効です。Policy Agent は 10 秒ごとに再試行します。",
+      "ok": "Policy Agent は 10 秒ごとに新しい判定を取得します。"
+    },
+    "counts": {
+      "bans": "バン",
+      "captchas": "CAPTCHA",
+      "others": "その他の判定",
+      "own": "自分のサーバーから",
+      "shared": "共有リストから"
+    },
+    "types": {
+      "ban": "バン",
+      "captcha": "CAPTCHA",
+      "throttle": "スロットル"
+    },
+    "uses": {
+      "title": "リストにあるアドレスの扱い",
+      "text": "リクエストは次のステップをこの順に通過します。1 つだけ使うことも、組み合わせることもできます。",
+      "nothing": "判定はまだどこでも使われていないため、CrowdSec を理由にブロックされる訪問者はいません。下のステップを少なくとも 1 つ選んでください。",
+      "fieldsEmpty": "CrowdSec がオフのため、次のルールが読み取る値は空です: {{names}}",
+      "limits": "CrowdSec を使うレート制限:"
+    },
+    "xdp": {
+      "title": "カーネルで破棄 (XDP)",
+      "text": "最も負荷が小さい方法です。バンされたアドレスのパケットは、プロキシに届く前に破棄されます。どのルールでも通すことはできず、ログにも残りません。",
+      "switch": "バンされたアドレスをカーネルで破棄",
+      "turnOn": "オンにする",
+      "open": "Host Defense を開く",
+      "waiting": "変更は設定を適用すると有効になります。",
+      "counting": "Host Defense は Monitor モードです。パケットは数えるだけで、破棄されません。カーネル内のバン対象ネットワーク: {{n}}。",
+      "dropping": "カーネル内のバン対象ネットワーク: {{n}}。",
+      "skipped": "空きがないか範囲が広すぎるため除外: {{n}}。",
+      "problems": {
+        "unknown": "XDP Host Defense の状態を読み込めませんでした。",
+        "realip": "ここでは使えません。バックエンドが訪問者のアドレスをヘッダーから取得しているため、カーネルには CDN やロードバランサーしか見えません。代わりにセキュリティルールを使ってください。",
+        "off": "XDP Host Defense がオフのため、何も破棄されません。",
+        "modeOff": "XDP Host Defense の IP / CIDR モードがオフのため、アドレスは無視されます。",
+        "notReady": "XDP Host Defense の準備ができていないため、何も破棄されません。"
+      },
+      "notes": {
+        "noRule": "バンされたアドレスは、アクションが「許可」のルールでも通すことができません。",
+        "noLog": "破棄されたパケットはログに残りません。Host Defense には件数だけが表示されます。",
+        "bansOnly": "破棄されるのはバンだけです。CAPTCHA の判定はセキュリティルールに任されます。"
+      },
+      "monitorFirst": "Host Defense は Monitor モードのため、今のところパケットは数えるだけです。数値に問題がなければ Enforce に切り替えてください。",
+      "allow": "これらのアドレスは破棄しない",
+      "allowHint": "1 行に 1 つの IP アドレスまたはネットワークを入力します。このホストの管理に使うアドレスを追加してください。XDP による他の破棄からも保護されます。"
+    },
+    "risk": {
+      "title": "リスクスコアに加算",
+      "text": "リストにあるアドレスにポイントを付けます。それだけでは誰もブロックされません。スコアを読み取るセキュリティルールまたはレート制限が必要です。",
+      "add": "リスクルールを追加",
+      "name": "CrowdSec のリストに掲載",
+      "none": "CrowdSec を使うリスクルールはありません。"
+    },
+    "security": {
+      "title": "セキュリティルールで決める",
+      "text": "ブロック、チャレンジ、リダイレクトをログに記録し、選んだリスナーだけに適用します。最初に一致したルールで決まり、新しいルールはリストの最後に追加されます。",
+      "block": "バンをブロック",
+      "challenge": "CAPTCHA の判定にチャレンジ",
+      "none": "CrowdSec を使うセキュリティルールはありません。",
+      "names": {
+        "block": "CrowdSec のバン",
+        "challenge": "CrowdSec の CAPTCHA"
+      }
     },
     "decisions": {
-      "help": "crowdsec.* マッチフィールドとして利用可能なキャッシュ済み LAPI 判定。",
-      "value": "値",
-      "scope": "スコープ",
-      "type": "タイプ",
-      "scenario": "シナリオ",
-      "origin": "オリジン",
-      "ttl": "TTL",
-      "empty": "まだキャッシュされた判定はありません。"
+      "search": "アドレス、シナリオ、ソース",
+      "searchHint": "IP アドレス全体を入力すると、それを含むネットワークも見つかります。",
+      "type": "判定",
+      "allTypes": "すべての判定",
+      "found": "{{total}} 件中 {{found}} 件",
+      "address": "アドレス",
+      "reason": "理由",
+      "origin": "ソース",
+      "left": "残り時間",
+      "none": "読み込まれた判定はありません。",
+      "noMatch": "見つかりませんでした。アドレスを検索した場合、CrowdSec にはそのアドレスの判定がありません。",
+      "cut": "最初の {{n}} 件だけを表示しています。残りは検索で見つけてください。",
+      "lift": "判定を取り消すには、CrowdSec サーバーで削除してください:"
+    },
+    "origins": {
+      "community": "CrowdSec コミュニティ",
+      "list": "ブロックリスト",
+      "manual": "手動で追加",
+      "console": "CrowdSec Console",
+      "own": "自分のサーバー"
+    },
+    "settings": {
+      "server": "CrowdSec サーバー",
+      "serverText": "Policy Agent は CrowdSec サーバーの Local API から判定を読み込みます。",
+      "enabled": "CrowdSec を使う",
+      "url": "Local API のアドレス",
+      "urlHint": "Policy Agent から接続できるアドレスです。お使いのコンピューターから見たアドレスとは異なる場合があります。",
+      "key": "bouncer キー",
+      "keyHint": "作成するには、CrowdSec サーバーで次を実行します:",
+      "keySaved": "保存済み。置き換えるには入力してください。",
+      "keyGoes": "保存するとキーは削除されます。",
+      "keepKey": "残す",
+      "tls": "証明書を確認する",
+      "tlsHint": "信頼できるネットワーク内の自己署名証明書の場合だけオフにしてください。",
+      "scopes": "読み込む判定",
+      "ip": "個別のアドレス",
+      "range": "ネットワーク",
+      "test": "接続をテスト",
+      "testing": "テスト中…",
+      "testOk": "サーバーが応答し、キーを受け入れました。",
+      "saved": "保存しました。新しい設定を使うには、設定を適用してください。"
+    },
+    "reputation": {
+      "title": "レピュテーション照会",
+      "text": "訪問者のレピュテーションを CrowdSec に問い合わせ、判定のないアドレスも含めて crowdsec.score として使います。照会しない場合は判定でスコアが決まります: バンは 80、CAPTCHA は 50、スロットルは 25。",
+      "enabled": "訪問者を照会する",
+      "privacy": "すべての訪問者のアドレスを CrowdSec (cti.api.crowdsec.net) に送信します。プライバシーポリシーと、割り当て量が足りるかを確認してください。回答は 1 時間保持されます。",
+      "key": "CTI API キー",
+      "keyHint": "CrowdSec Console のアカウントで取得します。",
+      "test": "キーをテスト",
+      "testOk": "CrowdSec がキーを受け入れました。",
+      "remembered": "レピュテーション照会はオンです。保持中のアドレス: {{n}}。",
+      "failed": "前回のレピュテーション照会に失敗しました: {{error}}"
+    },
+    "problems": {
+      "url": "http://crowdsec:8080 のようなアドレスを入力してください。",
+      "keyMissing": "先にキーを入力してください。",
+      "keyAgain": "キーをもう一度入力してください。保存済みのキーは、保存済みのアドレスにのみ送信されます。",
+      "key": "キーが拒否されました。確認するか、新しく作成してください。",
+      "notLapi": "このアドレスから応答がありますが、CrowdSec の Local API ではありません。",
+      "certificate": "サーバーの証明書は信頼されていません。",
+      "unreachable": "サーバーが応答しません。アドレスと、ここからサーバーに接続できるかを確認してください。",
+      "quota": "キーは有効ですが、割り当て量を使い切っています。"
+    },
+    "errors": {
+      "url": "Local API のアドレスを入力するか、CrowdSec をオフにしてください。",
+      "key": "bouncer キーを入力するか、CrowdSec をオフにしてください。",
+      "scopes": "読み込む判定の種類を少なくとも 1 つ選んでください。",
+      "ctiKey": "CTI API キーを入力するか、レピュテーション照会をオフにしてください。"
     }
   },
   "systemPolicyAgent": {

@@ -1753,43 +1753,69 @@
   },
   "securityRules": {
     "title": "Security Rules",
+    "description": "Decide what happens to requests that match an expression. Rules are checked from top to bottom, and the first one that matches decides. Rules that only log never stop the search.",
     "addRule": "Add Rule",
-    "executionOrder": "Execution order:",
-    "securityRulesPhase": "Security Rules",
-    "rateLimitingPhase": "Rate Limiting",
-    "wafSignaturesPhase": "WAF Signatures",
-    "skipActionsNote": "Skip actions affect downstream phases",
-    "allListeners": "All Listeners",
-    "noRulesForAllListeners": "No rules apply to all listeners.",
-    "filterByListener": "Filter by listener:",
+    "search": "Search name or expression",
     "showAllRules": "All rules",
-    "globalOnly": "Global only",
-    "noRulesForListener": "No rules apply to this listener.",
-    "ruleCount": "{{count}} rule",
-    "rulesCount": "{{count}} rules",
-    "noRulesYet": "No security rules yet. Click \"Add Rule\" to create one.",
+    "globalOnly": "Only rules for all listeners",
+    "usedOn": "Used on {{name}}",
+    "rulesOn": "{{on}} of {{total}} rules on",
+    "shownOf": "{{shown}} of {{total}} rules shown",
+    "noMatches": "No rules match the search and filters.",
+    "noRulesYet": "No security rules yet. Start with the wizard, or add a rule of your own.",
+    "moveUp": "Move {{name}} up",
+    "moveDown": "Move {{name}} down",
+    "notLogged": "Not in the request log",
+    "phases": {
+      "request": "When a request arrives",
+      "response": "When the application answers",
+      "responseText": "These rules read the response, so they run last, after the request has passed all other checks."
+    },
+    "problems": {
+      "noPage": "No response page is chosen, so visitors get an empty page.",
+      "pageGone": "The chosen response page no longer exists, so visitors get an empty page.",
+      "crowdsecOff": "CrowdSec is off, so what this rule reads of it is empty."
+    },
     "tableHeaders": {
       "order": "Order",
       "name": "Name",
       "listeners": "Listeners",
       "enabled": "Enabled",
       "action": "Action",
-      "expression": "Expression",
-      "created": "Created",
-      "updated": "Updated",
-      "actions": "Actions"
+      "updated": "Updated"
     },
     "actions": {
       "block": "Block",
       "allow": "Allow",
       "redirect": "Redirect to URL",
       "customResponse": "Custom response page",
-      "challenge": "Challenge (CAPTCHA)",
+      "challenge": "Challenge",
       "skipRules": "Skip remaining rules",
       "skipRulesRatelimit": "Skip rules + rate limiting",
       "skipRulesWaf": "Skip rules + WAF",
       "skipAll": "Skip all (rules + rate limit + WAF)",
       "log": "Log only"
+    },
+    "groups": {
+      "stop": "Stop the request",
+      "pass": "Let the request through",
+      "record": "Only watch"
+    },
+    "effects": {
+      "block": "The request is refused and never reaches the application.",
+      "challenge": "Visitors have to pass a challenge first. After that, the rules below are skipped, but the rate limits and the WAF still check the request.",
+      "redirect": "Visitors are sent to another address. The request never reaches the application.",
+      "customResponse": "Visitors get one of your response pages. The request never reaches the application.",
+      "allow": "Skips the rules below, the rate limits and the WAF.",
+      "skipRules": "Skips the rules below. The rate limits and the WAF still check the request.",
+      "skipRulesRatelimit": "Skips the rules below and the rate limits, except limits that count WAF hits. The WAF still checks the request.",
+      "skipRulesWaf": "Skips the rules below and the WAF. The rate limits still check the request.",
+      "log": "Adds an event to the logs and goes on with the rules below.",
+      "earlier": "Earlier steps, such as API Armor and Business Logic, can't be skipped here. They have already run.",
+      "responseReplace": "The application has already handled the request. Visitors get this instead of its answer.",
+      "responsePastWaf": "Skips the response rules below, and the WAF doesn't check the response.",
+      "responseSkipRules": "Skips the response rules below. The WAF still checks the response.",
+      "noChallenge": "A challenge isn't possible here: the application has already answered. Choose another action."
     },
     "modal": {
       "editTitle": "Edit Security Rule",
@@ -1797,34 +1823,39 @@
       "name": "Name",
       "namePlaceholder": "e.g. Block WP logins",
       "action": "Action",
-      "enabled": "Enabled",
-      "logAction": "Log Action",
-      "suppressRequestLog": "Suppress Request Log",
+      "enabled": "Use this rule",
       "statusCode": "Status Code",
       "redirectUrl": "Redirect URL",
       "redirectCode": "Redirect Code",
       "customResponsePage": "Custom Response Page",
       "challengeMode": "Challenge Type",
       "selectPage": "— Select a page —",
-      "listenerScope": "Listener Scope",
-      "allListeners": "All listeners",
-      "selectedListeners": "Selected listeners",
-      "cancel": "Cancel",
-      "update": "Update",
-      "create": "Create",
-      "save": "Save"
+      "added": "Added “{{name}}”.",
+      "responseHint": "This expression reads the response, so the rule runs when the application answers, after all rules for requests.",
+      "challengeUrl": "Your own challenge page",
+      "challengeUrlHint": "Leave empty for the built-in page. Your page gets the ID of the challenge in the parameter cid.",
+      "log": "Record each match as an event",
+      "noLog": "Leave matching requests out of the request log",
+      "noLogHint": "They get no line there at all, whatever happens to them.",
+      "noPages": "There are no response pages yet. You create them in",
+      "noListeners": "There are no HTTP listeners yet."
     },
-    "challengeNote": "Matching requests are redirected to a CAPTCHA challenge page. The challenge valid duration is configured globally on the <a href=\"/captcha\">CAPTCHA page</a>.",
-    "challengeCustomUrl": "Using custom challenge URL: {{url}}",
+    "errors": {
+      "name": "Enter a name.",
+      "taken": "There is already a rule with this name.",
+      "expression": "Enter an expression.",
+      "url": "Enter the address to redirect to.",
+      "status": "Enter a status code from 200 to 599.",
+      "page": "Choose a response page."
+    },
+    "challengeNote": "How long a passed challenge counts is set on the",
     "challengeModes": {
       "captcha": "CAPTCHA (active provider)",
       "pow": "Invisible proof-of-work",
-      "powShort": "PoW",
       "powHint": "Browsers solve a Native (Cap) proof-of-work in the background and continue automatically, with no user interaction. Uses the Native site key even if another CAPTCHA provider is active. Difficulty comes from that site key's settings in Cap. Clients without JavaScript cannot pass."
     },
     "captchaPage": "CAPTCHA page",
     "confirmDelete": "Delete rule \"{{name}}\"?",
-    "noRules": "No security rules yet.",
     "expression": {
       "label": "Expression",
       "textTab": "Text",
@@ -1842,7 +1873,10 @@
       "selectList": "— Select a list —",
       "otherManual": "Other (type manually)",
       "headerNamePlaceholder": "header name",
-      "valuePlaceholder": "value"
+      "valuePlaceholder": "value",
+      "tooNested": "This expression has groups inside groups, which the builder can't show. Edit it as text.",
+      "field": "Field",
+      "operator": "Operator"
     },
     "fieldGroups": {
       "risk": "Risk",
@@ -1866,21 +1900,15 @@
       "ja4t": "Requires JA4T TCP SYN fingerprints (Feature Flags > Client Fingerprints). Linux only; absent behind an L4 proxy.",
       "h2fp": "Requires HTTP/2 and HTTP/3 fingerprints (Feature Flags > Client Fingerprints). Empty for HTTP/1.x clients.",
       "bot": "Set by Verified Bots — only enabled bot entries are evaluated.",
-      "botPending": "True while a first-time rDNS or key-directory lookup for a claimed bot is still running. The request is not verified yet, but the claim has not failed either."
+      "botPending": "True while a first-time rDNS or key-directory lookup for a claimed bot is still running. The request is not verified yet, but the claim has not failed either.",
+      "crowdsec": "Set by CrowdSec. Empty while it is off or not connected."
     }
   },
   "riskScoring": {
     "title": "Risk Scoring",
-    "subtitle": "Risk rules accumulate a per-request risk score (0-99) consumed by Security Rules.",
+    "description": "Give points to requests that look suspicious. They add up to a score from 0 to 99, which your security rules and rate limits can act on.",
     "addRule": "Add Rule",
     "loadBaseline": "Load Baseline Rules",
-    "loadingBaseline": "Loading...",
-    "seeding": "Seeding...",
-    "applyConfig": "Apply Config",
-    "applying": "Applying...",
-    "appliedSuccess": "Config applied successfully",
-    "applyFailed": "Failed to apply config",
-    "configApplied": "Config applied",
     "seedBaselineTitle": "Baseline Rules",
     "confirmSeedBaseline": "Load the baseline risk rules? This adds the baseline rules you don't have yet to the Default ruleset, along with the security lists they use. Rules and lists you already have aren't changed.",
     "baselineAdded": "Added {{items}}.",
@@ -1893,85 +1921,28 @@
     "baselineLists_other": "{{count}} security lists",
     "baselineRulesets_one": "{{count}} ruleset",
     "baselineRulesets_other": "{{count}} rulesets",
-    "executionOrder": "Execution order:",
-    "allListeners": "All Listeners",
-    "noRulesYet": "No risk rules yet. Click \"Add Rule\" or \"Load Baseline Rules\" to get started.",
-    "scoreBudget": "Score Budget",
-    "budgetRemaining": "{{remaining}} points remaining",
-    "budgetFullyAllocated": "Budget fully allocated",
-    "budgetOver": "{{count}} points over — reduce rule points or disable rules",
-    "budgetExplanation": "Sum of enabled positive-point rules. {{count}} rules enabled.",
-    "budgetIfSaved": "If saved, budget would be {{sum}} / 99",
-    "budgetWouldExceed": "Would exceed budget by {{over}} points — save will be rejected",
-    "enabledPositiveRules": "{{count}} enabled positive rules",
-    "negativePoints": "{{count}} negative points (trust signals)",
-    "helpTitle": "How Risk Scoring Works",
-    "helpDescription": "Each matching risk rule adds or subtracts points from a per-request raw score. The total positive points across all enabled rules is capped at 99 (the budget above). Scores are computed per ruleset — Security Rules can reference risk.score (default), risk.human.score, risk.api.score, etc. Each ruleset also exposes risk.<slug>.rules_hit (matched rule names), risk.<slug>.rules_hit_count (int count), and risk.<slug>.hit_density (percentage of rules matched).",
-    "helpDensity": "When density amplification is enabled, bonus points are added based on how broadly the request hit rules in the ruleset: final = raw_score + floor(hit_density × weight), capped at 99. This means a request matching many low-point rules (e.g. a scanner) can still produce a high score. Adjust the weight using the slider on the right — higher weight amplifies breadth more aggressively.",
-    "helpCalibrationTitle": "Score thresholds:",
-    "calibrationTrusted": "Trusted (skip)",
-    "calibrationLow": "Low risk",
-    "calibrationMedium": "Medium risk (challenge)",
-    "calibrationHigh": "High risk (challenge)",
-    "calibrationBlock": "Very high risk (block)",
-    "helpExampleTitle": "Example Security Rules:",
-    "helpExampleCode": "risk.score > 60 → Block\nrisk.api.score > 30 and risk.api.rules_hit_count > 3 → Challenge\nrisk.rules_hit contains \"IP in blocklist\" → Block",
-    "helpCard": {
-      "title": "How Risk Scoring Works",
-      "body": "Each matching risk rule adds or subtracts points from a per-request score (clamped 0-99). Scores are computed per ruleset — Security Rules can reference <code>risk.score</code> (default ruleset), <code>risk.human.score</code>, <code>risk.api.score</code>, <code>risk.mobile.score</code>, etc. Each ruleset also exposes <code>risk.&lt;slug&gt;.rules_hit</code> (matched rule names) and <code>risk.&lt;slug&gt;.rules_hit_count</code> (int count of matched rules).",
-      "thresholds": "Score thresholds:",
-      "threshold0": "0-5: Trusted (skip)",
-      "threshold1": "5-15: Low risk",
-      "threshold2": "15-35: Medium risk (challenge)",
-      "threshold3": "35-60: High risk (challenge)",
-      "threshold4": "60-99: Very high risk (block)",
-      "examples": "Example Security Rules:",
-      "example1": "risk.score > 60 → Block",
-      "example2": "risk.api.score > 30 and risk.api.rules_hit_count > 3 → Challenge",
-      "example3": "risk.rules_hit contains \"IP in blocklist\" → Block"
-    },
-    "rulesets": {
-      "title": "Manage Rulesets",
-      "manage": "Manage Rulesets",
-      "create": "Create Ruleset",
-      "name": "Name",
-      "namePlaceholder": "e.g. Human Score",
-      "slug": "Slug",
-      "description": "Description",
-      "descriptionPlaceholder": "What traffic type does this ruleset score?",
-      "ruleCount": "{{count}} rules",
-      "deleteConfirm": "Delete this ruleset? All rules in it will also be deleted.",
-      "defaultProtected": "The default ruleset cannot be deleted.",
-      "renameWarning": "Renaming changes the policy variable name. Security Rules referencing the old name will need updating.",
-      "created": "Ruleset created",
-      "updated": "Ruleset updated",
-      "deleted": "Ruleset deleted",
-      "cancel": "Cancel",
-      "save": "Save",
-      "createBtn": "Create",
-      "hitMultiplier": "Density-based amplification",
-      "densityAmplification": "Density-based amplification",
-      "densityAmplificationDesc": "Adds bonus points based on the percentage of rules hit. Formula: raw_score + floor(hit_density × weight), capped at 99.",
-      "densityWeight": "Density weight",
-      "densityHint": "Density amplification is configured per-ruleset on the main page. Select a ruleset tab to adjust its density weight.",
-      "formulaExplanation": "final = raw_score + floor(hit_density × weight)",
-      "enabled": "Enabled",
-      "disabled": "Disabled",
-      "off": "off",
-      "default": "default",
-      "aggressive": "aggressive",
-      "example": "Example",
-      "normalUser": "Normal user",
-      "scanner": "Scanner",
-      "aggressiveScanner": "Aggressive scanner",
-      "fullSweep": "Full sweep",
-      "minHits": "Min hits",
-      "multiplier": "Multiplier",
-      "addTier": "Add tier",
-      "rulesHit": "rules hit",
-      "noTiers": "No tiers configured. Add one to start amplifying scores.",
-      "pts": "pts",
-      "cappedAt99": "capped at 99"
+    "noRulesets": "There are no rulesets yet. Load the baseline rules, or add a ruleset of your own.",
+    "noRulesYet": "No rules yet. Load the baseline rules for a good start, or add one of your own.",
+    "noRulesInRuleset": "No rules in this ruleset yet, so its score is always 0.",
+    "noMatches": "No rules match the search and filters.",
+    "scoreField": "Score in expressions:",
+    "usedBy": "Used by {{names}}",
+    "search": "Search name or expression",
+    "allCategories": "All Categories",
+    "anyListener": "Any listener",
+    "usedOn": "Used on {{name}}",
+    "rulesOn_one": "{{on}} of {{count}} rule on",
+    "rulesOn_other": "{{on}} of {{count}} rules on",
+    "shownOf_one": "{{shown}} of {{count}} rule",
+    "shownOf_other": "{{shown}} of {{count}} rules",
+    "useRule": "Use {{name}}",
+    "listeners": "Listeners",
+    "confirmDelete": "Delete rule \"{{name}}\"?",
+    "tableHeaders": {
+      "points": "Points",
+      "rule": "Rule",
+      "modified": "Last changed",
+      "on": "On"
     },
     "categories": {
       "protocol": "Protocol",
@@ -1982,81 +1953,100 @@
       "trust": "Trust",
       "custom": "Custom"
     },
-    "allCategories": "All Categories",
-    "categoryFilter": "Category",
-    "ruleCount": "{{count}} rule",
-    "rulesCount": "{{count}} rules",
-    "autoCategory": "auto",
-    "auto": "auto",
-    "resetToSuggested": "Reset to suggested",
-    "tableHeaders": {
-      "order": "Order",
-      "name": "Name",
-      "category": "Category",
-      "enabled": "Enabled",
-      "points": "Points",
-      "expression": "Expression",
-      "created": "Created",
-      "modified": "Modified",
-      "actions": "Actions"
+    "problems": {
+      "fingerprinting": "Nothing is scored at the moment, because HTTP Request Fingerprinting is off. Rules that use a score don't work without it.",
+      "toGlobalOptions": "Open Global Options",
+      "rulesetOff": "“{{name}}” is off, so {{field}} is always 0.",
+      "unusedDefault": "No security rule or rate limit uses this score yet. Until one does, you only see it in the logs.",
+      "unused": "No security rule or rate limit uses this score yet, so this ruleset has no effect.",
+      "toSecurityRules": "Open Security Rules"
+    },
+    "help": {
+      "title": "How it works",
+      "steps": {
+        "add": {
+          "title": "Rules give points",
+          "text": "Every rule that matches a request adds its points. Negative points lower the score, for example for visitors you trust. The total never goes below 0 or above 99, and the order of the rules makes no difference."
+        },
+        "rulesets": {
+          "title": "Each ruleset has its own score",
+          "text": "All rulesets that are on score every request, each on its own. For example, the score of “{{name}}” is {{field}}. The score of the Default ruleset is just risk.score."
+        },
+        "use": {
+          "title": "Security rules act on the score",
+          "text": "A score alone blocks nothing. Use it in a security rule or an advanced rate limit to block, challenge or slow down requests with a high score."
+        }
+      },
+      "when": "Scoring needs HTTP Request Fingerprinting, which you turn on in Global Options. It happens once per request, before security rules, rate limits and the WAF. Requests that are refused earlier, for example by a ban, CrowdSec, API Armor or Business Logic, get no score.",
+      "levels": {
+        "title": "What the scores can mean",
+        "low": "Low: most normal visitors",
+        "medium": "Medium: worth watching in the logs",
+        "high": "High: a good range for a challenge",
+        "veryHigh": "Very high: a good range to block",
+        "note": "These are suggestions, not fixed limits. Check the scores in your logs before you block anything."
+      },
+      "examples": {
+        "title": "Examples for security rules",
+        "note": "The first security rule that matches decides, so put the one that blocks above the one that challenges."
+      },
+      "fields": {
+        "title": "Fields of “{{name}}”",
+        "score": "The score, from 0 to 99",
+        "rules_hit": "Names of the rules that matched, separated by commas. A rule can be left out of it with the setting in its dialog.",
+        "rules_hit_count": "How many rules matched",
+        "hit_density": "How many of the rules that are on matched, in percent. Rules for other listeners count as not matched.",
+        "logs": "The access logs only have the values of the Default ruleset."
+      }
+    },
+    "errors": {
+      "name": "Enter a name.",
+      "taken": "This name is already in use.",
+      "points": "Enter whole points from -{{max}} to {{max}}.",
+      "expression": "Add a condition. It decides which requests get the points.",
+      "listener": "Choose at least one listener, or all of them."
     },
     "modal": {
-      "editTitle": "Edit Risk Rule",
       "addTitle": "Add Risk Rule",
+      "editTitle": "Edit Risk Rule",
+      "added": "Added “{{name}}”.",
       "name": "Name",
       "namePlaceholder": "e.g. HTTP/1.0 protocol",
       "points": "Points",
-      "pointsPlaceholder": "e.g. +15 or -5",
+      "pointsSlider": "Points slider",
+      "pointsNone": "Doesn't change the score",
+      "pointsUp_one": "Raises the score by {{count}} point",
+      "pointsUp_other": "Raises the score by {{count}} points",
+      "pointsDown_one": "Lowers the score by {{count}} point",
+      "pointsDown_other": "Lowers the score by {{count}} points",
+      "expressionHelp": "Requests that match this get the points. It works like the expression of a security rule, but can't use the response or the risk score itself.",
+      "noListeners": "There are no HTTP listeners yet.",
+      "ruleset": "Ruleset",
       "category": "Category",
-      "enabled": "Enabled",
-      "logRule": "Log Rule Name",
-      "logRuleName": "Log matched rule name in risk.rules_hit",
-      "projectedBudget": "Projected budget:",
-      "projectedOver": " ({{over}} over)",
-      "listenerScope": "Listener Scope",
-      "allListeners": "All listeners",
-      "selectedListeners": "Selected listeners",
-      "cancel": "Cancel",
-      "update": "Update",
-      "create": "Create",
-      "save": "Save"
+      "categoryHint": "Only for finding rules. It doesn't change the score.",
+      "categoryAuto": "Automatic",
+      "categoryAutoHint": "Chosen from the expression. Rules with negative points go under Trust.",
+      "log": "List the name of this rule when it matches",
+      "logHint": "Security rules find it in {{field}}.",
+      "logHintDefault": "Security rules find it in {{field}}, and the logs show it.",
+      "enabled": "Use this rule"
     },
-    "confirmDelete": "Delete rule \"{{name}}\"?",
-    "noRules": "No risk rules yet.",
-    "expression": {
-      "label": "Expression",
-      "textTab": "Text",
-      "builderTab": "Builder",
-      "placeholder": "e.g. http.request.version_numeric < 11",
-      "valid": "Valid expression",
-      "validationFailed": "Validation request failed",
-      "or": "OR",
-      "and": "and",
-      "not": "not",
-      "remove": "Remove",
-      "addCondition": "+ Add condition",
-      "addOrGroup": "+ Add OR group",
-      "selectPlaceholder": "— Select —",
-      "selectList": "— Select a list —",
-      "otherManual": "Other (type manually)",
-      "headerNamePlaceholder": "header name",
-      "valuePlaceholder": "value"
-    },
-    "fieldGroups": {
-      "risk": "Risk",
-      "crowdsec": "CrowdSec",
-      "request": "Request",
-      "requestHeadersCookies": "Request Headers/Cookies",
-      "ipGeoip": "IP / GeoIP",
-      "tls": "TLS",
-      "clientFingerprints": "Client Fingerprints",
-      "verifiedBots": "Verified Bots",
-      "requestFingerprint": "Request Fingerprint",
-      "graphql": "GraphQL",
-      "apiSchema": "API Schema",
-      "auth": "Auth",
-      "profiling": "Profiling",
-      "response": "Response"
+    "rulesets": {
+      "add": "New ruleset",
+      "addTitle": "Add Ruleset",
+      "editTitle": "Edit Ruleset",
+      "intro": "A ruleset is a group of rules with a score of its own, for example for a login page or an API.",
+      "fieldHint": "Its score is {{field}}.",
+      "namePlaceholder": "e.g. Login pages",
+      "description": "Description",
+      "descriptionPlaceholder": "e.g. Signs of password guessing",
+      "use": "Use ruleset {{name}}",
+      "actions": "Actions for ruleset {{name}}",
+      "renameWarning": "The score changes from {{from}} to {{to}}. Update what uses the old name, or it stops working: {{names}}.",
+      "deleteConfirm_zero": "Delete the ruleset \"{{name}}\"?",
+      "deleteConfirm_one": "Delete the ruleset \"{{name}}\" and its {{count}} rule?",
+      "deleteConfirm_other": "Delete the ruleset \"{{name}}\" and its {{count}} rules?",
+      "deleteUsed": "Its score is used by {{names}}, which will then see a score of 0."
     }
   },
   "waf": {
@@ -5489,8 +5479,11 @@
         "mirrorRate": "When a rate limit trips, also install a matching IP or JA4T ban in XDP so later packets are dropped before they reach Angie.",
         "cidrLists": "Network lists whose IP and CIDR entries are pushed into the kernel deny maps. Rows that are too broad or unsafe to drop at the edge are skipped.",
         "allowCidrs": "XDP always passes packets from these networks, even if they are banned or on a deny list. policy-agent still checks their requests. They are added to the private ranges and XDP_GUARD_ALLOW_CIDRS, which xdp-guard allows itself.",
-        "ja4tLists": "JA4 lists that contain JA4T fingerprints. Those TCP SYN values are pushed into the kernel deny maps. Create the list under Security Lists and add JA4T entries."
-      }
+        "ja4tLists": "JA4 lists that contain JA4T fingerprints. Those TCP SYN values are pushed into the kernel deny maps. Create the list under Security Lists and add JA4T entries.",
+        "mirrorCrowdsec": "Pushes the bans that CrowdSec knows into the kernel deny maps, after the CIDR lists and as far as there is room. They follow the IP / CIDR mode. No rule can let a dropped address through; add exceptions under \"Never drop these addresses\"."
+      },
+      "mirrorCrowdsec": "Drop addresses that CrowdSec bans",
+      "mirroredCrowdsec": "Of these, only from CrowdSec"
     }
   },
   "featureFlags": {
@@ -5856,57 +5849,166 @@
   },
   "crowdsec": {
     "title": "CrowdSec",
-    "subtitle": "Use CrowdSec decisions as signals in Security Rules and Risk Scoring — not as automatic bans.",
+    "subtitle": "CrowdSec knows which addresses attacked you or others. It blocks nobody here by itself: on this page you decide what happens to a listed address.",
     "tabs": {
-      "settings": "Settings",
-      "status": "Status",
-      "decisions": "Decisions"
+      "overview": "Overview",
+      "decisions": "Decisions",
+      "settings": "Settings"
     },
-    "settings": {
-      "help": "Connect to an external CrowdSec LAPI. Decisions populate crowdsec.* fields for rules. With a CTI API key, crowdsec.score uses live reputation; otherwise a synthetic score is derived from the decision type.",
-      "enabled": "Enable CrowdSec integration",
-      "lapiUrl": "LAPI URL",
-      "apiKey": "LAPI bouncer API key",
-      "tlsVerify": "Verify LAPI TLS certificate",
-      "scopes": "Decision scopes",
-      "secretConfigured": "Configured — enter a new value to replace",
-      "secretPlaceholder": "Bouncer API key",
-      "ctiTitle": "CrowdSec CTI (optional)",
-      "ctiHelp": "When a CTI API key is set, crowdsec.score comes from CTI reputation (cached). Without it, score is synthetic from LAPI decisions.",
-      "ctiEnabled": "Use CTI reputation for crowdsec.score",
-      "ctiApiKey": "CTI API key",
-      "saved": "CrowdSec settings saved — Apply configuration to push to the policy agent",
-      "testLapi": "Test LAPI",
-      "testCti": "Test CTI",
-      "testing": "Testing...",
-      "testOk": "LAPI connection succeeded",
-      "testFailed": "LAPI connection failed",
-      "testCtiOk": "CTI connection succeeded (sample score {{score}})",
-      "testCtiFailed": "CTI connection failed"
+    "setUp": "Set up CrowdSec",
+    "checkSettings": "Check the settings",
+    "updated": "Updated {{when}}",
+    "state": {
+      "off": "CrowdSec is off",
+      "stillOn": "Turned off, but not applied yet",
+      "noAgent": "The policy agent does not answer",
+      "unapplied": "Not applied yet",
+      "connecting": "Connecting",
+      "failing": "The last update failed",
+      "ok": "Connected"
     },
-    "status": {
-      "help": "Live sync state from the policy agent. Requires CrowdSec enabled and configuration applied.",
-      "enabled": "Enabled",
-      "poller": "LAPI poller",
-      "running": "Running",
-      "stopped": "Stopped",
-      "lastSync": "Last successful sync",
-      "never": "Never",
-      "decisions": "Active decisions",
-      "cti": "CTI enabled",
-      "ctiCache": "CTI cache entries",
-      "lapiError": "LAPI error",
-      "ctiError": "CTI error"
+    "stateText": {
+      "off": "Enter the address of your CrowdSec server and a bouncer key to start.",
+      "stillOn": "The policy agent keeps using CrowdSec until you apply the configuration.",
+      "noAgent": "There is no live information without it. Your settings are not affected.",
+      "unapplied": "The policy agent works with other settings until you apply the configuration.",
+      "connecting": "The policy agent is loading the decisions for the first time.",
+      "failing": "Decisions that were loaded before stay in use until they run out. The policy agent keeps trying every 10 seconds.",
+      "ok": "The policy agent asks for new decisions every 10 seconds."
+    },
+    "counts": {
+      "bans": "Bans",
+      "captchas": "Captchas",
+      "others": "Other decisions",
+      "own": "From your own servers",
+      "shared": "From shared lists"
+    },
+    "types": {
+      "ban": "Ban",
+      "captcha": "Captcha",
+      "throttle": "Throttle"
+    },
+    "uses": {
+      "title": "What happens to listed addresses",
+      "text": "A request passes these steps in this order. Use one of them, or combine them.",
+      "nothing": "Nothing uses the decisions yet, so no visitor is blocked because of CrowdSec. Choose at least one of the steps below.",
+      "fieldsEmpty": "CrowdSec is off, so what these rules read of it is empty: {{names}}",
+      "limits": "Rate limits that use CrowdSec:"
+    },
+    "xdp": {
+      "title": "Drop in the kernel (XDP)",
+      "text": "Takes the least effort: packets from banned addresses are dropped before they reach the proxy. No rule can let them through, and they appear in no log.",
+      "switch": "Drop banned addresses in the kernel",
+      "turnOn": "Turn on",
+      "open": "Open Host Defense",
+      "waiting": "Your change takes effect when you apply the configuration.",
+      "counting": "Host Defense is in Monitor mode: packets are only counted, not dropped. Banned networks in the kernel: {{n}}.",
+      "dropping": "Banned networks in the kernel: {{n}}.",
+      "skipped": "Left out, because there is no room or they are too broad: {{n}}.",
+      "problems": {
+        "unknown": "The state of XDP host defense could not be loaded.",
+        "realip": "Not possible here: a backend takes the visitor address from a header, so the kernel only sees your CDN or load balancer. Use a security rule instead.",
+        "off": "XDP host defense is off, so nothing is dropped.",
+        "modeOff": "XDP host defense ignores addresses, because its IP / CIDR mode is off.",
+        "notReady": "XDP host defense is not ready, so nothing is dropped."
+      },
+      "notes": {
+        "noRule": "No rule can let a banned address through, not even one with the action \"Allow\".",
+        "noLog": "Dropped packets appear in no log. Host Defense only shows how many there were.",
+        "bansOnly": "Only bans are dropped. Captcha decisions are left to your security rules."
+      },
+      "monitorFirst": "Host Defense is in Monitor mode, so packets are only counted for now. Switch it to Enforce when the numbers look right.",
+      "allow": "Never drop these addresses",
+      "allowHint": "One IP address or network per line. Add the addresses you manage this host from. The list also protects them from everything else that XDP drops."
+    },
+    "risk": {
+      "title": "Add to the risk score",
+      "text": "Listed addresses get points. That blocks nobody by itself: it takes a security rule or rate limit that reads the score.",
+      "add": "Add risk rule",
+      "name": "Listed by CrowdSec",
+      "none": "No risk rule uses CrowdSec."
+    },
+    "security": {
+      "title": "Decide in a security rule",
+      "text": "Blocks, challenges or redirects with an entry in the log, and only on the listeners you choose. The first rule that matches decides, and a new rule goes to the end of the list.",
+      "block": "Block bans",
+      "challenge": "Challenge captcha decisions",
+      "none": "No security rule uses CrowdSec.",
+      "names": {
+        "block": "CrowdSec bans",
+        "challenge": "CrowdSec captchas"
+      }
     },
     "decisions": {
-      "help": "Cached LAPI decisions available as crowdsec.* match fields.",
-      "value": "Value",
-      "scope": "Scope",
-      "type": "Type",
-      "scenario": "Scenario",
-      "origin": "Origin",
-      "ttl": "TTL",
-      "empty": "No decisions cached yet."
+      "search": "Address, scenario or source",
+      "searchHint": "A full IP address also finds the networks that contain it.",
+      "type": "Decision",
+      "allTypes": "All decisions",
+      "found": "{{found}} of {{total}}",
+      "address": "Address",
+      "reason": "Reason",
+      "origin": "Source",
+      "left": "Ends in",
+      "none": "No decisions are loaded.",
+      "noMatch": "Nothing found. If you searched for an address, CrowdSec has nothing against it.",
+      "cut": "Only the first {{n}} are shown. Search to find the others.",
+      "lift": "To lift a decision, delete it on your CrowdSec server:"
+    },
+    "origins": {
+      "community": "CrowdSec community",
+      "list": "Block list",
+      "manual": "Added by hand",
+      "console": "CrowdSec Console",
+      "own": "Your own servers"
+    },
+    "settings": {
+      "server": "CrowdSec server",
+      "serverText": "The policy agent loads the decisions from the Local API of your CrowdSec server.",
+      "enabled": "Use CrowdSec",
+      "url": "Address of the Local API",
+      "urlHint": "As the policy agent reaches it, which may differ from the address on your computer.",
+      "key": "Bouncer key",
+      "keyHint": "To create one, run this on the CrowdSec server:",
+      "keySaved": "Saved. Type to replace it.",
+      "keyGoes": "The key is removed when you save.",
+      "keepKey": "Keep it",
+      "tls": "Check the certificate",
+      "tlsHint": "Turn this off only for a self-signed certificate in a network you trust.",
+      "scopes": "Decisions to load",
+      "ip": "Single addresses",
+      "range": "Networks",
+      "test": "Test connection",
+      "testing": "Testing…",
+      "testOk": "The server answers and accepts the key.",
+      "saved": "Saved. Apply the configuration to use the new settings."
+    },
+    "reputation": {
+      "title": "Reputation lookups",
+      "text": "Asks CrowdSec for the reputation of your visitors and uses it as crowdsec.score, also for addresses without a decision. Without lookups the decision sets the score: 80 for a ban, 50 for a captcha, 25 for a throttle.",
+      "enabled": "Look up visitors",
+      "privacy": "Sends the address of every visitor to CrowdSec (cti.api.crowdsec.net). Check your privacy policy, and whether your quota is large enough. Answers are remembered for an hour.",
+      "key": "CTI API key",
+      "keyHint": "From your account in the CrowdSec Console.",
+      "test": "Test key",
+      "testOk": "CrowdSec accepts the key.",
+      "remembered": "Reputation lookups are on. Addresses remembered: {{n}}.",
+      "failed": "The last reputation lookup failed: {{error}}"
+    },
+    "problems": {
+      "url": "Enter an address such as http://crowdsec:8080.",
+      "keyMissing": "Enter a key first.",
+      "keyAgain": "Enter the key again. The saved one is only sent to the saved address.",
+      "key": "The key was refused. Check it, or create a new one.",
+      "notLapi": "Something answers at this address, but it is not a CrowdSec Local API.",
+      "certificate": "The certificate of the server is not trusted.",
+      "unreachable": "No answer from the server. Check the address, and whether the server can be reached from here.",
+      "quota": "The key works, but its quota is used up."
+    },
+    "errors": {
+      "url": "Enter the address of the Local API, or turn CrowdSec off.",
+      "key": "Enter a bouncer key, or turn CrowdSec off.",
+      "scopes": "Choose at least one kind of decision to load.",
+      "ctiKey": "Enter a CTI API key, or turn reputation lookups off."
     }
   },
   "verifiedBots": {
@@ -5976,12 +6078,21 @@
   "businessLogic": {
     "title": "Business Logic",
     "description": "Stop signed-in users from opening records that belong to someone else or collecting records in bulk, and require steps such as a recent login before sensitive pages. Rules work for APIs and for classic web apps such as PHP. New rules only log until you choose another action.",
+    "rules": "Rules",
     "addRule": "Add rule",
     "toggleLabel": "Enable {{name}}",
+    "hitsOf": "Show hits of {{name}}",
     "confirmDelete": "Delete rule {{name}}?",
-    "empty": "No rules yet.",
-    "applyHint": "Changes take effect when you apply the configuration.",
     "fieldsHint": "Set by Business Logic rules, even if they only log. bola.distinct_objects is the highest number of different IDs that a rule with such a limit has counted for this user.",
+    "start": {
+      "title": "How to start",
+      "users": "Add your login",
+      "usersText": "Tell coreX how users sign in to your app. Skip this step if your API uses JWTs that API Armor verifies.",
+      "rule": "Add a rule",
+      "ruleText": "Choose a page and what coreX checks there. The pages without a rule show where to begin.",
+      "watch": "Watch, then block",
+      "watchText": "A new rule only logs. Apply the configuration, check its hits for at least a week, then switch the rule to Block."
+    },
     "table": {
       "enabled": "On",
       "name": "Name",
@@ -5990,6 +6101,13 @@
       "action": "Action",
       "hits": "Hits (24 h)"
     },
+    "sections": {
+      "page": "Protected page",
+      "check": "Check",
+      "result": "When a request breaks the rule",
+      "scope": "Where it applies",
+      "more": "More options"
+    },
     "usernameAt": "username at {{logins}}",
     "types": {
       "claim_match": "ID must match a JWT claim",
@@ -5997,6 +6115,13 @@
       "enumeration": "Limited number of IDs per user",
       "unseen": "ID must have been shown to the user",
       "sequence": "Steps must come first"
+    },
+    "typeHints": {
+      "claim_match": "For APIs with tokens: users get only the records with the ID from their token.",
+      "login_match": "For apps with a login form: users get only the records with the name they signed in with.",
+      "enumeration": "Stops users who go through many records or guess IDs.",
+      "unseen": "Users can open only what a page of your app has linked for them.",
+      "sequence": "For example, a login in the last 15 minutes before the page to change the password."
     },
     "units": {
       "label": "Unit",
@@ -6092,11 +6217,15 @@
       "remember": "Remember a login for",
       "rememberHint": "Counted from the last request that a rule checked. Use at least the time your app keeps users signed in. Users who return through a “remember me” cookie skip the form and count as not logged in.",
       "seen": {
-        "never": "No login seen yet",
+        "never": "No login seen yet. Apply the configuration, then log in to your app.",
         "login_failed": "Logins were tried, but none counted as successful. Check the status and redirect.",
         "login_no_user": "A login succeeded, but its username field was missing or had more than one value.",
         "login_no_session": "A login succeeded, but the session cookie was not found."
-      }
+      },
+      "empty": "No logins yet. Add one if your app has its own login form.",
+      "usedBy": "Used by",
+      "inUse": "Rules still use this login: {{names}}. Change or delete them first.",
+      "noUsername": "no username field"
     },
     "sources": {
       "param": "Query, form or cookie field",
@@ -6109,6 +6238,11 @@
       "log": "Log",
       "challenge": "Challenge",
       "block": "Block"
+    },
+    "actionHints": {
+      "log": "The request gets through and shows up under Recent hits.",
+      "challenge": "Shows a CAPTCHA page. Anyone who has solved a CAPTCHA gets through, even to records that belong to someone else. Only Block protects records.",
+      "block": "Refuses the request."
     },
     "reasons": {
       "mismatch": "Does not belong to this user",
@@ -6129,24 +6263,33 @@
       "capture_off": "The exemption uses data that is not being captured, so it never applies: {{items}}",
       "login_not_seen": "No complete login seen yet for: {{items}}. Until then, this rule treats everyone as not logged in."
     },
+    "errors": {
+      "login": "Choose at least one login.",
+      "limit": "Set at least one limit: different IDs or refused IDs.",
+      "refusal": "Say how coreX recognizes a refusal: by status, redirect or text.",
+      "statuses": "Enter statuses as numbers separated by commas, for example 200, 302.",
+      "pathParam": "The path has no :{{name}}. Add it, for example /users/:{{name}}, or choose another source for the ID.",
+      "scope": "{{label}}: choose at least one, or All."
+    },
     "events": {
       "title": "Recent hits",
       "rule": "Rule",
       "allRules": "All rules",
       "time": "Time",
       "user": "User",
-      "object": "Requested ID",
-      "client": "Client IP",
       "result": "Result",
       "filterUser": "Show only this user",
       "repeats": "+{{count}} similar",
-      "empty": "No hits recorded."
+      "empty": "No hits recorded.",
+      "about": "Requests that broke a rule, also if the rule only logs. Select a user to see only their requests.",
+      "reason": "Reason",
+      "newest": "Only the newest {{limit}} hits are shown. Filter by rule or action to see older ones."
     },
     "form": {
       "editTitle": "Edit {{name}}",
       "description": "Description",
       "path": "Path",
-      "pathHint": "Without the query string. Use :name for a variable segment and * at the end for anything below, for example /users/:id/orders/*.",
+      "pathHint": "Without the query string. Use :name for a variable segment and * at the end for anything below, for example /users/:id/orders/*. You can paste a whole address.",
       "methods": "Methods (none selected = all)",
       "conditions": "Only when",
       "addCondition": "Add condition",
@@ -6169,15 +6312,13 @@
       "exemptHint": "Expression, as in security rules. Use it for support staff or internal networks.",
       "ignoreCase": "Ignore upper and lower case when comparing",
       "ignoreCaseHint": "Many apps accept any spelling at login. With this off, a user who types Alice at login is refused the records of alice. Leave it off if the app treats those as two users.",
-      "actionHint": "Only Block protects records. Challenge shows a CAPTCHA page, and anyone who has solved a CAPTCHA gets through, even to records that belong to someone else.",
       "status": "Status code",
       "listeners": "Listeners",
       "backends": "Backends",
-      "scopeHint": "None selected = all.",
       "enabled": "Enabled",
       "type": "Rule type",
       "loginsHint": "Any of the selected logins counts.",
-      "noLogins": "Add a login first, under Logins on this page.",
+      "noLogins": "No logins yet. Add the login form of your app so that coreX knows its users.",
       "missingLogin": "When the user is not logged in",
       "unavailable": "When Valkey does not answer",
       "unavailableHint": "Applies only to what this coreX node has not seen itself.",
@@ -6185,7 +6326,13 @@
       "ban": "Ban the user for",
       "banHint": "Optional. Keeps the user away from everything that the rule's listeners and backends serve.",
       "rolloutHint": "Sessions that began before you applied the configuration count as not logged in. Keep the rule on Log for as long as your app keeps users signed in, then switch to Block.",
-      "statusesHint": "Separated by commas. coreX cannot see responses to HEAD requests, responses with status 204 or 304, or responses over 1 MB."
+      "statusesHint": "Separated by commas. coreX cannot see responses to HEAD requests, responses with status 204 or 304, or responses over 1 MB.",
+      "agentDown": "While the policy agent is down, the listeners of this rule answer 503, even with Fail Open.",
+      "bodyHint": "coreX has to read request bodies for this. The listeners then refuse bodies over 1 MB on every path, unless their WAF rule allows larger uploads.",
+      "bothScopes": "Applies only where both the listener and the backend match.",
+      "fromAddress": "The address also had these fields. What are they for?",
+      "useAsId": "Check as ID",
+      "useAsCondition": "Only with this value"
     }
   },
   "wizards": {

@@ -45,7 +45,9 @@
     "publish": "نشر",
     "rollback": "تراجع",
     "details": "التفاصيل",
-    "importing": "جارٍ الاستيراد..."
+    "importing": "جارٍ الاستيراد...",
+    "saveAndAdd": "حفظ وإضافة أخرى",
+    "duplicate": "تكرار"
   },
   "status": {
     "enabled": "مفعّل",
@@ -128,6 +130,8 @@
     "gigabytes": "جيجابايت"
   },
   "scope": {
-    "all": "الكل"
+    "all": "الكل",
+    "some": "بعضها فقط",
+    "search": "البحث في {{label}}"
   }
 }

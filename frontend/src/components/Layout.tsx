@@ -11,6 +11,7 @@ import {
 import { logout as logoutApi, getConfigStatus, getConfigDiff, applyConfig, revertConfig, getTask, settings as settingsApi, auth } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
 import Toaster from './Toaster'
+import CheckOrder from './CheckOrder'
 import Modal from './Modal'
 import ProfileDrawer from './ProfileDrawer'
 import ChatDrawer from './ChatDrawer'
@@ -51,7 +52,7 @@ const navGroups: NavGroup[] = [
     ],
   },
   {
-    // Ordered as a request meets each layer in the policy agent
+    // Ordered as a request meets each layer in the policy agent, like CheckOrder
     // (policy-agent/src/agent.rs decide_request):
     //   bans/lists -> API Armor -> CrowdSec + verified bots (signals)
     //   -> business logic -> risk scoring -> security rules -> rate limits -> WAF
@@ -380,6 +381,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             </div>
           </div>
         )}
+        <CheckOrder featureFlags={featureFlags} />
         {children}
         <Modal open={showDiff} onClose={() => setShowDiff(false)} title={t('nav:diff.title')}>
           <pre className="bg-background p-4 rounded-lg overflow-auto text-xs text-secondary-foreground max-h-96 whitespace-pre font-mono">{maskConfig(diff) || t('nav:diff.noChanges')}</pre>

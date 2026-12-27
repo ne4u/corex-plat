@@ -45,7 +45,9 @@
     "publish": "게시",
     "rollback": "롤백",
     "details": "세부정보",
-    "importing": "가져오는 중..."
+    "importing": "가져오는 중...",
+    "saveAndAdd": "저장하고 하나 더 추가",
+    "duplicate": "복제"
   },
   "status": {
     "enabled": "활성화됨",
@@ -128,6 +130,8 @@
     "gigabytes": "GB"
   },
   "scope": {
-    "all": "모두"
+    "all": "모두",
+    "some": "일부만",
+    "search": "{{label}} 검색"
   }
 }
