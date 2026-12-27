@@ -2,46 +2,60 @@
 
 from __future__ import annotations
 
+from sqlalchemy import JSON, or_
 from sqlalchemy.orm import Session
 
 from ..models.models import (
     ApiAnomaly,
     ApiProfile,
+    AuthPolicy,
     Backend,
     BackendRule,
     Certificate,
     CustomErrorPage,
     Listener,
+    LogicLogin,
+    LogicRule,
+    OpenApiSpec,
     RateLimit,
     Redirect,
     RequestHeader,
     ResponseHeader,
     ResponseTransform,
     Rewrite,
+    RiskRule,
+    SecurityRule,
     WafRule,
 )
 
 # How many objects of one kind are named; the rest are only counted.
 _NAMED = 3
 
-# (column, singular, plural). Every foreign key to the table must be here, unless
-# the database or the delete itself takes care of it: see test_references.py.
+# (columns, singular, plural). Every foreign key to the table must be here, unless the
+# database or the delete itself takes care of it, and every list of ids, which the
+# database knows nothing about: see test_references.py.
 _BACKEND_REFERENCES = (
-    (Listener.default_backend_id, "listener", "listeners"),
-    (BackendRule.backend_id, "routing rule", "routing rules"),
-    (WafRule.backend_id, "WAF rule", "WAF rules"),
-    (RequestHeader.backend_id, "request header", "request headers"),
-    (ResponseTransform.backend_id, "response transform", "response transforms"),
+    ((Listener.default_backend_id,), "listener", "listeners"),
+    ((BackendRule.backend_id,), "routing rule", "routing rules"),
+    ((WafRule.backend_id,), "WAF rule", "WAF rules"),
+    ((RequestHeader.backend_id,), "request header", "request headers"),
+    ((ResponseTransform.backend_id,), "response transform", "response transforms"),
 )
 _LISTENER_REFERENCES = (
-    (WafRule.listener_id, "WAF rule", "WAF rules"),
-    (RateLimit.listener_id, "rate limit", "rate limits"),
-    (Redirect.listener_id, "redirect", "redirects"),
-    (Rewrite.listener_id, "rewrite", "rewrites"),
-    (ResponseHeader.listener_id, "response header", "response headers"),
-    (CustomErrorPage.listener_id, "error page", "error pages"),
-    (ApiProfile.listener_id, "API Armor profile", "API Armor profiles"),
-    (ApiAnomaly.listener_id, "API Armor anomaly", "API Armor anomalies"),
+    ((WafRule.listener_id,), "WAF rule", "WAF rules"),
+    ((SecurityRule.listener_ids,), "security rule", "security rules"),
+    ((RiskRule.listener_ids,), "risk rule", "risk rules"),
+    ((RateLimit.listener_id,), "rate limit", "rate limits"),
+    ((Redirect.listener_id, Redirect.listener_ids), "redirect", "redirects"),
+    ((Rewrite.listener_id, Rewrite.listener_ids), "rewrite", "rewrites"),
+    ((ResponseHeader.listener_id, ResponseHeader.listener_ids), "response header", "response headers"),
+    ((CustomErrorPage.listener_id, CustomErrorPage.listener_ids), "error page", "error pages"),
+    ((ApiProfile.listener_id,), "API Armor profile", "API Armor profiles"),
+    ((ApiAnomaly.listener_id,), "API Armor anomaly", "API Armor anomalies"),
+    ((OpenApiSpec.listener_ids,), "API specification", "API specifications"),
+    ((AuthPolicy.listener_ids,), "auth policy", "auth policies"),
+    ((LogicLogin.listener_ids,), "business logic login", "business logic logins"),
+    ((LogicRule.listener_ids,), "business logic rule", "business logic rules"),
 )
 
 
@@ -54,9 +68,17 @@ def _name_all(names: list[str], count: int, singular: str, plural: str) -> str:
     return f"{singular if count == 1 else plural} {', '.join(names)}{more}"
 
 
-def _describe(db: Session, column, target_id: int, singular: str, plural: str) -> str | None:
-    model = column.class_
-    query = db.query(model).filter(column == target_id)
+def _points_at(db: Session, column, target_id: int):
+    if not isinstance(column.type, JSON):
+        return column == target_id
+    # Databases search JSON lists in different ways, and these tables are small.
+    model_id = column.class_.id
+    return model_id.in_([row_id for row_id, ids in db.query(model_id, column) if target_id in (ids or [])])
+
+
+def _describe(db: Session, columns, target_id: int, singular: str, plural: str) -> str | None:
+    model = columns[0].class_
+    query = db.query(model).filter(or_(*(_points_at(db, column, target_id) for column in columns)))
     count = query.count()
     if not count:
         return None

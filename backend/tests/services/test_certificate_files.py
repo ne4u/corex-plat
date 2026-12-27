@@ -7,7 +7,7 @@ from app.models.models import Certificate
 from app.services.certificates import describe_certificate
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.oid import NameOID
 
 NOW = dt.datetime.now(dt.UTC)
@@ -45,6 +45,21 @@ INTERMEDIATE, _intermediate_key = _make("Intermediate", "Root", _root_key, ca=Tr
 LEAF, _leaf_key = _make("shop.example", "Intermediate", _intermediate_key, sans=["shop.example", "www.shop.example"])
 KEY = _pem(_leaf_key)
 OTHER_KEY = _pem(_root_key)
+_middle = INTERMEDIATE.splitlines(keepends=True)
+DAMAGED = "".join([*_middle[:3], "AAAA\n", *_middle[3:]])
+
+
+def _unsupported():
+    """A certificate for a kind of key that has no name."""
+    key = ed25519.Ed25519PrivateKey.generate()
+    cert = (
+        x509.CertificateBuilder(_name("x"), _name("x"), key.public_key(), 1, NOW, NOW + dt.timedelta(days=60))
+        .sign(key, None)
+        .public_bytes(serialization.Encoding.DER)
+    )
+    ed25519_oid, unknown_oid = bytes.fromhex("06032b6570"), bytes.fromhex("06032b6578")
+    unknown = x509.load_der_x509_certificate(cert.replace(ed25519_oid, unknown_oid))
+    return unknown.public_bytes(serialization.Encoding.PEM).decode()
 
 
 def _create(client, **fields):
@@ -83,6 +98,17 @@ def test_upload_replaces_the_files(client, db):
     assert db.get(Certificate, cert_id).sans == "new.example"
 
 
+@pytest.mark.parametrize("broken", [DAMAGED, INTERMEDIATE[:200]])
+@pytest.mark.parametrize("field", ["fullchain", "chain"])
+def test_a_damaged_intermediate_is_never_served(client, db, field, broken):
+    """openssl reads only the first certificate of a file, but Angie reads them all."""
+    cert_id = _create(client)
+    files = {"fullchain": LEAF, "chain": INTERMEDIATE, "key": KEY}
+    r = client.post(f"{URL}/{cert_id}/upload", data=files | {field: files[field] + broken})
+    assert (r.status_code, r.json()["detail"]) == (400, "A certificate is damaged or incomplete")
+    assert _served(db, cert_id) == LEAF + KEY
+
+
 def test_upload_says_when_the_key_is_another_one(client, db):
     cert_id = _create(client)
     r = client.post(f"{URL}/{cert_id}/upload", data={"fullchain": LEAF, "key": OTHER_KEY})
@@ -119,6 +145,8 @@ def test_describe_warns_about_what_will_not_work():
     [
         ("hello", "", "No certificate found"),
         ("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----", "", "damaged"),
+        (LEAF + INTERMEDIATE[:200], "", "damaged"),
+        (_unsupported(), KEY, "not supported"),
         (LEAF, "hello", "private key is not valid"),
         (LEAF, _pem(_leaf_key, b"secret"), "protected with a password"),
     ],

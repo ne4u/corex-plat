@@ -335,7 +335,7 @@ def _run_task(task: Task, db) -> None:
                 # Asked now: once the certificate is deleted, it cannot tell any more.
                 storage_names = certificates.certificate_storage_names(cert, db)
                 try:
-                    result = certificates.generate_certificate(cert, db)
+                    result = certificates.generate_certificate(cert, db, cancelled=lambda: _is_cancelled(task_id))
                 except (ObjectDeletedError, StaleDataError):
                     db.rollback()  # Deleted while acme.sh was running.
                     result = {"status": "error", "message": f"Certificate {cert_id} not found"}

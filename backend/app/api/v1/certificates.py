@@ -1,6 +1,7 @@
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from ...core.config import get_settings
@@ -114,15 +115,22 @@ def get_cert_issue_status(
     _=Depends(rate_limit),
 ):
     """The last issue or renewal of each certificate."""
-    cert_ids = {cert_id for (cert_id,) in db.query(Certificate.id)}
+    # Uploaded certificates have neither, so waiting for theirs would read every task.
+    cert_ids = {cert_id for (cert_id,) in db.query(Certificate.id).filter(Certificate.provider != "custom")}
+    renewed_something = and_(
+        Task.task_type.in_(("renew_certificates", "auto_renew")), Task.result["outcomes"].as_string() != "{}"
+    )
+    # Tasks are never deleted: read them in parts, and only until each certificate has its last one.
     tasks = (
         db.query(Task)
-        .filter(Task.task_type.in_(("issue_certificate", "renew_certificates", "auto_renew")))
+        .filter(or_(Task.task_type == "issue_certificate", renewed_something))
         .order_by(Task.created_at.desc(), Task.id.desc())
-        .all()
+        .yield_per(200)
     )
     by_cert: dict[int, dict[str, Any]] = {}
     for t in tasks:
+        if len(by_cert) == len(cert_ids):
+            break
         for cert_id, outcome in _task_outcomes(t).items():
             if cert_id not in cert_ids or cert_id in by_cert:
                 continue

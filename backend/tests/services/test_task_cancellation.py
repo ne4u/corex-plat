@@ -5,6 +5,8 @@ cancel request on a non-leader worker is seen by the leader's task worker.
 The in-process ``_cancelled_tasks`` set is a fast-path cache.
 """
 
+import fcntl
+import os
 from unittest.mock import patch
 
 import pytest
@@ -78,7 +80,7 @@ def _issue(db, monkeypatch, during, result):
     db.commit()
     removed = []
 
-    def generate(cert, db):
+    def generate(cert, db, cancelled):
         with SessionLocal() as other:
             during(other, cert.id, task.id)
         if result["status"] == "ok":
@@ -118,3 +120,39 @@ def test_a_certificate_that_arrives_after_the_cancel_counts(db, monkeypatch):
 @pytest.mark.parametrize("status", ["ok", "error"])
 def test_deleting_a_certificate_during_its_issue_removes_the_files(db, monkeypatch, status):
     assert _issue(db, monkeypatch, _delete, {"status": status, "message": "x"}) == (["site.example"], None)
+
+
+@pytest.mark.parametrize("acme_sh", [True, False])
+def test_a_cancelled_issue_that_still_waits_never_runs(db, monkeypatch, tmp_path, acme_sh):
+    """Another run holds the lock. A later issue may get it first, and must not be overwritten."""
+    monkeypatch.setattr(certificates.settings, "ACME_SH_ENABLED", acme_sh)
+    for name in ("ACME_SH_HOME", "CERT_DIR", "ACME_WEBROOT_PATH"):
+        monkeypatch.setattr(certificates.settings, name, str(tmp_path / name))
+    monkeypatch.setattr(certificates, "_run_acme_client", lambda *_: pytest.fail("requested a certificate"))
+    cert = Certificate(
+        name="site", domain="site.example", provider="letsencrypt", acme_challenge="http", email="a@b.co"
+    )
+    db.add(cert)
+    db.flush()
+    task = Task(task_type="issue_certificate", status="pending", payload={"cert_id": cert.id})
+    db.add(task)
+    db.commit()
+    task_id = task.id
+    state_dir = certificates.settings.ACME_SH_HOME if acme_sh else certificates._certbot_config_dir()
+    waited = []
+
+    def cancel_meanwhile(_seconds):
+        waited.append(1)
+        tasks.cancel_task(task_id)
+        other_run.close()  # Lets go of the lock.
+
+    monkeypatch.setattr(certificates.time, "sleep", cancel_meanwhile)
+    os.makedirs(state_dir, exist_ok=True)
+    other_run = open(os.path.join(state_dir, ".corex.lock"), "a")
+    fcntl.flock(other_run, fcntl.LOCK_EX)
+    tasks._run_task(task, db)
+
+    db.expire_all()
+    assert waited == [1]
+    assert db.get(Task, task_id).status == "cancelled"
+    assert not tasks._is_cancelled(task_id)

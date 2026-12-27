@@ -7,6 +7,7 @@ import time
 import pytest
 from app.models.base import utcnow
 from app.models.models import Certificate, Task
+from sqlalchemy import event
 from tests.factories import make_backend, make_listener
 
 
@@ -180,6 +181,27 @@ def test_status_of_a_reissue_is_not_success_because_old_files_exist(client, db, 
     )
     db.commit()
     assert (_status(client, cert)["status"], _status(client, cert)["message"]) == (status, "NXDOMAIN")
+
+
+def test_status_does_not_read_every_task_ever_made(client, db, tmp_path):
+    cert = _issued(db, tmp_path)
+    db.add(Certificate(name="own", domain="own.example", provider="custom"))
+    payload, nothing_due = {"cert_id": cert.id}, {"outcomes": {}}
+    db.add_all(Task(task_type="issue_certificate", status="success", payload=payload) for _ in range(450))
+    db.add_all(Task(task_type="auto_renew", status="success", result=nothing_due) for _ in range(450))
+    db.commit()
+    db.refresh(cert)
+    read = []
+
+    def note(task, _):
+        read.append(task.task_type)
+
+    event.listen(Task, "load", note)
+    try:
+        assert _status(client, cert)["status"] == "success"
+    finally:
+        event.remove(Task, "load", note)
+    assert set(read) == {"issue_certificate"} and len(read) <= 200
 
 
 def test_status_includes_automatic_renewals(client, db, tmp_path):

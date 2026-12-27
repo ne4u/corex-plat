@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
@@ -172,16 +173,21 @@ def _run_acme_client(cmd: list[str], extra_env: dict | None = None) -> subproces
 
 
 @contextlib.contextmanager
-def _client_lock(state_dir: str):
+def _client_lock(state_dir: str, cancelled: Callable[[], bool] = lambda: False):
     """Serialize ACME client runs that share account/domain state in ``state_dir``.
 
     An flock on a file in the state directory also covers API replicas that
     share the certs volume, not just threads in this process.
+
+    Waiting runs get the lock in any order. One that was ``cancelled`` gives up,
+    or it would replace the files of a later issue with its own, older request.
     """
     os.makedirs(state_dir, exist_ok=True)
     deadline = time.monotonic() + _acme_timeout()
     with open(os.path.join(state_dir, ".corex.lock"), "a") as fh:
         while True:
+            if cancelled():
+                raise InterruptedError("Cancelled before the certificate was requested")
             try:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
@@ -677,7 +683,9 @@ def _parse_openssl_date(s: str) -> datetime | None:
         return None
 
 
-def generate_certificate(cert: Certificate, db: Session, issue: bool = True) -> dict:
+def generate_certificate(
+    cert: Certificate, db: Session, issue: bool = True, cancelled: Callable[[], bool] = lambda: False
+) -> dict:
     # Validate domain before any filesystem or ACME client operation
     _safe_cert_name(cert.domain)
 
@@ -685,8 +693,8 @@ def generate_certificate(cert: Certificate, db: Session, issue: bool = True) -> 
         # Paths are (re)assigned only after a successful issue, so a failed
         # issue after a domain change keeps serving the previous files.
         if settings.ACME_SH_ENABLED:
-            return _run_acme_sh(cert, db)
-        return _run_certbot(cert, db)
+            return _run_acme_sh(cert, db, cancelled=cancelled)
+        return _run_certbot(cert, db, cancelled=cancelled)
 
     os.makedirs(_cert_dir(cert), exist_ok=True)
     _assign_paths(cert)
@@ -996,7 +1004,13 @@ def _finalize_issued_cert(cert: Certificate, db: Session, message: str) -> dict:
     }
 
 
-def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: str = "issued") -> dict:
+def _run_acme_sh(
+    cert: Certificate,
+    db: Session,
+    force: bool = False,
+    action: str = "issued",
+    cancelled: Callable[[], bool] = lambda: False,
+) -> dict:
     error = validate_acme_settings(cert, for_issue=True, db=db)
     if error:
         return {"status": "error", "message": error}
@@ -1056,7 +1070,7 @@ def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: st
     }
     try:
         os.makedirs(cert_dir, exist_ok=True)
-        with _client_lock(settings.ACME_SH_HOME):
+        with _client_lock(settings.ACME_SH_HOME, cancelled):
             _sanitize_acme_account_conf()
             if force or _acme_sh_needs_force(cert, cert_dir, server, keylength, mode, domains):
                 cmd.append("--force")
@@ -1085,7 +1099,9 @@ def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: st
     return _finalize_issued_cert(cert, db, message)
 
 
-def _run_certbot(cert: Certificate, db: Session, action: str = "issued") -> dict:
+def _run_certbot(
+    cert: Certificate, db: Session, action: str = "issued", cancelled: Callable[[], bool] = lambda: False
+) -> dict:
     error = validate_acme_settings(cert, for_issue=True, db=db)
     if error:
         return {"status": "error", "message": error}
@@ -1094,12 +1110,12 @@ def _run_certbot(cert: Certificate, db: Session, action: str = "issued") -> dict
     # persist in the config dir so renewals reuse one ACME account.
     work_dir = tempfile.mkdtemp(prefix="certbot-")
     try:
-        return _run_certbot_in(cert, db, work_dir, action)
+        return _run_certbot_in(cert, db, work_dir, action, cancelled)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def _run_certbot_in(cert: Certificate, db: Session, work_dir: str, action: str) -> dict:
+def _run_certbot_in(cert: Certificate, db: Session, work_dir: str, action: str, cancelled: Callable[[], bool]) -> dict:
     cert_name = _safe_cert_name(cert.domain)
     cert_dir = _cert_dir(cert)
     config_dir = _certbot_config_dir()
@@ -1183,7 +1199,7 @@ def _run_certbot_in(cert: Certificate, db: Session, work_dir: str, action: str) 
         cmd.extend(["-d", d])
 
     try:
-        with _client_lock(config_dir):
+        with _client_lock(config_dir, cancelled):
             result = _run_acme_client(cmd)
             if result.returncode != 0:
                 return {"status": "error", "message": _acme_error_message(result)}
@@ -1277,13 +1293,20 @@ def renew_certificates(db: Session) -> dict:
     return {"status": "ok", "results": results}
 
 
-_PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL)
+_PEM_CERT_BEGIN = "-----BEGIN CERTIFICATE-----"
+_PEM_CERT_RE = re.compile(rf"{_PEM_CERT_BEGIN}.+?-----END CERTIFICATE-----", re.DOTALL)
+
+# What reading the key or an extension of a certificate raises that is itself intact.
+_UNREADABLE = (ValueError, UnsupportedAlgorithm, x509.DuplicateExtension, x509.UnsupportedGeneralNameType)
 
 
 def _pem_certificates(text: str) -> list[tuple[str, x509.Certificate]]:
     """Every certificate of a PEM text once, in the order given. ValueError when one is broken."""
     found: dict[bytes, tuple[str, x509.Certificate]] = {}
-    for pem in _PEM_CERT_RE.findall(text):
+    pems = _PEM_CERT_RE.findall(text)
+    if len(pems) != text.count(_PEM_CERT_BEGIN):
+        raise ValueError("A certificate has no end")
+    for pem in pems:
         cert = x509.load_pem_x509_certificate(pem.encode())
         found.setdefault(cert.fingerprint(hashes.SHA256()), (pem, cert))
     return list(found.values())
@@ -1318,11 +1341,14 @@ def _serving_order(certs: list[tuple[str, x509.Certificate]], private_key) -> li
 
 
 def _served_chain(fullchain: str, chain: str, key: str) -> str:
-    """The one file that is served, whatever order or field its certificates came in."""
+    """The one file that is served, whatever order or field its certificates came in.
+
+    ValueError when a certificate is broken: openssl only looks at the first one of a file.
+    """
+    certs = _pem_certificates(f"{fullchain}\n{chain}")
     try:
-        private_key = serialization.load_pem_private_key(key.encode(), password=None)
-        ordered = _serving_order(_pem_certificates(f"{fullchain}\n{chain}"), private_key)
-    except TypeError, ValueError, UnsupportedAlgorithm:
+        ordered = _serving_order(certs, serialization.load_pem_private_key(key.encode(), password=None))
+    except (TypeError, *_UNREADABLE):
         # Not for this function to judge: openssl checks them next.
         return f"{fullchain.rstrip()}\n{chain}" if chain.strip() else fullchain
     pems = [pem for pem, _ in ordered]
@@ -1354,6 +1380,13 @@ def describe_certificate(fullchain: str, key: str = "") -> dict:
         except (ValueError, UnsupportedAlgorithm) as exc:
             raise ValueError("The private key is not valid") from exc
 
+    try:
+        return _describe_chain(certs, private_key)
+    except _UNREADABLE as exc:
+        raise ValueError("The certificate cannot be read: its key type or an extension is not supported") from exc
+
+
+def _describe_chain(certs: list[tuple[str, x509.Certificate]], private_key) -> dict:
     ordered = _serving_order(certs, private_key)
     leaf = ordered[0][1]
     names = [_readable_name(leaf.subject)] if leaf.subject else []
@@ -1436,7 +1469,10 @@ def upload_custom_certificate(cert: Certificate, key: str, chain: str, fullchain
 
     if not fullchain.strip() or not key.strip():
         return {"status": "error", "message": "Fullchain and private key are required"}
-    fullchain = _served_chain(fullchain, chain, key)
+    try:
+        fullchain = _served_chain(fullchain, chain, key)
+    except ValueError:
+        return {"status": "error", "message": "A certificate is damaged or incomplete"}
 
     cert.cert_path = _haproxy_bundle_path(cert)
     cert.key_path = os.path.join(cert_dir, "privkey.pem")

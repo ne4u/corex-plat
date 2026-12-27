@@ -1,6 +1,6 @@
 import pytest
 from app.core.database import Base
-from app.models.models import Backend, BackendRule, CustomErrorPage, Listener, RateLimit
+from app.models.models import Backend, BackendRule, CustomErrorPage, Listener, RateLimit, Redirect, SecurityRule
 from app.services import references
 from tests.factories import make_backend, make_listener, make_server, make_waf_rule
 
@@ -23,8 +23,10 @@ def _foreign_keys(table: str) -> set[str]:
     ],
 )
 def test_every_foreign_key_is_checked(table, checked, handled):
-    names = {f"{ref[0].class_.__tablename__}.{ref[0].key}" for ref in checked}
-    assert names | handled == _foreign_keys(table)
+    names = {f"{column.class_.__tablename__}.{column.key}" for columns, _, _ in checked for column in columns}
+    # An empty list means every listener, one with only a deleted listener means none.
+    lists = {f"{t.name}.listener_ids" for t in Base.metadata.tables.values() if "listener_ids" in t.columns}
+    assert names | handled == _foreign_keys(table) | (lists if table == "listeners" else set())
 
 
 def _rule(db, listener_id, backend_id, name):
@@ -69,6 +71,21 @@ def test_a_listener_in_use_keeps_its_routing_rules(client, db):
     assert r.status_code == 409
     assert "WAF rule 'crs'; 1 error page." in r.json()["detail"]
     assert db.query(BackendRule).count() == 1
+
+
+def test_a_listener_in_a_list_is_kept(client, db):
+    """The pages for redirects, headers and error pages only save the list."""
+    edge, other = (make_listener(db, name=name, bind_port=port) for name, port in (("edge", 443), ("other", 444)))
+    db.add(Redirect(name="both", source="/a", target="/b", listener_id=edge.id, listener_ids=[edge.id, other.id]))
+    db.add(Redirect(name="elsewhere", source="/c", target="/d", listener_ids=[other.id]))
+    db.add(SecurityRule(name="admin only", expression="true", listener_ids=[edge.id]))
+    db.add(SecurityRule(name="everywhere", expression="true", listener_ids=[]))
+    db.commit()
+
+    r = client.delete(f"/api/v1/listeners/{edge.id}")
+
+    assert r.status_code == 409
+    assert "used by security rule 'admin only'; redirect 'both'. Change" in r.json()["detail"]
 
 
 def test_a_free_listener_goes_with_its_routing_rules(client, db):
