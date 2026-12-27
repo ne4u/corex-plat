@@ -21,11 +21,14 @@ from ..core import leader, valkey_client
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.auth import Setting
+from ..models.page_protect import PageProtectPolicy
 from . import tail_state
 from .page_protect import (
     get_page_protect_settings,
     is_beacon_self_report,
     is_page_protect_enabled,
+    load_beacon_body,
+    match_policy,
     parse_beacon_data,
     parse_csp_report,
     prune_csp_reports,
@@ -146,7 +149,9 @@ def _docker_ts_to_unix(ts_str: str) -> float | None:
         return None
 
 
-def _process_entry(db: Session, entry: dict, beacon_script_path: str) -> int:
+def _process_entry(
+    db: Session, entry: dict, beacon_script_path: str, policies: list[PageProtectPolicy]
+) -> int:
     stored = 0
     parsed_log = entry["parsed"]
     client_ip = parsed_log.get("client")
@@ -159,21 +164,26 @@ def _process_entry(db: Session, entry: dict, beacon_script_path: str) -> int:
             csp_body = json.dumps(csp_body)
         report = parse_csp_report(csp_body)
         if report and not is_beacon_self_report(report, beacon_script_path):
+            policy = match_policy(policies, report.get("original_policy"), report.get("disposition"))
+            if policy is not None and not report.get("disposition"):
+                report["disposition"] = "report" if policy.mode == "monitor" else "enforce"
             store_csp_report(
                 db,
                 report,
                 client_ip=client_ip,
                 backend_name=backend_name,
                 listener_name=listener_name,
+                policy_id=policy.id if policy is not None else None,
             )
             stored += 1
 
     beacon_body = entry.get("asset_beacon")
     if beacon_body:
-        resources = parse_beacon_data(beacon_body)
+        beacon = load_beacon_body(beacon_body)
+        resources = parse_beacon_data(beacon)
         if resources:
             beacon_stored = store_beacon_resources(
-                db, resources, backend_name=backend_name, client_ip=client_ip
+                db, resources, backend_name=backend_name, client_ip=client_ip, page=beacon.get("page")
             )
             if beacon_stored:
                 logger.info(
@@ -192,10 +202,11 @@ def _process_entries(db: Session, entries: list[dict]) -> int:
     nothing after it would ever be stored."""
     stored = 0
     beacon_script_path = get_page_protect_settings(db).get("beacon_script_path") or ""
+    policies = db.query(PageProtectPolicy).filter(PageProtectPolicy.enabled.is_(True)).all() if entries else []
     for entry in entries:
         try:
             with db.begin_nested():
-                stored += _process_entry(db, entry, beacon_script_path)
+                stored += _process_entry(db, entry, beacon_script_path, policies)
         except OperationalError:
             raise  # the database, not the entry
         except Exception as exc:
@@ -301,9 +312,7 @@ def _rotate_events_file(live: str, state: dict) -> dict:
     return state
 
 
-def _sample_from_events_file(
-    db: Session, force_recent: bool = False
-) -> tuple[int, dict] | tuple[None, None]:
+def _sample_from_events_file(db: Session) -> tuple[int, dict] | tuple[None, None]:
     """Tail Vector's page_protect_events.jsonl.
 
     Returns ``(stored, pending_offsets)`` or ``(None, None)`` if the file is
@@ -314,13 +323,9 @@ def _sample_from_events_file(
     rotated = live + ".1"
     if not os.path.exists(live) and not os.path.exists(rotated):
         return None, None
-    if force_recent and os.path.exists(live):
-        size = os.path.getsize(live)
-        state = {"live": max(0, size - 262_144), "live_ino": 0, "rotated": 0, "rotated_ino": 0}
-    else:
-        state = tail_state.reconcile(
-            tail_state.read_offsets(_events_offset_path()), live, rotated
-        )
+    state = tail_state.reconcile(
+        tail_state.read_offsets(_events_offset_path()), live, rotated
+    )
     stored = 0
     for path, key in ((rotated, "rotated"), (live, "live")):
         if not os.path.exists(path):
@@ -343,16 +348,13 @@ def _sample_from_events_file(
 
 
 
-def sample_csp_reports(force_recent: bool = False) -> int:
+def sample_csp_reports() -> int:
     """One sampling cycle: read CSP/beacon events, store them.
 
     Reads what the policy agents hand over where they have to. Otherwise
     reads Vector's page_protect_events.jsonl if there is one, and Angie's
     stdout unless that file is there and gets the events. A file from before
     Vector was turned off must not hide what is on stdout since.
-
-    If ``force_recent`` is True, ignore the saved offset (file: start of
-    file; Docker: last 10 minutes).
     """
     db: Session | None = None
     try:
@@ -363,7 +365,7 @@ def sample_csp_reports(force_recent: bool = False) -> int:
         via_agent = events_via_agent(db)
         # First, as it commits, and the offsets of the file are not saved yet.
         stored = _sample_from_agents(db) if via_agent else 0
-        file_stored, pending_offsets = _sample_from_events_file(db, force_recent=force_recent)
+        file_stored, pending_offsets = _sample_from_events_file(db)
         stored += file_stored or 0
         max_ts: float | None = None
         runtime = None
@@ -375,16 +377,9 @@ def sample_csp_reports(force_recent: bool = False) -> int:
                 return 0
             runtime = None
         if runtime is not None:
-            if force_recent:
-                cutoff = int(time.time()) - 600
-                raw = runtime.dataplane_logs(since=cutoff, timestamps=True)
-            else:
-                last_ts = _read_offset()
-                if last_ts is not None:
-                    raw = runtime.dataplane_logs(since=int(last_ts) + 1, timestamps=True)
-                else:
-                    cutoff = int(time.time()) - 300
-                    raw = runtime.dataplane_logs(since=cutoff, timestamps=True)
+            last_ts = _read_offset()
+            since = int(last_ts) + 1 if last_ts is not None else int(time.time()) - 300
+            raw = runtime.dataplane_logs(since=since, timestamps=True)
 
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8", errors="replace")

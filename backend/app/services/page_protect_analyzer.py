@@ -486,7 +486,7 @@ def _detect_obfuscation(text: str) -> tuple[Behavior, int] | None:
     return Behavior("obfuscation", label, severity, _evidence(text, first.start(), first.end()), weight), first.start()
 
 
-def _third_party_hosts(text: str, own_host: str, first_party_hosts: set[str]) -> list[tuple[str, re.Match[str]]]:
+def third_party_hosts(text: str, own_host: str, first_party_hosts: set[str]) -> list[tuple[str, re.Match[str]]]:
     found: dict[str, re.Match[str]] = {}
     own_site = _site_of(own_host) if own_host else ""
     for m in _URL_HOST.finditer(text):
@@ -563,7 +563,7 @@ def analyze_script(
             behaviors.append(obf[0])
             snippets.append(_snippet(text, obf[1]))
 
-        third_party = _third_party_hosts(text, own_host, first_party_hosts)
+        third_party = third_party_hosts(text, own_host, first_party_hosts)
         if third_party and any(b.id == "outbound_request" for b in behaviors):
             hosts = ", ".join(h for h, _ in third_party[:5])
             first_m = third_party[0][1]

@@ -1,4 +1,16 @@
-from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    select,
+)
 from sqlalchemy.orm import column_property, relationship
 
 from .base import Base, utcnow
@@ -44,6 +56,7 @@ class CspReport(Base):
     backend_name = Column(String, nullable=True)
     listener_name = Column(String, nullable=True)
     report_type = Column(String, default="csp")  # "csp" (report-uri) | "reporting-api" (report-to)
+    disposition = Column(String, nullable=True)  # "enforce" (blocked) | "report" (only reported) | NULL (not known)
 
     policy = relationship("PageProtectPolicy")
 
@@ -66,6 +79,11 @@ class PageProtectScript(Base):
     last_hash_at = Column(DateTime, nullable=True)  # When last_hash was set (last successful check)
     hash_checked_at = Column(DateTime, nullable=True)
     hash_changed = Column(Boolean, default=False)
+    previous_hash = Column(String, nullable=True)  # content before the change that set hash_changed
+    # new | approved | NULL (recorded before reviews existed, or a type nobody has to review)
+    review_status = Column(String, nullable=True, index=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    reviewed_by = Column(String, nullable=True)
     ignored = Column(Boolean, default=False)
     content = Column(Text, nullable=True)  # fetched body text for AI/manual analysis
     has_content = column_property(content.isnot(None))
@@ -102,6 +120,61 @@ class PageProtectScript(Base):
     )
     variants = relationship("PageProtectScriptVariant", cascade="all, delete-orphan")
     analyses = relationship("PageProtectScriptAnalysis", cascade="all, delete-orphan")
+    pages = relationship("PageProtectScriptPage", cascade="all, delete-orphan")
+
+
+class PageProtectScriptPage(Base):
+    """A page that loads a script (``host/path``, see ``page_protect_pages``)."""
+
+    __tablename__ = "page_protect_script_pages"
+    __table_args__ = (UniqueConstraint("script_id", "page", name="uq_pp_script_page"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    script_id = Column(
+        Integer, ForeignKey("page_protect_scripts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    page = Column(String, nullable=False)
+    sensitive = Column(Boolean, default=False, nullable=False)  # checkout, login and the like
+    first_seen = Column(DateTime, default=utcnow)
+    last_seen = Column(DateTime, default=utcnow)
+
+
+# Deferred: the collector loads scripts all the time and never needs the counts.
+PageProtectScript.page_count = column_property(
+    select(func.count(PageProtectScriptPage.id))
+    .where(PageProtectScriptPage.script_id == PageProtectScript.id)
+    .correlate_except(PageProtectScriptPage)
+    .scalar_subquery(),
+    deferred=True,
+)
+PageProtectScript.sensitive_page_count = column_property(
+    select(func.count(PageProtectScriptPage.id))
+    .where(PageProtectScriptPage.script_id == PageProtectScript.id, PageProtectScriptPage.sensitive.is_(True))
+    .correlate_except(PageProtectScriptPage)
+    .scalar_subquery(),
+    deferred=True,
+)
+
+
+class PageProtectAlert(Base):
+    """An alert to send, stored along with what caused it, so that a restart loses none.
+
+    No foreign key: it stays when the script is deleted.
+    """
+
+    __tablename__ = "page_protect_alerts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    kind = Column(String, nullable=False, index=True)  # new | changed | risk (what the user can turn off)
+    type = Column(String, nullable=False)  # script.new | script.changed | script.mismatch | script.high_risk | script.known_bad
+    script_id = Column(Integer, nullable=True, index=True)
+    url = Column(String, nullable=False)
+    detail = Column(JSON, default=dict, nullable=True)
+    created_at = Column(DateTime, default=utcnow, index=True)
+    sent_at = Column(DateTime, nullable=True)
+    attempts = Column(Integer, default=0, nullable=False)
+    next_attempt_at = Column(DateTime, nullable=True)  # NULL: no more attempts
+    error = Column(String, nullable=True)
 
 
 class PageProtectScriptVariant(Base):
@@ -232,6 +305,8 @@ class PageProtectAssetContent(Base):
 
 
 __all__ = [
+    "PageProtectAlert",
+    "PageProtectScriptPage",
     "CspReport",
     "PageProtectAssetContent",
     "PageProtectDomainRule",

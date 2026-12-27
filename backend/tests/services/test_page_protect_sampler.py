@@ -335,7 +335,7 @@ def test_events_are_stored_once_though_valkey_keeps_them(db, sampler, stream, mo
     sampler.sample_csp_reports()
     stream.add(f"{now}-1", asset_beacon=_beacon("https://cdn.example.com/b.js"))
     sampler.sample_csp_reports()
-    sampler.sample_csp_reports(force_recent=True)
+    sampler.sample_csp_reports()
     assert _counts(db) == {"https://cdn.example.com/a.js": 1, "https://cdn.example.com/b.js": 1}
 
 
@@ -399,3 +399,90 @@ def test_the_bundle_asks_the_agents_only_where_needed(db, sampler, monkeypatch, 
     assert policy_agent._page_protect(db)["share_events"] is False
     update_page_protect_settings(db, {"monitoring_enabled": True})
     assert policy_agent._page_protect(db)["share_events"] is expected
+
+
+# ─── Which policy, and did the browser block it? ────────────────────────────
+
+
+def _policy(db, name, mode, directives, **kw):
+    from tests.factories import make_page_protect_policy
+
+    policy = make_page_protect_policy(db, name=name, mode=mode, directives=directives)
+    for key, value in kw.items():
+        setattr(policy, key, value)
+    db.flush()
+    return policy
+
+
+def _report(original_policy, disposition=None):
+    report = {
+        "document-uri": "https://example.com/",
+        "violated-directive": "script-src",
+        "blocked-uri": "https://evil.example.com/x.js",
+        "original-policy": original_policy,
+    }
+    if disposition:
+        report["disposition"] = disposition
+    return json.dumps({"csp-report": report})
+
+
+@pytest.mark.parametrize(("mode", "disposition"), [("monitor", "report"), ("enforce", "enforce")])
+def test_a_report_without_an_outcome_gets_it_from_its_policy(db, sampler, stream, mode, disposition):
+    policy_id = _policy(db, "one", mode, {"script-src": ["https://cdn.example.com"], "img-src": ["*"]}).id
+    _policy(db, "two", "monitor", {"script-src": ["https://other.example.com"]})
+    # As the policy agent sends it where the beacon is on.
+    stream.add(
+        "1000-0",
+        csp_report=_report("script-src https://cdn.example.com 'self'; img-src *; report-uri /_csp-report"),
+    )
+    sampler.sample_csp_reports()
+    row = db.query(CspReport).one()
+    assert (row.policy_id, row.disposition) == (policy_id, disposition)
+
+
+def test_the_outcome_tells_two_policies_with_the_same_sources_apart(db, sampler, stream):
+    directives = {"script-src": ["'self'"]}
+    _policy(db, "watch", "monitor", directives)
+    enforced = _policy(db, "block", "enforce", directives).id
+    stream.add("1000-0", csp_report=_report("script-src 'self'; report-uri /_csp-report", "enforce"))
+    stream.add("1000-1", csp_report=_report("script-src 'self'; report-uri /_csp-report"))
+    sampler.sample_csp_reports()
+    rows = db.query(CspReport).order_by(CspReport.id).all()
+    assert [(r.policy_id, r.disposition) for r in rows] == [(enforced, "enforce"), (None, None)]
+
+
+@pytest.mark.parametrize("header", [None, "", "script-src 'none'", ";;;", 'garbage "'])
+def test_an_unknown_policy_is_left_open(db, sampler, stream, header):
+    _policy(db, "one", "enforce", {"script-src": ["https://cdn.example.com"]})
+    stream.add("1000-0", csp_report=_report(header))
+    sampler.sample_csp_reports()
+    row = db.query(CspReport).one()
+    assert (row.policy_id, row.disposition) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("directives", "header", "same"),
+    [
+        # The hosts the beacon may fetch scripts from are added to connect-src.
+        ({"connect-src": ["'self'"], "script-src": ["https://a.example"]}, "connect-src 'self' https://a.example; script-src https://a.example 'self'", True),
+        ({"default-src": ["'self'"], "script-src": ["https://a.example"]}, "default-src 'self'; script-src https://a.example 'self'; connect-src 'self' https://a.example", True),
+        ({"default-src": ["'none'"]}, "default-src 'none' 'self'; report-to csp", True),
+        ({"connect-src": ["https://b.example"]}, "connect-src https://a.example", False),
+        ({"script-src": ["https://a.example"]}, "script-src https://a.example; connect-src https://a.example", False),
+        ({"script-src": ["https://a.example"], "upgrade-insecure-requests": []}, "upgrade-insecure-requests; script-src https://a.example", True),
+    ],
+)
+def test_match_policy(db, directives, header, same):
+    from app.services.page_protect import match_policy
+
+    policy = _policy(db, "one", "enforce", directives)
+    assert match_policy([policy], header, None) is (policy if same else None)
+
+
+def test_the_page_of_a_beacon_reaches_the_inventory(db, sampler, stream):
+    from app.models.models import PageProtectScriptPage
+
+    body = json.dumps({"page": "https://example.com/checkout?x=1", "resources": [{"url": "https://cdn.example.com/a.js", "resource_type": "script"}]})
+    stream.add("1000-0", asset_beacon=body)
+    sampler.sample_csp_reports()
+    assert [p.page for p in db.query(PageProtectScriptPage)] == ["example.com/checkout"]

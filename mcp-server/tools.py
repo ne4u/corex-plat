@@ -51,12 +51,15 @@ _EXCLUDE_PATHS = {
     # Browser-uploaded asset bodies are attacker-influenced; keep them out
     # of agent tool results (the UI shows them behind an untrusted banner).
     "/api/v1/page-protect/scripts/{sid}/client-content",
+    "/api/v1/page-protect/scripts/{sid}/changes",
 }
 _DENY_PREFIXES = (
     "/api/v1/auth",
     "/api/v1/users",
     "/api/v1/system/export",
     "/api/v1/settings",
+    # Whoever sets this decides where data about the sites is sent
+    "/api/v1/page-protect/alerts",
     "/api/v1/valkey",
     "/api/v1/mcp",
     "/api/v1/ai",
@@ -326,6 +329,8 @@ def _method_allowed(method: str, scope: str | None = None) -> bool:
 # Not DELETE, but they still throw something away, replace it as a whole or
 # interrupt traffic, so clients should warn the way they do for a deletion.
 _DESTRUCTIVE_TOOLS = frozenset({
+    "approve_page_protect_script",
+    "approve_page_protect_scripts",
     "clear_all_caches",
     "clear_backend_cache",
     "purge_page_protect_exclusions",

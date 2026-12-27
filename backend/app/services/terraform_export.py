@@ -561,6 +561,8 @@ EXCLUDED_TABLES: set[str] = {
     # Page Protect inventory/analysis state (observed scripts, hashes, AI verdicts)
     "page_protect_script_variants",
     "page_protect_script_analyses",
+    "page_protect_script_pages",
+    "page_protect_alerts",
     "page_protect_hash_observations",
     "page_protect_asset_contents",
     # AI chat: one-time confirmation nonces, and per-user/org provider keys
@@ -683,6 +685,12 @@ INTENTIONALLY_UNEXPORTED_COLUMNS: dict[str, set[str]] = {
         "client_hash",
         "client_hash_at",
         "client_hash_mismatch",
+        "previous_hash",
+        "review_status",
+        "reviewed_at",
+        "reviewed_by",
+        "page_count",
+        "sensitive_page_count",
     },
 }
 

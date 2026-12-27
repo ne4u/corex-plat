@@ -25,8 +25,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer
 
 from ..models.models import PageProtectScript, PageProtectScriptAnalysis, PageProtectScriptVariant
-from .page_protect_analyzer import first_party_hosts_from_db, is_first_party
+from .page_protect_analyzer import first_party_hosts_from_db, is_first_party, match_origin
 from .page_protect_exclusions import match_exclusion
+from .page_protect_pages import REVIEWED_TYPES, merge_pages
 from .page_protect_urlkey import normalize_url
 from .settings import get_setting
 
@@ -152,6 +153,7 @@ def _new_script(url: str, key: str, resource_type: str, domain: str | None, sour
         occurrence_count=1,
         source=source,
         variant_count=1,
+        review_status="new" if resource_type in REVIEWED_TYPES else None,
     )
 
 
@@ -205,10 +207,40 @@ def upsert_inventory(
     Rows added manually are never affected by exclusions.
     """
     script = _upsert_inventory(db, url, resource_type, domain, source)
-    if script is not None and (backend_name or client_ip):
+    if script is None:
+        return None
+    clients_before = len(script.client_keys or [])
+    if backend_name or client_ip:
         record_sighting(script, backend_name, client_ip)
         db.flush()
+    _alert_first_sighting(db, script, clients_before, client_ip)
     return script
+
+
+def _alert_first_sighting(db: Session, script: PageProtectScript, clients_before: int, client_ip: str | None) -> None:
+    """Alert when a script shows up that nobody has approved.
+
+    One visitor is not enough: extensions and adware add scripts to the pages
+    of single visitors. The policy agents do not hand over addresses, so there
+    the first sighting has to do. A known-bad domain is always worth a look.
+    """
+    from .page_protect_alerts import raise_alert
+
+    if script.ignored or _is_manual(script):
+        return
+    first = script.occurrence_count == 1
+    if first:
+        from .page_protect_domain_rules import load_rule_set
+
+        origin = match_origin(script.url, set(_first_party_hosts(db)), script.resource_type, load_rule_set(db))
+        if origin.rule is not None and origin.rule.trust == "bad" and raise_alert(
+            db, "risk", "script.known_bad", script, {"domain_rule": origin.rule.pattern}
+        ):
+            return
+    if script.review_status != "new":
+        return
+    if (first and not client_ip) or clients_before < 2 <= len(script.client_keys or []):
+        raise_alert(db, "new", "script.new", script)
 
 
 def _reset_for_new_representative(group: PageProtectScript) -> None:
@@ -472,6 +504,17 @@ def _merge_group(db: Session, key: str, members: list[PageProtectScript]) -> Non
                     merged.append(value)
         setattr(survivor, col, merged or None)
     survivor.ignored = all(bool(m.ignored) for m in members)
+    # Merging must not hide a script that still waits for its review.
+    if any(m.review_status == "new" for m in members):
+        survivor.review_status, survivor.reviewed_at, survivor.reviewed_by = "new", None, None
+    elif survivor.review_status is None:
+        approved = next((m for m in others if m.review_status == "approved"), None)
+        if approved is not None:
+            for col in ("review_status", "reviewed_at", "reviewed_by"):
+                setattr(survivor, col, getattr(approved, col))
+    if survivor.previous_hash is None:
+        survivor.previous_hash = next((m.previous_hash for m in others if m.previous_hash), None)
+    merge_pages(db, survivor.id, other_ids)
     survivor.notes = _merge_notes([survivor, *others])
     if any((m.source or "").lower() == "manual" for m in members):
         survivor.source = "manual"

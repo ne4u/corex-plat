@@ -134,7 +134,6 @@ __all__ = [
     "PageProtectRecommendResponse",
     "PageProtectRecommendSource",
     "PageProtectRecommendSummary",
-    "PageProtectSampleResponse",
     "PageProtectScriptBase",
     "PageProtectScriptResponse",
     "PageProtectAssetContentResponse",

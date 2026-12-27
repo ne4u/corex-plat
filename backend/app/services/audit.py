@@ -31,6 +31,8 @@ _PAYLOAD_SKIP_PATHS = {
     # Agent governance — token exchange (PATs, session JWTs) and approval links
     "/agents/token",
     "/agents/approvals/decide",
+    # Page Protect — a webhook URL is often a secret of its own (Slack)
+    "/page-protect/alerts/settings",
     # Vector log pipeline — sink create/test payloads contain plaintext secrets
     "/vector/sinks",
     "/vector/sinks/test",
@@ -199,11 +201,14 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/api-armor/profiles/ingest$"),
     ("POST", r"^/api-armor/anomalies/ingest$"),
     # --- Page protect observational data (not emitted by HAProxy/Varnish) ---
+    ("POST", r"^/page-protect/scripts$"),
+    ("POST", r"^/page-protect/scripts/approve$"),
     ("PUT", r"^/page-protect/scripts/\d+$"),
     ("DELETE", r"^/page-protect/scripts/\d+$"),
+    ("POST", r"^/page-protect/scripts/\d+/approve$"),
+    ("POST", r"^/page-protect/scripts/\d+/reset-hash$"),
     ("POST", r"^/page-protect/scripts/\d+/check$"),
     ("POST", r"^/page-protect/scripts/check-all$"),
-    ("POST", r"^/page-protect/sample$"),
     ("POST", r"^/page-protect/baseline/start$"),
     ("POST", r"^/page-protect/baseline/stop$"),
     ("DELETE", r"^/page-protect/baseline$"),
@@ -222,6 +227,10 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/page-protect/domain-rules/reanalyze$"),
     ("PUT", r"^/page-protect/domain-rules/\d+$"),
     ("DELETE", r"^/page-protect/domain-rules/\d+$"),
+    # Alerts are sent by the manager itself
+    ("PUT", r"^/page-protect/alerts/settings$"),
+    ("POST", r"^/page-protect/alerts/secret$"),
+    ("POST", r"^/page-protect/alerts/test$"),
     # --- MaxMind license key (key only; DB files downloaded separately) ---
     ("PUT", r"^/settings/maxmind/license-key$"),
     # --- MCP operational / non-bundle-affecting endpoints ---

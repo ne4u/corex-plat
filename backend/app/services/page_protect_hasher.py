@@ -22,6 +22,7 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import PageProtectAssetContent, PageProtectHashObservation, PageProtectScript
 from .page_protect import get_page_protect_settings
+from .page_protect_alerts import raise_alert
 from .page_protect_exclusions import active_rules, is_excluded
 from .page_protect_fetch import (
     MAX_HASH_BODY_BYTES,
@@ -348,14 +349,14 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
         if text is not None:
             script.content = text
         logger.info("New variant baselined for script %s", script.url)
-    elif (variant.last_hash if variant is not None else script.last_hash) != new_hash:
+    elif (known_hash := variant.last_hash if variant is not None else script.last_hash) != new_hash:
         script.last_hash = new_hash
         script.last_hash_at = now
         script.hash_checked_at = now
         if not client_driven:
             # A browser-derived baseline contradicted by the server is a
             # source disagreement (client_hash_mismatch), not a code change.
-            script.hash_changed = True
+            _flag_change(db, script, known_hash)
             logger.info("Code change detected for script %s", script.url)
         if text is not None:
             script.content = text
@@ -378,7 +379,7 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
         ):
             # Browsers reported this hash after the server's last good fetch,
             # so it is a current disagreement rather than a stale report.
-            script.client_hash_mismatch = True
+            _flag_mismatch(db, script)
     _store_server_content(db, script, result, now)
     db.flush()
     if script.content is not None and script.content != previous_content:
@@ -386,6 +387,23 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
 
         maybe_auto_queue(db, script)
     return new_hash
+
+
+def _flag_change(db: Session, script: PageProtectScript, known_hash: str | None) -> None:
+    """Flag other content, and alert once until somebody has looked at it."""
+    if script.hash_changed:
+        return
+    script.hash_changed = True
+    script.previous_hash = known_hash
+    raise_alert(db, "changed", "script.changed", script)
+
+
+def _flag_mismatch(db: Session, script: PageProtectScript) -> None:
+    """Flag that browsers get other content than the server fetches, and alert once."""
+    if script.client_hash_mismatch:
+        return
+    script.client_hash_mismatch = True
+    raise_alert(db, "changed", "script.mismatch", script)
 
 
 def _store_server_content(
@@ -456,7 +474,10 @@ def apply_client_hash(
             return
         check_script(db, script)
         if server_fetch_ok(script):
-            script.client_hash_mismatch = script.last_hash != content_hash
+            if script.last_hash != content_hash:
+                _flag_mismatch(db, script)
+            else:
+                script.client_hash_mismatch = False
             db.flush()
             return
 
@@ -467,8 +488,8 @@ def apply_client_hash(
         script.last_hash = content_hash
         script.hash_changed = False
     elif script.last_hash != content_hash:
+        _flag_change(db, script, script.last_hash)
         script.last_hash = content_hash
-        script.hash_changed = True
         logger.info("Code change detected for script %s (client-corroborated)", script.url)
     db.flush()
 
@@ -489,6 +510,7 @@ def reset_script_hash(db: Session, script: PageProtectScript) -> None:
     script.last_hash_at = None
     script.hash_checked_at = None
     script.hash_changed = False
+    script.previous_hash = None
     script.client_hash = None
     script.client_hash_at = None
     script.client_hash_mismatch = False

@@ -408,13 +408,6 @@ def test_stats(client, db):
     assert data["active_policies"] == 1
 
 
-def test_sample_reports(client, monkeypatch):
-    monkeypatch.setattr("app.services.page_protect_sampler.sample_csp_reports", lambda **kw: 7)
-    r = client.post("/api/v1/page-protect/sample")
-    assert r.status_code == 200
-    assert r.json()["stored"] == 7
-
-
 def test_get_script_content(client, db):
     s = make_page_protect_script(db, content="console.log('stored content');")
     db.commit()
@@ -526,3 +519,128 @@ def test_client_content_endpoint(client, db):
     assert body["source"] == "client"
     assert body["content"] == "x()"
     assert r.headers["content-type"].startswith("application/json")
+
+
+# ─── Review, pages, changes and alerts ──────────────────────────────────────
+
+
+def test_an_asset_added_by_hand_is_approved_by_whoever_added_it(client):
+    r = client.post("/api/v1/page-protect/scripts", json={"url": "https://cdn.example.com/mine.js"})
+    assert r.status_code == 201
+    assert r.json()["review_status"] == "approved"
+    assert r.json()["reviewed_by"]
+
+
+def test_approve_a_new_script(client, db):
+    s = make_page_protect_script(db, last_hash="abc")
+    s.review_status = "new"
+    db.commit()
+    [row] = client.get("/api/v1/page-protect/scripts", params={"review_status": "new"}).json()
+    assert row["id"] == s.id
+    r = client.post(f"/api/v1/page-protect/scripts/{s.id}/approve", json={"hash": "abc", "note": "Our analytics"})
+    assert r.status_code == 200
+    assert (r.json()["review_status"], r.json()["notes"]) == ("approved", "Our analytics")
+    assert client.get("/api/v1/page-protect/stats").json()["new_scripts"] == 0
+
+
+def test_approving_what_changed_meanwhile_is_refused(client, db):
+    s = make_page_protect_script(db, last_hash="abc", hash_changed=True)
+    db.commit()
+    r = client.post(f"/api/v1/page-protect/scripts/{s.id}/approve", json={"hash": "older"})
+    assert r.status_code == 409
+    db.refresh(s)
+    assert s.hash_changed is True
+    assert client.post("/api/v1/page-protect/scripts/99999/approve", json={}).status_code == 404
+
+
+def test_approving_many_leaves_out_what_has_to_be_looked_at(client, db):
+    rows = [make_page_protect_script(db, url=f"https://cdn.example.com/{n}.js", hash_changed=n == 2) for n in range(4)]
+    for s in rows[:3]:
+        s.review_status = "new"
+    db.commit()
+    r = client.post("/api/v1/page-protect/scripts/approve", json={"ids": [s.id for s in rows]})
+    assert r.json() == {"approved": 2, "skipped": 2}
+    assert client.post("/api/v1/page-protect/scripts/approve", json={"ids": []}).status_code == 422
+
+
+def test_pages_of_a_script(client, db):
+    from app.services.page_protect_pages import record_page
+
+    s = make_page_protect_script(db)
+    for path in ("a", "login"):
+        record_page(db, [s], f"https://www.example.com/{path}")
+    db.commit()
+    rows = client.get(f"/api/v1/page-protect/scripts/{s.id}/pages").json()
+    assert [(r["page"], r["sensitive"]) for r in rows] == [("www.example.com/login", True), ("www.example.com/a", False)]
+    [row] = client.get("/api/v1/page-protect/scripts").json()
+    assert (row["page_count"], row["sensitive_page_count"]) == (2, 1)
+    assert client.get("/api/v1/page-protect/scripts/99999/pages").status_code == 404
+
+
+def test_changes_of_a_script(client, db):
+    from app.models.models import PageProtectAssetContent
+
+    for h, text in (("old", "a();\n"), ("new", "a();\neval(b);\n")):
+        db.add(PageProtectAssetContent(hash=h, content=text, size=len(text), source="server"))
+    s = make_page_protect_script(db, last_hash="new", hash_changed=True)
+    s.previous_hash = "old"
+    db.commit()
+    data = client.get(f"/api/v1/page-protect/scripts/{s.id}/changes").json()
+    assert data["kind"] == "changed"
+    assert {"type": "added", "text": "eval(b);"} in data["lines"]
+    assert data["behaviors_added"]
+
+
+def test_the_list_does_not_run_a_query_per_script(client, db):
+    from sqlalchemy import event
+
+    def count():
+        n = []
+        engine = db.get_bind()
+        event.listen(engine, "before_cursor_execute", lambda *a: n.append(1))
+        client.get("/api/v1/page-protect/scripts")
+        return len(n)
+
+    make_page_protect_script(db)
+    db.commit()
+    db.expire_all()
+    one = count()
+    for i in range(10):
+        make_page_protect_script(db, url=f"https://cdn.example.com/n{i}.js")
+    db.commit()
+    db.expire_all()
+    assert count() <= one + 1
+
+
+def test_alert_settings(client, db, monkeypatch):
+    monkeypatch.setattr("app.services.mcp_upstream.ssrf.is_url_safe", lambda url: (True, ""))
+    path = "/api/v1/page-protect/alerts/settings"
+    assert client.get(path).json() == {
+        "webhook_host": None, "events": ["new", "changed", "risk"], "waiting": 0,
+        "last_sent_at": None, "last_error": None, "signing_secret": None,
+    }
+    r = client.put(path, json={"webhook_url": "https://hooks.example.com/s3cret", "events": ["risk"]})
+    assert r.status_code == 200
+    first = r.json()["signing_secret"]
+    assert first
+    shown = client.get(path)
+    assert (shown.json()["webhook_host"], shown.json()["events"]) == ("hooks.example.com", ["risk"])
+    assert shown.json()["signing_secret"] is None
+    assert "s3cret" not in shown.text
+    assert client.post("/api/v1/page-protect/alerts/secret").json()["signing_secret"] not in (None, first)
+    assert client.put(path, json={"webhook_url": "nonsense"}).status_code == 422
+    assert client.put(path, json={"events": ["everything"]}).status_code == 422
+
+
+def test_a_test_alert_says_what_went_wrong(client, db, monkeypatch):
+    import httpx
+
+    monkeypatch.setattr("app.services.mcp_upstream.ssrf.is_url_safe", lambda url: (True, ""))
+    r = client.post("/api/v1/page-protect/alerts/test")
+    assert (r.status_code, r.json()["detail"]) == (502, "No webhook is set")
+    client.put("/api/v1/page-protect/alerts/settings", json={"webhook_url": "https://hooks.example.com/x"})
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(404))
+    r = client.post("/api/v1/page-protect/alerts/test")
+    assert (r.status_code, r.json()["detail"]) == (502, "The webhook answered with status 404")
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Response(204))
+    assert client.post("/api/v1/page-protect/alerts/test").json() == {"status": "ok"}

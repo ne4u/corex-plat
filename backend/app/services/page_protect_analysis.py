@@ -28,6 +28,7 @@ from ..core import leader
 from ..core.database import SessionLocal
 from ..models import PageProtectScript, PageProtectScriptAnalysis
 from .page_protect import get_page_protect_settings
+from .page_protect_alerts import raise_risk_alert
 from .page_protect_analyzer import (
     CATEGORIES,
     EVIDENCE_MAX_CHARS,
@@ -420,6 +421,7 @@ def run_analysis(db: Session, analysis: PageProtectScriptAnalysis, *, allow_llm:
 
         if analysis.content_hash == content_hash(script.content):
             apply_to_script(script, analysis)
+            raise_risk_alert(db, script)
         db.commit()
     except Exception as exc:
         db.rollback()

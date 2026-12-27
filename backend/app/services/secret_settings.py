@@ -27,6 +27,10 @@ INSTANCE_SECRET_SETTING_KEYS: frozenset[str] = frozenset(
         "pp_hasher_bypass_token",
         "policy_agent_debug_token",
         "beacon_trust_signing_key",
+        # The URL is often all it takes to post (Slack), so it is stored encrypted
+        # with the key of this instance
+        "page_protect_alert_webhook_secret",
+        "page_protect_alert_webhook_url",
     }
 )
 

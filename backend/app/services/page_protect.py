@@ -301,6 +301,49 @@ def parse_csp_report(body: str) -> dict[str, Any] | None:
     return _parse_single_report(data)
 
 
+def _disposition(report: dict[str, Any]) -> str | None:
+    """``enforce`` when the browser blocked it, ``report`` when it only reported it."""
+    value = report.get("disposition")
+    return value if value in ("enforce", "report") else None
+
+
+def _directives_of(header: str) -> dict[str, frozenset[str]]:
+    """A policy header as sets of sources, without where it reports to and
+    without 'self', which the policy agent adds for the beacon."""
+    out: dict[str, frozenset[str]] = {}
+    for part in header.split(";"):
+        words = part.split()
+        if words and words[0].lower() not in ("report-uri", "report-to"):
+            out.setdefault(words[0].lower(), frozenset(words[1:]) - {"'self'"})
+    return out
+
+
+def match_policy(
+    policies: list[PageProtectPolicy], original_policy: str | None, disposition: str | None
+) -> PageProtectPolicy | None:
+    """The one policy a report is about, or None when that is not certain.
+
+    Browsers send the header back, not its name. For the beacon, the policy
+    agent also adds hosts to ``connect-src``, so there it is enough that the
+    report has all the sources of the policy.
+    """
+    if not original_policy:
+        return None
+    reported = _directives_of(original_policy)
+    reported_connect = reported.pop("connect-src", reported.get("default-src"))
+    found = []
+    for policy in policies:
+        if disposition and disposition != ("report" if policy.mode == "monitor" else "enforce"):
+            continue
+        own = _directives_of(build_csp_header(dict(policy.directives or {})))
+        connect = own.pop("connect-src", own.get("default-src"))
+        if own != reported or (connect is None) != (reported_connect is None):
+            continue
+        if connect is None or connect <= reported_connect:
+            found.append(policy)
+    return found[0] if len(found) == 1 else None
+
+
 def _parse_single_report(data: Any) -> dict[str, Any] | None:
     """Parse a single report object (dict)."""
     if not isinstance(data, dict):
@@ -324,6 +367,7 @@ def _parse_single_report(data: Any) -> dict[str, Any] | None:
             "column_number": r.get("column-number"),
             "status_code": r.get("status-code"),
             "script_sample": r.get("script-sample"),
+            "disposition": _disposition(r),
         }
 
     # Reporting API format: {"type": "csp-violation", "body": {...}}
@@ -344,6 +388,7 @@ def _parse_single_report(data: Any) -> dict[str, Any] | None:
             "column_number": r.get("columnNumber"),
             "status_code": r.get("statusCode"),
             "script_sample": r.get("sample"),
+            "disposition": _disposition(r),
         }
 
     # Bare report dict (some browsers send the report fields directly)
@@ -361,6 +406,7 @@ def _parse_single_report(data: Any) -> dict[str, Any] | None:
             "column_number": data.get("column-number"),
             "status_code": data.get("status-code"),
             "script_sample": data.get("script-sample"),
+            "disposition": _disposition(data),
         }
 
     return None
@@ -463,13 +509,14 @@ def store_csp_report(
         backend_name=backend_name,
         listener_name=listener_name,
         report_type=report.get("report_type", "csp"),
+        disposition=report.get("disposition"),
     )
     db.add(record)
 
     # Upsert script inventory
     script_info = extract_script_info(report)
     if script_info:
-        upsert_script_inventory(
+        script = upsert_script_inventory(
             db,
             script_info["url"],
             script_info["resource_type"],
@@ -477,6 +524,10 @@ def store_csp_report(
             backend_name=backend_name,
             client_ip=client_ip,
         )
+        if script is not None:
+            from .page_protect_pages import record_page
+
+            record_page(db, [script], report.get("document_uri"))
 
     db.flush()
     return record
@@ -557,6 +608,18 @@ def _valid_beacon_domain(domain: Any) -> str | None:
     return domain
 
 
+def load_beacon_body(body: Any) -> dict[str, Any]:
+    """The JSON object of a beacon POST, or an empty one if it is not valid."""
+    if isinstance(body, bytes):
+        body = body.decode("utf-8", errors="replace")
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return {}
+    return body if isinstance(body, dict) else {}
+
+
 def parse_beacon_data(body: Any) -> list[dict[str, Any]]:
     """Parse a beacon POST body and return a list of resource dicts.
 
@@ -567,19 +630,7 @@ def parse_beacon_data(body: Any) -> list[dict[str, Any]]:
     unknown resource types, and invalid domains so the hasher inventory cannot
     be used as an open SSRF proxy.
     """
-    if isinstance(body, str):
-        try:
-            body = json.loads(body)
-        except (json.JSONDecodeError, ValueError):
-            return []
-    if isinstance(body, bytes):
-        try:
-            body = json.loads(body.decode("utf-8", errors="replace"))
-        except (json.JSONDecodeError, ValueError):
-            return []
-    if not isinstance(body, dict):
-        return []
-    resources = body.get("resources") or []
+    resources = load_beacon_body(body).get("resources") or []
     if not isinstance(resources, list):
         return []
     result = []
@@ -624,10 +675,13 @@ def store_beacon_resources(
     *,
     backend_name: str | None = None,
     client_ip: str | None = None,
+    page: str | None = None,
 ) -> int:
-    """Upsert beacon resources into the script inventory with source='beacon'.
-    The caller commits."""
-    count = 0
+    """Upsert the resources a ``page`` loaded into the script inventory with
+    source='beacon'. The caller commits."""
+    from .page_protect_pages import record_page
+
+    rows = []
     for r in resources[:_MAX_BEACON_RESOURCES]:
         row = upsert_script_inventory(
             db,
@@ -639,8 +693,9 @@ def store_beacon_resources(
             client_ip=client_ip,
         )
         if row is not None:
-            count += 1
-    return count
+            rows.append(row)
+    record_page(db, rows, page)
+    return len(rows)
 
 
 def get_beacon_settings(db: Session) -> dict[str, Any]:
@@ -805,11 +860,22 @@ def get_stats(db: Session) -> dict[str, Any]:
         or 0
     )
 
+    new_scripts = (
+        db.query(func.count(PageProtectScript.id))
+        .filter(
+            PageProtectScript.review_status == "new",
+            PageProtectScript.ignored == False,  # noqa: E712
+        )
+        .scalar()
+        or 0
+    )
+
     return {
         "total_scripts": total_scripts,
         "total_reports": total_reports,
         "changed_scripts": changed_scripts,
         "high_risk_scripts": high_risk_scripts,
+        "new_scripts": new_scripts,
         "active_policies": active_policies,
         "reports_24h": reports_24h,
         "top_violated_directives": top_violated_directives,
