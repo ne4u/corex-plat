@@ -739,6 +739,21 @@ if client_ip != "" {
 }
 """
 
+# Whose network the client is in, also for request logs and WAF events: the AS
+# number, written as in ASN lists and rules (AS64500), and who runs it.
+_CLIENT_NETWORK = r"""
+# --- client network ---
+client_ip = to_string(.client_ip) ?? ""
+if client_ip != "" {
+  network, err = get_enrichment_table_record("client_network", {"ip": client_ip})
+  if err == null {
+    number = to_string(network.autonomous_system_number) ?? ""
+    if number != "" { .asn = "AS" + number }
+    if network.autonomous_system_organization != null { .asn_org = network.autonomous_system_organization }
+  }
+}
+"""
+
 _MCP_PARSE_JSON = r"""
 # MCP Gateway event log — one JSON object per line (events.ndjson).
 parsed, err = parse_json(.message)
@@ -844,17 +859,15 @@ def _source_blocks(sources: dict[str, bool]) -> str:
     return "\n".join(parts)
 
 
-def _location_db() -> str | None:
-    """The GeoIP database for Vector to read, or None.
+def _geoip_db(*paths: str) -> str | None:
+    """The first of these GeoIP databases that Vector can read, or None.
 
     Vector does not start with a file that is missing or broken, and then no
     logs arrive at all. It only sees the data folder that its config is in. Once
     it runs, it loads a new version of the file by itself.
     """
     data_dir = os.path.dirname(os.path.dirname(os.path.abspath(settings.VECTOR_CONFIG_PATH)))
-    # The country database has no cities, but is better than nothing.
-    for path in (settings.GEOIP_CITY_DB_PATH, settings.GEOIP_DB_PATH):
-        path = os.path.abspath(path)
+    for path in map(os.path.abspath, paths):
         if path.startswith(data_dir + os.sep) and geoip.readable(path):
             return path
     return None
@@ -862,15 +875,26 @@ def _location_db() -> str | None:
 
 def _transform_blocks(sources: dict[str, bool]) -> str:
     parts: list[str] = []
-    location_db = _location_db() if sources.get("corex") or sources.get("waf") else None
-    location = _CLIENT_LOCATION if location_db else ""
-    if location_db:
-        parts.append(
-            "# Country and city of client addresses.\n"
-            "[enrichment_tables.client_location]\n"
-            'type = "mmdb"\n'
-            f"path = {_toml_str(location_db)}\n"
-        )
+    lookups = ""
+    if sources.get("corex") or sources.get("waf"):
+        for table, about, lookup, path in (
+            # The country database has no cities, but is better than nothing.
+            (
+                "client_location",
+                "Country and city",
+                _CLIENT_LOCATION,
+                _geoip_db(settings.GEOIP_CITY_DB_PATH, settings.GEOIP_DB_PATH),
+            ),
+            ("client_network", "AS number and organization", _CLIENT_NETWORK, _geoip_db(settings.ASN_DB_PATH)),
+        ):
+            if path:
+                lookups += lookup
+                parts.append(
+                    f"# {about} of client addresses.\n"
+                    f"[enrichment_tables.{table}]\n"
+                    'type = "mmdb"\n'
+                    f"path = {_toml_str(path)}\n"
+                )
     if sources.get("corex"):
         # Single remap: parse JSON + JA4 + req_fp + finalize (was four chained
         # transforms; one hop cuts Vector remap overhead per access log line).
@@ -881,7 +905,7 @@ def _transform_blocks(sources: dict[str, bool]) -> str:
             + "\n"
             + _DECODE_REQ_FP.strip()
             + "\n"
-            + location.lstrip()
+            + lookups.lstrip()
             + _COREX_FINALIZE.strip()
             + "\n"
         )
@@ -896,7 +920,7 @@ def _transform_blocks(sources: dict[str, bool]) -> str:
             "[transforms.waf_parse_json]\n"
             'type = "remap"\n'
             'inputs = ["waf_file"]\n'
-            f"source = '''{_WAF_PARSE_JSON}{location}'''\n"
+            f"source = '''{_WAF_PARSE_JSON}{lookups}'''\n"
         )
     if sources.get("mcp"):
         parts.append(
