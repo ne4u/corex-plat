@@ -863,7 +863,22 @@
       "fcgiApp": "FCGI-App",
       "sticky": "Sticky",
       "servers": "Server",
+      "healthChecks": "Health Checks",
       "cache": "Cache"
+    },
+    "healthChecks": {
+      "selectAll": "Alle Backends auswählen",
+      "select": "{{name}} auswählen",
+      "hint": "Wählen Sie Backends aus, um deren Health Checks ein- oder auszuschalten.",
+      "selected": "Ausgewählt: {{number}}",
+      "turnOn": "Health Checks einschalten",
+      "turnOff": "Health Checks ausschalten",
+      "confirmOn": "Health Checks einschalten für: {{names}}?\n\nNach dem nächsten Anwenden erhalten Server, die den Check nicht bestehen, keine Besucher.",
+      "confirmOff": "Health Checks ausschalten für: {{names}}?\n\nNach dem nächsten Anwenden erhalten Server, die als ausgefallen markiert sind, wieder Besucher. Angie bemerkt einen ausgefallenen Server dann erst, wenn Anfragen an ihn fehlschlagen.",
+      "turnedOn": "Health Checks eingeschaltet",
+      "turnedOff": "Health Checks ausgeschaltet",
+      "applyHint": "Wenden Sie die Konfiguration an, damit dies wirksam wird.",
+      "failed": "Die Health Checks konnten nicht geändert werden"
     },
     "cacheBadges": {
       "memoryDisk": "Speicher + Festplatte",

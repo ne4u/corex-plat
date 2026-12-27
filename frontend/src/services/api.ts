@@ -211,6 +211,7 @@ export const backends = {
   get: (id: number) => api.get(`/backends/${id}`),
   update: (id: number, data: Record<string, unknown>) => api.put(`/backends/${id}`, data),
   remove: (id: number) => api.delete(`/backends/${id}`),
+  setHealthChecks: (ids: number[], enabled: boolean) => api.put('/backends/health-checks', { backend_ids: ids, enabled }),
   addServer: (id: number, data: Record<string, unknown>) => api.post(`/backends/${id}/servers`, data),
   updateServer: (id: number, data: Record<string, unknown>) => api.put(`/servers/${id}`, data),
   removeServer: (id: number) => api.delete(`/servers/${id}`),

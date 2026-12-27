@@ -688,3 +688,46 @@ def test_backends_that_already_clash_stay_editable(client, db):
     url = f"/api/v1/backends/{first.id}"
     assert client.put(url, json={"name": "a b", "retries": 5}).status_code == 200
     assert client.put(url, json={"name": "a-b"}).status_code == 200
+
+
+def test_health_checks_of_several_backends_at_once(client, db):
+    one, two, other = (make_backend(db, name=name) for name in ("one", "two", "other"))
+
+    r = client.put("/api/v1/backends/health-checks", json={"backend_ids": [one.id, two.id], "enabled": False})
+    assert r.status_code == 200
+    enabled = {b["name"]: b["health_check_enabled"] for b in client.get("/api/v1/backends").json()}
+    assert enabled == {"one": False, "two": False, "other": True}
+
+    r = client.put("/api/v1/backends/health-checks", json={"backend_ids": [two.id], "enabled": True})
+    assert r.status_code == 200
+    enabled = {b["name"]: b["health_check_enabled"] for b in client.get("/api/v1/backends").json()}
+    assert enabled == {"one": False, "two": True, "other": True}
+
+
+def test_health_checks_change_no_backend_if_one_is_missing(client, db):
+    backend = make_backend(db, name="pool")
+
+    r = client.put("/api/v1/backends/health-checks", json={"backend_ids": [backend.id, 99999], "enabled": False})
+
+    assert r.status_code == 400
+    assert "99999" in r.json()["detail"]
+    db.refresh(backend)
+    assert backend.health_check_enabled is True
+
+
+@pytest.mark.parametrize("body", [{"backend_ids": [], "enabled": False}, {"backend_ids": [1]}])
+def test_health_checks_need_backends_and_a_state(client, db, body):
+    assert client.put("/api/v1/backends/health-checks", json=body).status_code == 422
+
+
+def test_agent_only_checks_the_backends_that_are_left(client, db):
+    from app.services import policy_agent
+
+    on, off = make_backend(db, name="on"), make_backend(db, name="off")
+    for backend in (on, off):
+        make_server(db, backend.id)
+
+    client.put("/api/v1/backends/health-checks", json={"backend_ids": [off.id], "enabled": False})
+
+    db.expire_all()
+    assert {check["backend"] for check in policy_agent._health_checks(db)} == {"on"}

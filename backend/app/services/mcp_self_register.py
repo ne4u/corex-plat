@@ -205,7 +205,7 @@ families:
 - Listeners: `list_listener_endpoints`, `create_listener`, `get_listener`,
   `update_listener`, `delete_listener`.
 - Backend pools: `list_backends`, `create_backend`, `get_backend`, `update_backend`,
-  `delete_backend`.
+  `delete_backend`, `set_health_checks` (on or off for several backends).
 - Backend servers: `add_server`, `update_server`, `delete_server`.
 - Routing rules: `list_backend_rules`, `create_backend_rule`, `get_backend_rule`,
   `update_backend_rule`, `delete_backend_rule`.

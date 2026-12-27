@@ -863,7 +863,22 @@
       "fcgiApp": "App FCGI",
       "sticky": "Sticky",
       "servers": "Serveurs",
+      "healthChecks": "Health checks",
       "cache": "Cache"
+    },
+    "healthChecks": {
+      "selectAll": "Sélectionner tous les backends",
+      "select": "Sélectionner {{name}}",
+      "hint": "Sélectionnez des backends pour activer ou désactiver leurs health checks.",
+      "selected": "Sélectionnés : {{number}}",
+      "turnOn": "Activer les health checks",
+      "turnOff": "Désactiver les health checks",
+      "confirmOn": "Activer les health checks pour : {{names}} ?\n\nAprès la prochaine application, les serveurs qui échouent au contrôle ne recevront plus de visiteurs.",
+      "confirmOff": "Désactiver les health checks pour : {{names}} ?\n\nAprès la prochaine application, les serveurs marqués comme indisponibles recevront de nouveau des visiteurs. Angie ne remarquera un serveur en panne que lorsque des requêtes vers celui-ci échoueront.",
+      "turnedOn": "Health checks activés",
+      "turnedOff": "Health checks désactivés",
+      "applyHint": "Appliquez la configuration pour que cela prenne effet.",
+      "failed": "Impossible de modifier les health checks"
     },
     "cacheBadges": {
       "memoryDisk": "Mémoire + Disque",

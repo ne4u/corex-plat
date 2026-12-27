@@ -1125,7 +1125,22 @@
       "fcgiApp": "FCGI App",
       "sticky": "Sticky",
       "servers": "Servers",
+      "healthChecks": "Health checks",
       "cache": "Cache"
+    },
+    "healthChecks": {
+      "selectAll": "Select all backends",
+      "select": "Select {{name}}",
+      "hint": "Select backends to turn their health checks on or off.",
+      "selected": "Selected: {{number}}",
+      "turnOn": "Turn on health checks",
+      "turnOff": "Turn off health checks",
+      "confirmOn": "Turn on health checks for: {{names}}?\n\nAfter the next Apply, servers that fail the check get no visitors.",
+      "confirmOff": "Turn off health checks for: {{names}}?\n\nAfter the next Apply, servers that are marked as down get visitors again. Angie then only notices a dead server when requests to it fail.",
+      "turnedOn": "Health checks turned on",
+      "turnedOff": "Health checks turned off",
+      "applyHint": "Apply the configuration for this to take effect.",
+      "failed": "Could not change the health checks"
     },
     "cacheBadges": {
       "memoryDisk": "Memory + Disk",

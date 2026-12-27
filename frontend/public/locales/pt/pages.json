@@ -863,7 +863,22 @@
       "fcgiApp": "App FCGI",
       "sticky": "Sticky",
       "servers": "Servidores",
+      "healthChecks": "Health checks",
       "cache": "Cache"
+    },
+    "healthChecks": {
+      "selectAll": "Selecionar todos os backends",
+      "select": "Selecionar {{name}}",
+      "hint": "Selecione backends para ativar ou desativar seus health checks.",
+      "selected": "Selecionados: {{number}}",
+      "turnOn": "Ativar health checks",
+      "turnOff": "Desativar health checks",
+      "confirmOn": "Ativar os health checks de: {{names}}?\n\nApós a próxima aplicação, os servidores que falharem na verificação não receberão visitantes.",
+      "confirmOff": "Desativar os health checks de: {{names}}?\n\nApós a próxima aplicação, os servidores marcados como inativos voltarão a receber visitantes. O Angie só perceberá um servidor inativo quando as requisições a ele falharem.",
+      "turnedOn": "Health checks ativados",
+      "turnedOff": "Health checks desativados",
+      "applyHint": "Aplique a configuração para que isso tenha efeito.",
+      "failed": "Não foi possível alterar os health checks"
     },
     "cacheBadges": {
       "memoryDisk": "Memória + Disco",

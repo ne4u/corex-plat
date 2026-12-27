@@ -863,7 +863,22 @@
       "fcgiApp": "App FCGI",
       "sticky": "Sticky",
       "servers": "Server",
+      "healthChecks": "Health check",
       "cache": "Cache"
+    },
+    "healthChecks": {
+      "selectAll": "Seleziona tutti i backend",
+      "select": "Seleziona {{name}}",
+      "hint": "Seleziona i backend per attivare o disattivare i loro health check.",
+      "selected": "Selezionati: {{number}}",
+      "turnOn": "Attiva health check",
+      "turnOff": "Disattiva health check",
+      "confirmOn": "Attivare gli health check per: {{names}}?\n\nDopo la prossima applicazione, i server che non superano il controllo non riceveranno visitatori.",
+      "confirmOff": "Disattivare gli health check per: {{names}}?\n\nDopo la prossima applicazione, i server contrassegnati come non disponibili riceveranno di nuovo visitatori. Angie si accorgerà di un server guasto solo quando le richieste verso di esso falliscono.",
+      "turnedOn": "Health check attivati",
+      "turnedOff": "Health check disattivati",
+      "applyHint": "Applica la configurazione perché abbia effetto.",
+      "failed": "Impossibile modificare gli health check"
     },
     "cacheBadges": {
       "memoryDisk": "Memoria + Disco",

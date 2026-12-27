@@ -863,7 +863,22 @@
       "fcgiApp": "FCGI 앱",
       "sticky": "스티키",
       "servers": "서버",
+      "healthChecks": "헬스 체크",
       "cache": "캐시"
+    },
+    "healthChecks": {
+      "selectAll": "모든 백엔드 선택",
+      "select": "{{name}} 선택",
+      "hint": "백엔드를 선택하여 헬스 체크를 켜거나 끄세요.",
+      "selected": "선택됨: {{number}}",
+      "turnOn": "헬스 체크 켜기",
+      "turnOff": "헬스 체크 끄기",
+      "confirmOn": "다음 백엔드의 헬스 체크를 켤까요? {{names}}\n\n다음 적용 후에는 검사에 실패한 서버로 방문자가 전달되지 않습니다.",
+      "confirmOff": "다음 백엔드의 헬스 체크를 끌까요? {{names}}\n\n다음 적용 후에는 중단으로 표시된 서버로도 다시 방문자가 전달됩니다. 이후 Angie는 요청이 실패해야만 서버 중단을 알아차립니다.",
+      "turnedOn": "헬스 체크를 켰습니다",
+      "turnedOff": "헬스 체크를 껐습니다",
+      "applyHint": "변경 사항을 반영하려면 설정을 적용하세요.",
+      "failed": "헬스 체크를 변경할 수 없습니다"
     },
     "cacheBadges": {
       "memoryDisk": "메모리 + 디스크",
