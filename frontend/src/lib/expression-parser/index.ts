@@ -194,15 +194,25 @@ export function tokenize(input: string): Token[] {
 }
 
 /**
- * Without a comparison, `http.request.scheme` asks for HTTPS. The builder has to
- * say so: it writes other fields without one as `exists`, which is true for any
- * scheme.
+ * Write out what the builder has no other way to show:
+ * - `field not exists` and `field not in …` become `not field exists` and
+ *   `not field in …`, as a condition is negated in front.
+ * - Without a comparison, `http.request.scheme` asks for HTTPS. Other fields
+ *   without one are written as `exists`, which is true for any scheme.
  */
-function withScheme(tokens: Token[]): Token[] {
-  return tokens.flatMap((tok, i): Token[] =>
-    tok.type === 'FIELD' && tok.value === 'http.request.scheme' && tokens[i + 1]?.type !== 'OPERATOR'
-      ? [tok, { type: 'OPERATOR', value: '=', pos: tok.pos }, { type: 'VALUE', value: 'https', pos: tok.pos }]
-      : [tok])
+function normalize(tokens: Token[]): Token[] {
+  const out: Token[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]
+    if (tok.type === 'FIELD' && tokens[i + 1]?.type === 'NOT' && ['exists', 'in'].includes(tokens[i + 2]?.value)) {
+      out.push(tokens[++i])
+    }
+    out.push(tok)
+    if (tok.type === 'FIELD' && tok.value === 'http.request.scheme' && tokens[i + 1]?.type !== 'OPERATOR') {
+      out.push({ type: 'OPERATOR', value: '=', pos: tok.pos }, { type: 'VALUE', value: 'https', pos: tok.pos })
+    }
+  }
+  return out
 }
 
 /**
@@ -215,7 +225,7 @@ export function parseToGroups(text: string, defaultField: string = 'http.request
     return [{ conditions: [defaultCondition] }]
   }
 
-  const tokens = withScheme(tokenize(text))
+  const tokens = normalize(tokenize(text))
   if (tokens.length === 0) {
     return [{ conditions: [defaultCondition] }]
   }
@@ -381,7 +391,7 @@ export function fitsBuilder(text: string): boolean {
     }
   }
   // Text that is no expression loses something on the way through the builder.
-  const words = (s: string) => withScheme(tokenize(s))
+  const words = (s: string) => normalize(tokenize(s))
     .filter(tok => tok.type !== 'LPAREN' && tok.type !== 'RPAREN' && tok.value !== 'exists')
     .map(tok => tok.value)
   const kept = words(serializeGroups(parseToGroups(text)))
