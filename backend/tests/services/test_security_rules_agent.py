@@ -5,10 +5,20 @@ import re
 from pathlib import Path
 
 import pytest
+from app.models.mcp import AgentPolicy
+from app.models.security import RiskRule
 from app.schemas.security_rules import SecurityRuleBase
 from app.services import angie, policy_agent
-from app.services.security_rules import parse_expression
-from tests.factories import make_backend, make_listener, make_security_rule, make_server, make_waf_rule
+from app.services.agent_governance import policy_record
+from app.services.security_rules import current_ast, parse_expression
+from tests.factories import (
+    make_backend,
+    make_listener,
+    make_rate_limit,
+    make_security_rule,
+    make_server,
+    make_waf_rule,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -36,6 +46,25 @@ def test_saved_rules_get_the_meaning_that_their_text_has_today(db):
     rules = json.loads(policy_agent.generate_bundle(db, version=1))["security_rules"]
     assert rules[0]["expression_ast"]["value"] == r"^/v\d+/.*\.php$"
     assert rules[1]["expression_ast"] == {"type": "literal", "value": False}
+
+
+@pytest.mark.parametrize("pattern", [r"^/a\Z", r"(a)\1", r"^/\e", r"^/(?!public)\w"])
+def test_a_saved_pattern_that_the_agent_cannot_use_does_not_stop_the_apply(db, pattern):
+    """It was harmless while the parser dropped the backslash. The agent refuses
+    all of its configuration for one such pattern."""
+    text = f'not (ip.src = "192.0.2.1" or http.request.uri.path ~ "{pattern}")'
+    old = {"type": "compare", "field": "http.request.uri.path", "op": "~", "value": "older"}
+    rule = make_security_rule(db, expression=text)
+    rule.expression_ast = old
+    limit = make_rate_limit(db, limit_type="advanced")
+    limit.expression = text
+    db.commit()
+    bundle = json.loads(policy_agent.generate_bundle(db, version=1))
+    assert bundle["security_rules"][0]["expression_ast"] == old
+    assert bundle["rate_limits"][0]["expression_ast"] == {"type": "literal", "value": False}
+    assert current_ast(RiskRule(name="risk", expression=text, expression_ast=old)) == old
+    policy = AgentPolicy(name="p", expression=text, expression_ast=old, applies_to="http", action="deny")
+    assert policy_record(policy)["expression_ast"] == old
 
 
 @pytest.mark.parametrize(

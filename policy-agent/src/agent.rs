@@ -180,7 +180,7 @@ fn refuses_all_of_client(rt: &RuntimeBundle, listener: Option<i64>, cfg: &RateLi
 }
 
 /// A security rule or an agent's own budget can let single requests past the
-/// rate limits.
+/// rate limits, or a rule can keep their denial out of the log.
 fn client_may_be_exempt(rt: &RuntimeBundle, listener: Option<i64>) -> bool {
     let gov = &rt.raw.governance;
     rt.limit_bypass.on(listener)
@@ -191,10 +191,21 @@ fn client_may_be_exempt(rt: &RuntimeBundle, listener: Option<i64>) -> bool {
 /// Cache a rate-limit deny until the *remaining* deadline. Without a known
 /// remaining TTL we leave the verdict uncached so Angie cannot outlive the
 /// limiter/ban.
-fn maybe_cache_rate_deny(v: Verdict, whole: bool, remaining_secs: Option<u32>) -> Verdict {
-    match remaining_secs.filter(|&s| whole && s > 0) {
+fn maybe_cache_rate_deny(v: Verdict, whole: bool, remaining_secs: Option<u32>, no_log: bool) -> Verdict {
+    let mut v = match remaining_secs.filter(|&s| whole && s > 0) {
         Some(secs) => make_cacheable(v, secs.clamp(1, VERDICT_CACHE_TTL_CAP_SECS)),
         None => v,
+    };
+    if no_log {
+        keep_out_of_log(&mut v);
+    }
+    v
+}
+
+/// "Suppress Request Log" of a rule or rate limit, whatever the answer is.
+fn keep_out_of_log(v: &mut Verdict) {
+    if !v.vars.iter().any(|(k, _)| k == "no_log") {
+        v.vars.push(("no_log".into(), "1".into()));
     }
 }
 
@@ -382,7 +393,8 @@ impl RuntimeRateLimit {
     }
 }
 
-/// The listeners on which a security rule may let a request past a check.
+/// The listeners on which a security rule may let a request past a check, or
+/// change what else its denial there does.
 #[derive(Default)]
 struct Bypass {
     everywhere: bool,
@@ -390,9 +402,9 @@ struct Bypass {
 }
 
 impl Bypass {
-    fn of(bundle: &PolicyBundle, passes: impl Fn(RuleAction) -> bool) -> Self {
+    fn of(bundle: &PolicyBundle, passes: impl Fn(&SecurityRuleCfg) -> bool) -> Self {
         let mut out = Self::default();
-        for r in bundle.security_rules.iter().filter(|r| r.enabled && passes(r.action)) {
+        for r in bundle.security_rules.iter().filter(|r| r.enabled && passes(r)) {
             out.everywhere |= r.listener_ids.is_empty();
             out.listeners.extend(&r.listener_ids);
         }
@@ -400,12 +412,17 @@ impl Bypass {
     }
 
     fn waf(bundle: &PolicyBundle) -> Self {
-        Self::of(bundle, |a| matches!(a, RuleAction::Allow | RuleAction::SkipAll | RuleAction::SkipRulesWaf))
+        Self::of(bundle, |r| {
+            matches!(r.action, RuleAction::Allow | RuleAction::SkipAll | RuleAction::SkipRulesWaf)
+        })
     }
 
     fn rate_limits(bundle: &PolicyBundle) -> Self {
-        Self::of(bundle, |a| {
-            matches!(a, RuleAction::Allow | RuleAction::SkipAll | RuleAction::SkipRulesRatelimit)
+        Self::of(bundle, |r| match r.action {
+            RuleAction::Allow | RuleAction::SkipAll | RuleAction::SkipRulesRatelimit => true,
+            // The limits still run after these.
+            RuleAction::Log | RuleAction::SkipRules | RuleAction::SkipRulesWaf | RuleAction::Challenge => r.no_log,
+            _ => false,
         })
     }
 
@@ -2303,14 +2320,18 @@ impl PolicyAgent {
 
         // 2. security rules (first-match-wins, priority order) — emitted
         //    before rate limits today, so skip_* flags gate stage 3.
-        let mut logged = |rule: &SecurityRuleCfg| self.record_logged_rule(req, rule);
-        let matched = RuleEngine::evaluate_compiled(&rt.rules, listener, req, &ctx, &mut logged);
         // no_log suppresses the entire engine-side request line — carried to
         // the log pipeline as a verdict var, whatever the answer will be.
-        let no_log = matched.as_ref().is_some_and(|(rule, _)| rule.no_log);
+        let mut no_log = false;
+        let mut logged = |rule: &SecurityRuleCfg| {
+            no_log |= rule.no_log;
+            self.record_logged_rule(req, rule);
+        };
+        let matched = RuleEngine::evaluate_compiled(&rt.rules, listener, req, &ctx, &mut logged);
+        no_log |= matched.as_ref().is_some_and(|(rule, _)| rule.no_log);
         let attach_risk = |mut v: Verdict| {
-            if no_log && !v.vars.iter().any(|(k, _)| k == "no_log") {
-                v.vars.push(("no_log".into(), "1".into()));
+            if no_log {
+                keep_out_of_log(&mut v);
             }
             attach_risk(v)
         };
@@ -2456,7 +2477,7 @@ impl PolicyAgent {
                     // so cache TTL cannot outlive the ban (and so
                     // `start_paused` tests stay deterministic).
                     let ttl = remaining.and_then(|s| ttl_after_tarpit(&cfg.action, s as u64));
-                    return maybe_cache_rate_deny(v, refuses_all_of_client(rt, listener, cfg), ttl);
+                    return maybe_cache_rate_deny(v, refuses_all_of_client(rt, listener, cfg), ttl, no_log || cfg.no_log);
                 }
 
                 match cfg.limit_type {
@@ -2504,7 +2525,7 @@ impl PolicyAgent {
                                             Challenge::Solved => continue,
                                             Challenge::Verdict(mut v) => {
                                                 if cfg.no_log {
-                                                    v.vars.push(("no_log".into(), "1".into()));
+                                                    keep_out_of_log(&mut v);
                                                 }
                                                 if cfg.duration_secs > 0 {
                                                     self.ban_rate_key(
@@ -2550,7 +2571,7 @@ impl PolicyAgent {
                                         );
                                         self.tarpit_delay_if(&cfg.action).await;
                                         let ttl = ttl_after_tarpit(&cfg.action, retry_after_secs);
-                                        return maybe_cache_rate_deny(v, refuses_all_of_client(rt, listener, cfg), ttl);
+                                        return maybe_cache_rate_deny(v, refuses_all_of_client(rt, listener, cfg), ttl, no_log || cfg.no_log);
                                     }
                                 }
                             }
@@ -2601,7 +2622,7 @@ impl PolicyAgent {
                             );
                             self.tarpit_delay_if(&cfg.action).await;
                             let ttl = ttl_after_tarpit(&cfg.action, retry);
-                            return maybe_cache_rate_deny(v, refuses_all_of_client(rt, listener, cfg), ttl);
+                            return maybe_cache_rate_deny(v, refuses_all_of_client(rt, listener, cfg), ttl, no_log || cfg.no_log);
                         }
                     }
                     crate::config::LimitType::Waf => {
@@ -2790,7 +2811,7 @@ impl PolicyAgent {
                     .unwrap_or(retry_after_secs);
                 let ttl = ttl_after_tarpit(&cfg.action, remaining);
                 let whole = refuses_all_of_client(rt, listener, cfg);
-                return Some(maybe_cache_rate_deny(v, whole, ttl));
+                return Some(maybe_cache_rate_deny(v, whole, ttl, cfg.no_log));
             }
         }
         // Profile-level WafRule rate (deny_status 429 when
@@ -3043,6 +3064,16 @@ impl PolicyAgent {
     }
 
     async fn handle_response(&self, rt: &RuntimeBundle, req: &Request) -> Verdict {
+        let mut no_log = false;
+        let mut v = self.response_verdict(rt, req, &mut no_log).await;
+        if no_log {
+            keep_out_of_log(&mut v);
+        }
+        v
+    }
+
+    /// `no_log` becomes true if a matching rule keeps the request out of the log.
+    async fn response_verdict(&self, rt: &RuntimeBundle, req: &Request, no_log: &mut bool) -> Verdict {
         let listener = Self::listener_id(req);
         let mut resp_who = self.governance.response_who(req);
         resp_who.login = self.settle_logic(rt, req).await;
@@ -3109,10 +3140,13 @@ impl PolicyAgent {
             logic: Default::default(), // request-phase as well
         };
         let mut skip_waf = Rid::of(req).is_some_and(|id| self.past_waf.remove(id).is_some());
-        let mut logged = |rule: &SecurityRuleCfg| self.record_logged_rule(req, rule);
-        if let Some((rule, hit)) =
-            RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx, &mut logged)
-        {
+        let mut logged = |rule: &SecurityRuleCfg| {
+            *no_log |= rule.no_log;
+            self.record_logged_rule(req, rule);
+        };
+        let matched = RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx, &mut logged);
+        if let Some((rule, hit)) = matched {
+            *no_log |= rule.no_log;
             let record = |action: EvAction, detail: serde_json::Value| {
                 if rule.log {
                     self.events.record(req, "rules", action, detail);
@@ -5816,7 +5850,7 @@ mod tests {
     /// "Suppress Request Log" was lost if the rule did not end the checks.
     #[tokio::test]
     async fn a_rule_can_keep_any_answer_out_of_the_log() {
-        for action in ["skip_rules", "skip_rules_waf", "skip_all", "allow", "block", "redirect"] {
+        for action in ["log", "skip_rules", "skip_rules_waf", "skip_all", "allow", "block", "redirect"] {
             for no_log in [true, false] {
                 let agent = ruled_agent(None, &events_path(), json!({"security_rules": [
                     {"id": 1, "name": "r", "enabled": true, "action": action, "no_log": no_log,
@@ -5825,6 +5859,43 @@ mod tests {
                 let v = agent.handle(&http_request()).await;
                 let marks = v.vars.iter().filter(|(k, _)| k == "no_log").count();
                 assert_eq!(marks, usize::from(no_log), "{action}");
+            }
+        }
+    }
+
+    /// The denial of a rate limit after the rule, or the rate limit itself, and
+    /// rules for responses.
+    #[tokio::test]
+    async fn denied_requests_and_responses_stay_out_of_the_log_too() {
+        let marks = |v: &Verdict| v.vars.iter().filter(|(k, _)| k == "no_log").count();
+        let rule = |action: &str, no_log: bool, ast: serde_json::Value| json!([
+            {"id": 1, "name": "r", "enabled": true, "action": action, "no_log": no_log, "expression_ast": ast},
+        ]);
+        let limit = |no_log: bool| json!([
+            {"id": 1, "name": "rl", "enabled": true, "events": 0, "window_secs": 60, "no_log": no_log},
+        ]);
+        let any = json!({"type": "literal", "value": true});
+        for (action, by_rule, by_limit, kept) in [
+            // Angie would log the next one that the rule is for.
+            ("log", true, false, false),
+            ("skip_rules", true, false, false),
+            ("skip_rules_waf", true, false, false),
+            ("log", false, true, true),
+            ("log", false, false, true),
+        ] {
+            let agent = ruled_agent(None, &events_path(), json!({
+                "security_rules": rule(action, by_rule, any.clone()), "rate_limits": limit(by_limit)}));
+            let v = agent.handle(&exchange("a", "1-1", "/", "").0).await;
+            let what = format!("{action} {by_rule} {by_limit}");
+            assert_eq!((v.status, marks(&v)), (Some(429), usize::from(by_rule || by_limit)), "{what}");
+            assert_eq!(v.cache_ttl.is_some(), kept, "{what}");
+        }
+        let failed = json!({"type": "compare", "field": "http.response.status_code", "op": "=", "value": 200});
+        for action in ["log", "skip_rules_waf", "allow", "block"] {
+            for no_log in [true, false] {
+                let agent = ruled_agent(None, &events_path(), json!({"security_rules": rule(action, no_log, failed.clone())}));
+                let v = agent.handle(&exchange("a", "1-1", "/", "page").1).await;
+                assert_eq!(marks(&v), usize::from(no_log), "{action}: {v:?}");
             }
         }
     }

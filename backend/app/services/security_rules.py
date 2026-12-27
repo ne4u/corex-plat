@@ -15,6 +15,7 @@ and are imported here.
 """
 
 import ipaddress
+import logging
 import os
 import re
 import sys
@@ -41,6 +42,7 @@ from shared.expression_core import (
 )
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -236,9 +238,27 @@ def current_ast(row: Any) -> dict[str, Any] | None:
     """What the expression of a saved rule means today. The AST that was saved
     with it can come from an older parser."""
     try:
-        return parse_expression(row.expression)
+        ast = parse_expression(row.expression)
     except ValueError:
         return row.expression_ast
+    return ast if agent_compiles(ast, row.name) else row.expression_ast
+
+
+def agent_compiles(node: Any, name: str | None) -> bool:
+    """Whether the policy agent can compile the patterns of an expression. It
+    refuses all of its configuration for one that it cannot, so a rule from
+    before patterns were checked must not get one that it did not have: older
+    parsers dropped the backslash of ``\\Z``, and the agent knew the rest."""
+    from .mcp_regex import validate_rust_compatible_regex
+
+    if not isinstance(node, dict):
+        return True
+    if node.get("op") in ("~", "!~") and node.get("value"):
+        error, _ = validate_rust_compatible_regex(str(node["value"]))
+        if error:
+            logger.warning("rule %r: the policy agent cannot use the pattern %r: %s", name, node["value"], error)
+            return False
+    return all(agent_compiles(n, name) for n in [*(node.get("children") or []), node.get("child")])
 
 
 def check_rule(expression: str, action: str, db: Session) -> dict[str, Any]:

@@ -269,6 +269,7 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
 
     from app.models.routing import RateLimit
     from app.services.rate_limits import expression_ast
+    from app.services.security_rules import agent_compiles
 
     log = logging.getLogger(__name__)
     out: list[dict[str, Any]] = []
@@ -287,9 +288,9 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
         children: list[dict[str, Any]] = []
         if r.limit_type == "advanced" and r.expression:
             ast = expression_ast(r.expression)
-            if ast is None:
+            if ast is None or not agent_compiles(ast, r.name):
                 log.warning(
-                    "rate limit %r: expression %r not readable — emitting a "
+                    "rate limit %r: expression %r not usable — emitting a "
                     "never-true gate (rule will not fire)", r.name, r.expression,
                 )
                 ast = {"type": "literal", "value": False}
