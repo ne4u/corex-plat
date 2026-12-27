@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ChevronDown, ShieldAlert } from 'lucide-react'
 import { listeners, securityLists, xdpGuard, restartService, getErrorDetail } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
+import { notifyConfigChanged } from '../lib/configStatus'
 import InfoTooltip from './InfoTooltip'
 import LabelWithTooltip from './LabelWithTooltip'
 import { Badge } from './ui'
@@ -17,6 +18,7 @@ interface XdpSettings {
   max_ttl_secs: number
   sample_rate: number
   mirror_rate_bans: boolean
+  mirror_crowdsec?: boolean
   cidr_lists: string[]
   ja4t_lists: string[]
   allow_cidrs?: string[]
@@ -40,7 +42,7 @@ interface AgentXdp {
   active?: boolean
   available?: boolean
   last_error?: string | null
-  mirrored?: { ips?: number; ja4t?: number; cidrs?: number; skipped_list_rows?: number }
+  mirrored?: { ips?: number; ja4t?: number; cidrs?: number; skipped_list_rows?: number; crowdsec?: number }
   queue?: { overflow?: number; errors?: number; reconciles?: number }
   stats?: Record<string, { packets: number; bytes: number }>
   occupancy?: Array<{ map: string; used: number; capacity: number }>
@@ -337,6 +339,7 @@ export default function XdpGuardCard() {
       })
       setDraft(res.data)
       addNotification({ type: 'success', title: x('title'), message: x('saved') })
+      void notifyConfigChanged()
       await load(true)
       await loadLists()
     } catch (err) {
@@ -418,6 +421,7 @@ export default function XdpGuardCard() {
             <Stat label={x('mirroredIps')} value={agent.mirrored?.ips ?? 0} />
             <Stat label={x('mirroredJa4t')} value={agent.mirrored?.ja4t ?? 0} />
             <Stat label={x('mirroredCidrs')} value={agent.mirrored?.cidrs ?? 0} />
+            {status.settings.mirror_crowdsec && <Stat label={x('mirroredCrowdsec')} value={agent.mirrored?.crowdsec ?? 0} />}
             <Stat
               label={x('skippedRows')}
               value={agent.mirrored?.skipped_list_rows ?? 0}
@@ -570,16 +574,28 @@ export default function XdpGuardCard() {
               onChange={(e) => setDraft({ ...draft, sample_rate: Number(e.target.value) })}
             />
           </label>
-          <label className="flex items-center gap-2 text-sm cursor-pointer self-end pb-2">
-            <input
-              type="checkbox"
-              className="rounded border-border"
-              checked={draft.mirror_rate_bans}
-              onChange={(e) => setDraft({ ...draft, mirror_rate_bans: e.target.checked })}
-            />
-            {x('mirrorRate')}
-            <InfoTooltip content={x('tooltips.mirrorRate')} />
-          </label>
+          <div className="self-end space-y-2 pb-2">
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                className="rounded border-border"
+                checked={draft.mirror_rate_bans}
+                onChange={(e) => setDraft({ ...draft, mirror_rate_bans: e.target.checked })}
+              />
+              {x('mirrorRate')}
+              <InfoTooltip content={x('tooltips.mirrorRate')} />
+            </label>
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                className="rounded border-border"
+                checked={draft.mirror_crowdsec ?? false}
+                onChange={(e) => setDraft({ ...draft, mirror_crowdsec: e.target.checked })}
+              />
+              {x('mirrorCrowdsec')}
+              <InfoTooltip content={x('tooltips.mirrorCrowdsec')} />
+            </label>
+          </div>
           <ListMultiSelect
             label={x('cidrLists')}
             tooltip={x('tooltips.cidrLists')}

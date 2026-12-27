@@ -328,7 +328,8 @@ export const securityRules = {
   update: (id: number, data: Record<string, unknown>) => api.put(`/security-rules/${id}`, data),
   remove: (id: number) => api.delete(`/security-rules/${id}`),
   reorder: (orderedIds: number[]) => api.put('/security-rules/reorder', { ordered_ids: orderedIds }),
-  validate: (expression: string) => api.post('/security-rules/validate', { expression }),
+  /** With an action, also whether a rule with it can be saved. */
+  validate: (expression: string, action?: string) => api.post('/security-rules/validate', { expression, action }),
 }
 
 export const riskRules = {
@@ -336,7 +337,6 @@ export const riskRules = {
   create: (data: Record<string, unknown>) => api.post('/risk-rules', data),
   update: (id: number, data: Record<string, unknown>) => api.put(`/risk-rules/${id}`, data),
   remove: (id: number) => api.delete(`/risk-rules/${id}`),
-  reorder: (orderedIds: number[]) => api.put('/risk-rules/reorder', { ordered_ids: orderedIds }),
   validate: (expression: string) => api.post('/risk-rules/validate', { expression }),
   seedBaseline: () => api.post('/risk-rules/seed-baseline'),
 }
@@ -872,7 +872,7 @@ export const crowdsec = {
   test: (data?: Record<string, unknown>) => api.post('/crowdsec/test', data || {}),
   testCti: (data?: Record<string, unknown>) => api.post('/crowdsec/test-cti', data || {}),
   status: () => api.get('/crowdsec/status'),
-  decisions: () => api.get('/crowdsec/decisions'),
+  decisions: (params?: { q?: string; type?: string }) => api.get('/crowdsec/decisions', { params }),
 }
 
 export const captcha = {
@@ -1175,6 +1175,7 @@ export const businessLogic = {
   updateRule: (id: number, data: Record<string, unknown>) => api.put(`/business-logic/rules/${id}`, data),
   removeRule: (id: number) => api.delete(`/business-logic/rules/${id}`),
   usage: (id: number) => api.get(`/business-logic/rules/${id}/usage`),
+  validateExemption: (expression: string) => api.post('/business-logic/validate-exemption', { expression }),
   pages: () => api.get('/business-logic/pages'),
   logins: () => api.get('/business-logic/logins'),
   createLogin: (data: Record<string, unknown>) => api.post('/business-logic/logins', data),

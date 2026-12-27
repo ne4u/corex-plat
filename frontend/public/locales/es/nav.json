@@ -29,6 +29,7 @@
     "crowdsec": "CrowdSec",
     "agentGovernance": "Gobernanza de agentes"
   },
+  "checkOrder": "Orden de las comprobaciones",
   "unapplied": {
     "title": "Cambios de configuración sin aplicar",
     "commentPlaceholder": "Comentario opcional para este cambio...",

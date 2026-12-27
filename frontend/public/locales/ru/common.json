@@ -45,7 +45,9 @@
     "publish": "Опубликовать",
     "rollback": "Откатить",
     "details": "Подробности",
-    "importing": "Импорт..."
+    "importing": "Импорт...",
+    "saveAndAdd": "Сохранить и добавить ещё",
+    "duplicate": "Дублировать"
   },
   "status": {
     "enabled": "Включено",
@@ -128,6 +130,8 @@
     "gigabytes": "ГБ"
   },
   "scope": {
-    "all": "Все"
+    "all": "Все",
+    "some": "Только некоторые",
+    "search": "Поиск: {{label}}"
   }
 }

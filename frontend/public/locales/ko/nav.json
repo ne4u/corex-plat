@@ -29,6 +29,7 @@
     "crowdsec": "CrowdSec",
     "agentGovernance": "에이전트 거버넌스"
   },
+  "checkOrder": "검사 순서",
   "unapplied": {
     "title": "미적용 구성 변경사항",
     "commentPlaceholder": "이 변경에 대한 선택적 코멘트...",

@@ -29,6 +29,7 @@
     "crowdsec": "CrowdSec",
     "agentGovernance": "حوكمة الوكلاء"
   },
+  "checkOrder": "ترتيب الفحوصات",
   "unapplied": {
     "title": "تغييرات التكوين غير المطبّقة",
     "commentPlaceholder": "تعليق اختياري لهذا التغيير...",

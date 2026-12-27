@@ -47,3 +47,40 @@ it('shows a value that is not offered, and yes or no for other fields', () => {
   expect([scheme.value, tls.value]).toEqual(['true', 'false'])
   expect(options(tls)).toEqual(['', 'true', 'false'])
 })
+
+it('does not flatten nested groups in the builder', async () => {
+  const nested = 'http.host = "a" and (http.host = "b" or http.host = "c")'
+  render(<Editor start={nested} />)
+  // Opens as text, and the builder only says why it is empty.
+  expect(screen.getByDisplayValue(nested)).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Builder' }))
+  expect(screen.getByText(/groups inside groups/)).toBeInTheDocument()
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+  expect(saved).toBe(nested)
+})
+
+it('stays usable in the builder while a condition is not complete', async () => {
+  render(<Editor start="" />)
+  await userEvent.click(screen.getByRole('button', { name: 'Builder' }))
+  await userEvent.click(screen.getByRole('button', { name: '+ Add condition' }))
+  expect(selects().length).toBeGreaterThan(1)
+  expect(screen.queryByText(/groups inside groups/)).not.toBeInTheDocument()
+})
+
+it('offers the risk score only where it is known', () => {
+  const { rerender } = render(<ExpressionEditor value={'http.host = "a"'} onChange={() => {}} validate={validate} />)
+  expect(options(selects()[0])).toContain('risk.score')
+  rerender(<ExpressionEditor value={'http.host = "a"'} onChange={() => {}} validate={validate} stage="risk" requestOnly />)
+  expect(options(selects()[0]).filter((field) => /^risk\.|response/.test(field))).toEqual([])
+  expect(options(selects()[0])).toContain('http.host')
+  expect(options(selects()[0])).toContain('bola.flagged')
+  // Business Logic rules run even earlier, and set these themselves.
+  rerender(<ExpressionEditor value={'http.host = "a"'} onChange={() => {}} validate={validate} stage="logic" requestOnly />)
+  expect(options(selects()[0]).filter((field) => /^(risk|bola|sequence)\./.test(field))).toEqual([])
+})
+
+it('says what is wrong below the builder too', async () => {
+  const wrong = () => Promise.resolve({ data: { ok: false, error: 'No such list' } })
+  render(<ExpressionEditor value="ip.src in $network:gone" onChange={() => {}} validate={wrong} />)
+  expect(await screen.findByText('No such list')).toBeInTheDocument()
+})

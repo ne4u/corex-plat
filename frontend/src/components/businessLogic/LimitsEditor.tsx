@@ -1,7 +1,9 @@
+import { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { DurationInput, Field } from './fields'
 import { useDateTime } from '../../contexts/DateTimeContext'
-import { Limits, RuleUsage, Usage } from './model'
+import { Button, SegmentedControl } from '../ui'
+import { DurationInput, Field } from './fields'
+import { Limits, RuleUsage, Usage, WINDOW } from './model'
 
 const MAX_LIMIT = 10000
 
@@ -24,18 +26,20 @@ function UsageHint({ usage, rule, limit, onUse }: { usage: Usage; rule: RuleUsag
         })}
       </p>
       {!!suggested && suggested !== limit && (
-        <button type="button" className="btn-secondary !px-2 !py-1 text-xs whitespace-nowrap" onClick={() => onUse(suggested)}>
+        <Button size="sm" variant="secondary" className="shrink-0 whitespace-nowrap" onClick={() => onUse(suggested)}>
           {t('businessLogic.usage.use', { limit: number(suggested) })}
-        </button>
+        </Button>
       )}
     </div>
   )
 }
 
 /** How many different IDs a user may open or be refused, and what a refusal looks like. */
-export default function LimitsEditor({ value, usage, onChange }: {
+export default function LimitsEditor({ value, usage, logins, onChange }: {
   value: Limits
   usage?: RuleUsage | null
+  /** Where the logins are chosen, if users are recognized by them. */
+  logins: ReactNode
   onChange: (change: Partial<Limits>) => void
 }) {
   const { t } = useTranslation('pages')
@@ -56,20 +60,28 @@ export default function LimitsEditor({ value, usage, onChange }: {
   )
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-4">
-        <Field label={t('businessLogic.limits.countBy')} htmlFor="bl-count-by" hint={t('businessLogic.limits.countByHint')}>
-          <select id="bl-count-by" className="input" value={value.count_by} onChange={(e) => onChange({ count_by: e.target.value as Limits['count_by'] })}>
-            {(['login', 'token'] as const).map((k) => <option key={k} value={k}>{t(`businessLogic.limits.by.${k}`)}</option>)}
-          </select>
-        </Field>
+      <div>
+        <span className="label" id="bl-count-by">{t('businessLogic.limits.countBy')}</span>
+        <SegmentedControl
+          aria-labelledby="bl-count-by"
+          options={(['login', 'token'] as const).map((k) => ({ value: k, label: t(`businessLogic.limits.by.${k}`) }))}
+          value={value.count_by}
+          onChange={(count_by) => onChange({ count_by })}
+        />
+        <p className="mt-1 text-xs text-muted-foreground">{t('businessLogic.limits.countByHint')}</p>
+      </div>
+      {value.count_by === 'login' && logins}
+      <div className="grid gap-4 sm:grid-cols-2">
         <Field label={t('businessLogic.limits.window')} htmlFor="bl-window" hint={t('businessLogic.limits.windowHint')}>
-          <DurationInput id="bl-window" value={value.window_seconds} onChange={(window_seconds) => onChange({ window_seconds })} />
+          <DurationInput id="bl-window" {...WINDOW} value={value.window_seconds} onChange={(window_seconds) => onChange({ window_seconds })} />
         </Field>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
         {limit('max_objects', 'maxObjects', usage?.objects)}
         {limit('max_denied', 'maxDenied', usage?.denied)}
       </div>
       {value.max_denied > 0 && (
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-4">
             <Field label={t('businessLogic.limits.deniedStatuses')} htmlFor="bl-denied-statuses" hint={t('businessLogic.limits.deniedStatusesHint')}>
               <input id="bl-denied-statuses" className="input font-mono" value={value.denied_statuses} onChange={(e) => onChange({ denied_statuses: e.target.value })} />

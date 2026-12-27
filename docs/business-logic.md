@@ -27,6 +27,15 @@ Two types work without an owner. Limiting the number of IDs per user stops scans
 in any kind of app. Requiring that the ID was shown to the user notices the first
 changed number, in apps that build their HTML pages on the server.
 
+The page has four tabs:
+
+| Tab | Shows |
+| --- | --- |
+| Rules | The rules, where they apply, and what is wrong with them |
+| Logins | The login forms of your apps, and the rules that use them |
+| Pages without a rule | [Suggestions](#finding-pages-to-protect) from API Discovery |
+| Recent hits | The requests that broke a rule, by rule, action and user |
+
 ## Before you start
 
 ### Apps with tokens
@@ -49,8 +58,10 @@ The rule list shows a warning for listeners where no JWT is verified.
 
 ### Apps with a session cookie
 
-Describe the app's login form once, under **Logins**. coreX then watches it and
-remembers which user each session cookie belongs to.
+Describe the app's login form once, under **Logins**, or with **Add login** while you
+write a rule. coreX then watches it and remembers which user each session cookie
+belongs to. While a rule uses a login, it cannot be deleted, and it cannot be turned off
+as long as the rule is on.
 
 | Field | Meaning |
 | --- | --- |
@@ -135,11 +146,12 @@ list needs a rule: a product page is meant for everyone.
 | Field | Meaning |
 | --- | --- |
 | Rule type | See the table above. |
-| Path | The endpoint, without the query string. `:name` is one variable segment; `*` at the end matches everything below. |
+| Path | The endpoint, without the query string. `:name` is one variable segment; `*` at the end matches everything below. If you paste an address from the browser, coreX keeps the path and asks what the fields behind it are for. |
 | Methods | None selected means all except `OPTIONS`. `GET` includes `HEAD`. |
 | Only when | Fields that must have a given value, for apps that route by parameter (`index.php?page=invoice`). |
 | ID to check | Where the ID is. If the request has several, each must match. |
 | Logins | The logins that count. |
+| Listeners, Backends | Where the rule applies. **All** includes those that you add later. If you choose both, both must match. |
 | JWT claim | `sub`, a custom claim such as `user_id`, or a nested one such as `org.id`. If the claim is a list, any entry may match. |
 | When there is no verified claim, or the user is not logged in | A violation by default. If you skip the check instead, leaving out the token or cookie is enough to get past the rule. A login that showed no clear username is always a violation. |
 | Ignore upper and lower case | Off by default. Many apps accept any spelling at login, so a user who types `Alice` would be refused, or even banned, when asking for the records of `alice`. Turn it on for such apps. Leave it off if the app treats the two as different users: otherwise someone could register `Alice` to read the records of `alice`. |

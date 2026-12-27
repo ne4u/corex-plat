@@ -29,6 +29,7 @@
     "crowdsec": "CrowdSec",
     "agentGovernance": "Управление агентами"
   },
+  "checkOrder": "Порядок проверок",
   "unapplied": {
     "title": "Неприменённые изменения конфигурации",
     "commentPlaceholder": "Необязательный комментарий к этому изменению...",

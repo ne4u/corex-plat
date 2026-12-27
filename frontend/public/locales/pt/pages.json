@@ -1323,42 +1323,69 @@
   },
   "securityRules": {
     "title": "Regras de Segurança",
+    "description": "Decida o que acontece com as solicitações que correspondem a uma expressão. As regras são verificadas de cima para baixo, e a primeira que corresponde decide. Regras que apenas registram nunca interrompem a busca.",
     "addRule": "Adicionar Regra",
-    "executionOrder": "Ordem de execução:",
-    "securityRulesPhase": "Regras de Segurança",
-    "rateLimitingPhase": "Limite de Taxa",
-    "wafSignaturesPhase": "Assinaturas WAF",
-    "skipActionsNote": "Ações de ignorar afetam fases posteriores",
-    "allListeners": "Todos os Listeners",
-    "noRulesForAllListeners": "Nenhuma regra se aplica a todos os listeners.",
-    "filterByListener": "Filtrar por listener:",
+    "search": "Buscar nome ou expressão",
     "showAllRules": "Todas as regras",
-    "globalOnly": "Apenas globais",
-    "noRulesForListener": "Nenhuma regra se aplica a este listener.",
-    "ruleCount": "{{count}} regra",
-    "rulesCount": "{{count}} regras",
-    "noRulesYet": "Nenhuma regra de segurança ainda. Clique em \"Adicionar Regra\" para criar uma.",
+    "globalOnly": "Somente regras para todos os listeners",
+    "usedOn": "Usada em {{name}}",
+    "rulesOn": "{{on}} de {{total}} regras ativas",
+    "shownOf": "{{shown}} de {{total}} regras exibidas",
+    "noMatches": "Nenhuma regra corresponde à busca e aos filtros.",
+    "noRulesYet": "Ainda não há regras de segurança. Comece com o assistente ou adicione sua própria regra.",
+    "moveUp": "Mover {{name}} para cima",
+    "moveDown": "Mover {{name}} para baixo",
+    "notLogged": "Fora do log de solicitações",
+    "phases": {
+      "request": "Quando uma solicitação chega",
+      "response": "Quando a aplicação responde",
+      "responseText": "Estas regras leem a resposta, por isso são executadas por último, depois que a solicitação passou por todas as outras verificações."
+    },
+    "problems": {
+      "noPage": "Nenhuma página de resposta foi escolhida, por isso os visitantes recebem uma página vazia.",
+      "pageGone": "A página de resposta escolhida não existe mais, por isso os visitantes recebem uma página vazia.",
+      "crowdsecOff": "O CrowdSec está desativado, por isso o que esta regra lê dele está vazio."
+    },
     "tableHeaders": {
       "order": "Ordem",
       "name": "Nome",
       "listeners": "Listeners",
       "enabled": "Ativado",
       "action": "Ação",
-      "expression": "Expressão",
-      "updated": "Atualizado",
-      "actions": "Ações"
+      "updated": "Atualizado"
     },
     "actions": {
       "block": "Bloquear",
       "allow": "Permitir",
       "redirect": "Redirecionar para URL",
       "customResponse": "Página de resposta personalizada",
-      "challenge": "Desafio (CAPTCHA)",
+      "challenge": "Desafio",
       "skipRules": "Ignorar regras restantes",
       "skipRulesRatelimit": "Ignorar regras + limite de taxa",
       "skipRulesWaf": "Ignorar regras + WAF",
       "skipAll": "Ignorar tudo (regras + limite de taxa + WAF)",
       "log": "Apenas registrar"
+    },
+    "groups": {
+      "stop": "Parar a solicitação",
+      "pass": "Deixar a solicitação passar",
+      "record": "Apenas observar"
+    },
+    "effects": {
+      "block": "A solicitação é recusada e nunca chega à aplicação.",
+      "challenge": "Os visitantes precisam primeiro passar por um desafio. Depois disso, as regras abaixo são ignoradas, mas os limites de taxa e o WAF ainda verificam a solicitação.",
+      "redirect": "Os visitantes são enviados para outro endereço. A solicitação nunca chega à aplicação.",
+      "customResponse": "Os visitantes recebem uma das suas páginas de resposta. A solicitação nunca chega à aplicação.",
+      "allow": "Ignora as regras abaixo, os limites de taxa e o WAF.",
+      "skipRules": "Ignora as regras abaixo. Os limites de taxa e o WAF ainda verificam a solicitação.",
+      "skipRulesRatelimit": "Ignora as regras abaixo e os limites de taxa, exceto os que contam detecções do WAF. O WAF ainda verifica a solicitação.",
+      "skipRulesWaf": "Ignora as regras abaixo e o WAF. Os limites de taxa ainda verificam a solicitação.",
+      "log": "Adiciona um evento aos logs e continua com as regras abaixo.",
+      "earlier": "Etapas anteriores, como API Armor e a lógica de negócios, não podem ser ignoradas aqui. Elas já foram executadas.",
+      "responseReplace": "A aplicação já processou a solicitação. Os visitantes recebem isto no lugar da resposta dela.",
+      "responsePastWaf": "Ignora as regras de resposta abaixo, e o WAF não verifica a resposta.",
+      "responseSkipRules": "Ignora as regras de resposta abaixo. O WAF ainda verifica a resposta.",
+      "noChallenge": "Um desafio não é possível aqui: a aplicação já respondeu. Escolha outra ação."
     },
     "modal": {
       "editTitle": "Editar Regra de Segurança",
@@ -1366,27 +1393,39 @@
       "name": "Nome",
       "namePlaceholder": "ex: Bloquear logins WP",
       "action": "Ação",
-      "enabled": "Ativado",
-      "logAction": "Ação de Log",
-      "suppressRequestLog": "Suprimir Log de Requisição",
+      "enabled": "Usar esta regra",
       "statusCode": "Código de Status",
       "redirectUrl": "URL de Redirecionamento",
       "redirectCode": "Código de Redirecionamento",
       "customResponsePage": "Página de Resposta Personalizada",
+      "challengeMode": "Tipo de desafio",
       "selectPage": "— Selecione uma página —",
-      "listenerScope": "Escopo do Listener",
-      "allListeners": "Todos os listeners",
-      "selectedListeners": "Listeners selecionados",
-      "cancel": "Cancelar",
-      "update": "Atualizar",
-      "create": "Criar",
-      "save": "Salvar"
+      "added": "“{{name}}” adicionada.",
+      "responseHint": "Esta expressão lê a resposta, por isso a regra é executada quando a aplicação responde, depois de todas as regras para solicitações.",
+      "challengeUrl": "Sua própria página de desafio",
+      "challengeUrlHint": "Deixe vazio para usar a página integrada. Sua página recebe o ID do desafio no parâmetro cid.",
+      "log": "Registrar cada correspondência como evento",
+      "noLog": "Deixar as solicitações correspondentes fora do log de solicitações",
+      "noLogHint": "Elas não aparecem lá de forma alguma, não importa o que aconteça com elas.",
+      "noPages": "Ainda não há páginas de resposta. Elas são criadas em",
+      "noListeners": "Ainda não há listeners HTTP."
     },
-    "challengeNote": "Requisições correspondentes são redirecionadas para uma página de desafio CAPTCHA. A duração válida do desafio é configurada globalmente na <a href=\"/captcha\">página CAPTCHA</a>.",
-    "challengeCustomUrl": "Usando URL de desafio personalizada: {{url}}",
+    "errors": {
+      "name": "Informe um nome.",
+      "taken": "Já existe uma regra com este nome.",
+      "expression": "Informe uma expressão.",
+      "url": "Informe o endereço para o redirecionamento.",
+      "status": "Informe um código de status de 200 a 599.",
+      "page": "Escolha uma página de resposta."
+    },
+    "challengeNote": "Por quanto tempo um desafio concluído vale é definido na",
+    "challengeModes": {
+      "captcha": "CAPTCHA (provedor ativo)",
+      "pow": "Prova de trabalho invisível",
+      "powHint": "Os navegadores resolvem uma prova de trabalho nativa (Cap) em segundo plano e continuam automaticamente, sem interação do usuário. Usa a chave de site nativa mesmo que outro provedor de CAPTCHA esteja ativo. A dificuldade vem das configurações dessa chave no Cap. Clientes sem JavaScript não conseguem passar."
+    },
     "captchaPage": "Página CAPTCHA",
     "confirmDelete": "Excluir regra \"{{name}}\"?",
-    "noRules": "Nenhuma regra de segurança ainda.",
     "expression": {
       "label": "Expressão",
       "textTab": "Texto",
@@ -1407,6 +1446,8 @@
       "valuePlaceholder": "valor"
     },
     "fieldGroups": {
+      "risk": "Risk",
+      "crowdsec": "CrowdSec",
       "request": "Requisição",
       "requestHeadersCookies": "Cabeçalhos/Cookies da Requisição",
       "ipGeoip": "IP / GeoIP",
@@ -1416,9 +1457,10 @@
       "apiSchema": "Esquema de API",
       "auth": "Autenticação",
       "profiling": "Perfil",
-      "response": "Resposta",
-      "risk": "Risk",
-      "crowdsec": "CrowdSec"
+      "response": "Resposta"
+    },
+    "fieldHints": {
+      "crowdsec": "Definido pelo CrowdSec. Vazio enquanto estiver desativado ou sem ligação."
     }
   },
   "waf": {
@@ -2212,17 +2254,27 @@
       "schemas": "Ativar aprendizado de esquema a partir do tráfego",
       "profiles": "Ativar aprendizado de perfil comportamental",
       "profileRetention": "Retenção de Perfil (dias)"
-    }
+    },
+    "pager": "{{from}}–{{to}} de {{total}}"
   },
   "businessLogic": {
     "title": "Lógica de negócio",
     "description": "Impede que usuários autenticados abram registros de outras pessoas ou coletem registros em massa, e exige etapas, como um login recente, antes de páginas sensíveis. As regras funcionam para APIs e para aplicações web clássicas como PHP. Novas regras apenas registram até você escolher outra ação.",
+    "rules": "Regras",
     "addRule": "Adicionar regra",
     "toggleLabel": "Ativar {{name}}",
+    "hitsOf": "Mostrar ocorrências de {{name}}",
     "confirmDelete": "Excluir a regra {{name}}?",
-    "empty": "Nenhuma regra ainda.",
-    "applyHint": "As alterações entram em vigor quando você aplica a configuração.",
     "fieldsHint": "Definido pelas regras de lógica de negócio, mesmo que apenas registrem. bola.distinct_objects é o maior número de IDs diferentes que uma regra com esse limite contou para este usuário.",
+    "start": {
+      "title": "Como começar",
+      "users": "Adicione seu login",
+      "usersText": "Diga ao coreX como os usuários entram no seu aplicativo. Pule esta etapa se a sua API usa JWTs que o API Armor verifica.",
+      "rule": "Adicione uma regra",
+      "ruleText": "Escolha uma página e o que o coreX verifica nela. As páginas sem regra mostram por onde começar.",
+      "watch": "Observe, depois bloqueie",
+      "watchText": "Uma regra nova apenas registra. Aplique a configuração, confira as ocorrências por pelo menos uma semana e depois mude a regra para Bloquear."
+    },
     "table": {
       "enabled": "Ativa",
       "name": "Nome",
@@ -2231,6 +2283,13 @@
       "action": "Ação",
       "hits": "Ocorrências (24 h)"
     },
+    "sections": {
+      "page": "Página protegida",
+      "check": "Verificação",
+      "result": "Quando uma requisição viola a regra",
+      "scope": "Onde se aplica",
+      "more": "Mais opções"
+    },
     "usernameAt": "nome de usuário em {{logins}}",
     "types": {
       "claim_match": "O ID deve corresponder a uma claim do JWT",
@@ -2238,6 +2297,13 @@
       "enumeration": "Número limitado de IDs por usuário",
       "unseen": "O ID deve ter sido mostrado ao usuário",
       "sequence": "Etapas devem vir antes"
+    },
+    "typeHints": {
+      "claim_match": "Para APIs com tokens: os usuários recebem somente os registros com o ID do seu token.",
+      "login_match": "Para aplicativos com formulário de login: os usuários recebem somente os registros com o nome com que entraram.",
+      "enumeration": "Detém usuários que percorrem muitos registros ou adivinham IDs.",
+      "unseen": "Os usuários só podem abrir o que uma página do seu aplicativo mostrou a eles como link.",
+      "sequence": "Por exemplo, um login nos últimos 15 minutos antes da página para alterar a senha."
     },
     "units": {
       "label": "Unidade",
@@ -2333,11 +2399,15 @@
       "remember": "Lembrar um login por",
       "rememberHint": "Contado a partir da última requisição que uma regra verificou. Use pelo menos o tempo em que sua aplicação mantém os usuários conectados. Quem volta por um cookie “lembrar de mim” pula o formulário e conta como não conectado.",
       "seen": {
-        "never": "Nenhum login visto ainda",
+        "never": "Nenhum login visto ainda. Aplique a configuração e depois entre no seu aplicativo.",
         "login_failed": "Houve tentativas, mas nenhuma foi considerada bem-sucedida. Verifique o status e o redirecionamento.",
         "login_no_user": "Um login foi bem-sucedido, mas o campo de nome de usuário estava ausente ou tinha mais de um valor.",
         "login_no_session": "Um login foi bem-sucedido, mas o cookie de sessão não foi encontrado."
-      }
+      },
+      "empty": "Nenhum login ainda. Adicione um se o seu aplicativo tiver um formulário de login próprio.",
+      "usedBy": "Usado por",
+      "inUse": "Ainda há regras que usam este login: {{names}}. Altere-as ou exclua-as primeiro.",
+      "noUsername": "sem campo de nome de usuário"
     },
     "sources": {
       "param": "Campo de consulta, formulário ou cookie",
@@ -2350,6 +2420,11 @@
       "log": "Registrar",
       "challenge": "Desafio",
       "block": "Bloquear"
+    },
+    "actionHints": {
+      "log": "A requisição passa e aparece em “Ocorrências recentes”.",
+      "challenge": "Mostra uma página de CAPTCHA. Quem já resolveu um CAPTCHA passa, mesmo para registros de outra pessoa. Somente Bloquear protege os registros.",
+      "block": "Recusa a requisição."
     },
     "reasons": {
       "mismatch": "Não pertence a este usuário",
@@ -2370,24 +2445,33 @@
       "capture_off": "A isenção usa dados que não estão sendo capturados, portanto nunca se aplica: {{items}}",
       "login_not_seen": "Nenhum login completo visto ainda em: {{items}}. Até lá, esta regra trata todos como não conectados."
     },
+    "errors": {
+      "login": "Escolha pelo menos um login.",
+      "limit": "Defina pelo menos um limite: IDs diferentes ou IDs recusados.",
+      "refusal": "Diga como o coreX reconhece uma recusa: por status, redirecionamento ou texto.",
+      "statuses": "Informe os status como números separados por vírgulas, por exemplo 200, 302.",
+      "pathParam": "O caminho não tem :{{name}}. Adicione-o, por exemplo /users/:{{name}}, ou escolha outra origem para o ID.",
+      "scope": "{{label}}: escolha pelo menos um item, ou “Todos”."
+    },
     "events": {
       "title": "Ocorrências recentes",
       "rule": "Regra",
       "allRules": "Todas as regras",
       "time": "Hora",
       "user": "Usuário",
-      "object": "ID solicitado",
-      "client": "IP do cliente",
       "result": "Resultado",
       "filterUser": "Mostrar apenas este usuário",
       "repeats": "+{{count}} semelhantes",
-      "empty": "Nenhuma ocorrência registrada."
+      "empty": "Nenhuma ocorrência registrada.",
+      "about": "Requisições que violaram uma regra, mesmo que a regra apenas registre. Selecione um usuário para ver somente as requisições dele.",
+      "reason": "Motivo",
+      "newest": "São mostradas somente as {{limit}} ocorrências mais recentes. Filtre por regra ou ação para ver as mais antigas."
     },
     "form": {
       "editTitle": "Editar {{name}}",
       "description": "Descrição",
       "path": "Caminho",
-      "pathHint": "Sem a query string. Use :name para um segmento variável e * no final para tudo o que vier abaixo, por exemplo /users/:id/orders/*.",
+      "pathHint": "Sem a query string. Use :name para um segmento variável e * no final para tudo o que vier abaixo, por exemplo /users/:id/orders/*. Você pode colar um endereço inteiro.",
       "methods": "Métodos (nenhum selecionado = todos)",
       "conditions": "Somente quando",
       "addCondition": "Adicionar condição",
@@ -2410,15 +2494,13 @@
       "exemptHint": "Expressão, como nas regras de segurança. Use para a equipe de suporte ou redes internas.",
       "ignoreCase": "Ignorar maiúsculas e minúsculas na comparação",
       "ignoreCaseHint": "Muitas aplicações aceitam qualquer combinação de maiúsculas e minúsculas no login. Com esta opção desativada, um usuário que digita Alice tem os registros de alice negados. Deixe-a desativada se a aplicação os trata como dois usuários.",
-      "actionHint": "Somente Bloquear protege os registros. Desafio mostra uma página de CAPTCHA, e quem já resolveu um CAPTCHA passa, mesmo para registros de outra pessoa.",
       "status": "Código de status",
       "listeners": "Listeners",
       "backends": "Backends",
-      "scopeHint": "Nenhum selecionado = todos.",
       "enabled": "Ativado",
       "type": "Tipo de regra",
       "loginsHint": "Qualquer um dos logins selecionados vale.",
-      "noLogins": "Adicione primeiro um login na seção Logins desta página.",
+      "noLogins": "Nenhum login ainda. Adicione o formulário de login do seu aplicativo para que o coreX conheça os usuários.",
       "missingLogin": "Quando o usuário não está conectado",
       "unavailable": "Quando o Valkey não responde",
       "unavailableHint": "Aplica-se apenas ao que este nó do coreX não viu diretamente.",
@@ -2426,7 +2508,13 @@
       "ban": "Banir o usuário por",
       "banHint": "Opcional. Mantém o usuário longe de tudo o que os listeners e backends da regra servem.",
       "rolloutHint": "Sessões iniciadas antes da aplicação da configuração contam como não conectadas. Mantenha a regra em Registrar pelo tempo em que sua aplicação mantém os usuários conectados e depois mude para Bloquear.",
-      "statusesHint": "Separados por vírgulas. O coreX não vê respostas a requisições HEAD, respostas com status 204 ou 304 nem respostas acima de 1 MB."
+      "statusesHint": "Separados por vírgulas. O coreX não vê respostas a requisições HEAD, respostas com status 204 ou 304 nem respostas acima de 1 MB.",
+      "agentDown": "Enquanto o policy agent estiver fora do ar, os listeners desta regra respondem 503, mesmo com Fail Open.",
+      "bodyHint": "Para isso, o coreX precisa ler o corpo das requisições. Os listeners então recusam corpos acima de 1 MB em todos os caminhos, a menos que sua regra WAF permita envios maiores.",
+      "bothScopes": "Aplica-se somente onde o listener e o backend correspondem.",
+      "fromAddress": "O endereço também tinha estes campos. Para que servem?",
+      "useAsId": "Verificar como ID",
+      "useAsCondition": "Somente com este valor"
     }
   },
   "captcha": {
@@ -3447,8 +3535,6 @@
     "title": "Risk Scoring",
     "addRule": "Add Rule",
     "loadBaseline": "Load Baseline Rules",
-    "noRulesYet": "No risk rules yet.",
-    "scoreBudget": "Score Budget",
     "allCategories": "All Categories",
     "categories": {
       "protocol": "Protocol",
@@ -3458,9 +3544,6 @@
       "list": "List-based",
       "trust": "Trust",
       "custom": "Custom"
-    },
-    "fieldGroups": {
-      "crowdsec": "CrowdSec"
     }
   },
   "ssllabs": {
@@ -3646,57 +3729,166 @@
   },
   "crowdsec": {
     "title": "CrowdSec",
-    "subtitle": "Use as decisões do CrowdSec como sinais em Regras de segurança e Pontuação de risco — não como bloqueios automáticos.",
+    "subtitle": "O CrowdSec sabe que endereços o atacaram a si ou a outros. Por si só não bloqueia ninguém aqui: nesta página decide o que acontece a um endereço listado.",
     "tabs": {
-      "settings": "Configurações",
-      "status": "Status",
-      "decisions": "Decisões"
+      "overview": "Visão geral",
+      "decisions": "Decisões",
+      "settings": "Definições"
     },
-    "settings": {
-      "help": "Conecte-se a uma LAPI CrowdSec externa. As decisões preenchem os campos crowdsec.* para as regras. Com uma chave de API CTI, crowdsec.score usa reputação ao vivo; caso contrário, uma pontuação sintética é derivada do tipo de decisão.",
-      "enabled": "Ativar integração CrowdSec",
-      "lapiUrl": "URL da LAPI",
-      "apiKey": "Chave de API do bouncer LAPI",
-      "tlsVerify": "Verificar certificado TLS da LAPI",
-      "scopes": "Escopos de decisão",
-      "secretConfigured": "Configurado — digite um novo valor para substituir",
-      "secretPlaceholder": "Chave de API do bouncer",
-      "ctiTitle": "CrowdSec CTI (opcional)",
-      "ctiHelp": "Com uma chave de API CTI, crowdsec.score vem da reputação CTI (em cache). Sem ela, a pontuação é sintética a partir das decisões LAPI.",
-      "ctiEnabled": "Usar reputação CTI para crowdsec.score",
-      "ctiApiKey": "Chave de API CTI",
-      "saved": "Configurações do CrowdSec salvas — Aplique a configuração para enviá-las ao agente de políticas",
-      "testLapi": "Testar LAPI",
-      "testCti": "Testar CTI",
-      "testing": "Testando…",
-      "testOk": "Conexão LAPI bem-sucedida",
-      "testFailed": "Falha na conexão LAPI",
-      "testCtiOk": "Conexão CTI bem-sucedida (pontuação de amostra {{score}})",
-      "testCtiFailed": "Falha na conexão CTI"
+    "setUp": "Configurar o CrowdSec",
+    "checkSettings": "Verificar as definições",
+    "updated": "Atualizado {{when}}",
+    "state": {
+      "off": "O CrowdSec está desativado",
+      "stillOn": "Desativado, mas ainda não aplicado",
+      "noAgent": "O policy agent não responde",
+      "unapplied": "Ainda não aplicado",
+      "connecting": "A ligar",
+      "failing": "A última atualização falhou",
+      "ok": "Ligado"
     },
-    "status": {
-      "help": "Estado de sincronização ao vivo do agente de políticas. Requer CrowdSec ativado e configuração aplicada.",
-      "enabled": "Ativado",
-      "poller": "Poller LAPI",
-      "running": "Em execução",
-      "stopped": "Parado",
-      "lastSync": "Última sincronização bem-sucedida",
-      "never": "Nunca",
-      "decisions": "Decisões ativas",
-      "cti": "CTI ativado",
-      "ctiCache": "Entradas do cache CTI",
-      "lapiError": "Erro LAPI",
-      "ctiError": "Erro CTI"
+    "stateText": {
+      "off": "Para começar, introduza o endereço do seu servidor CrowdSec e uma chave de bouncer.",
+      "stillOn": "O policy agent continua a usar o CrowdSec até aplicar a configuração.",
+      "noAgent": "Sem ele não há informação em direto. As suas definições não são afetadas.",
+      "unapplied": "O policy agent trabalha com outras definições até aplicar a configuração.",
+      "connecting": "O policy agent está a carregar as decisões pela primeira vez.",
+      "failing": "As decisões já carregadas continuam em uso até expirarem. O policy agent tenta de novo a cada 10 segundos.",
+      "ok": "O policy agent pede novas decisões a cada 10 segundos."
+    },
+    "counts": {
+      "bans": "Bloqueios",
+      "captchas": "Captchas",
+      "others": "Outras decisões",
+      "own": "Dos seus próprios servidores",
+      "shared": "De listas partilhadas"
+    },
+    "types": {
+      "ban": "Bloqueio",
+      "captcha": "Captcha",
+      "throttle": "Limitação"
+    },
+    "uses": {
+      "title": "O que acontece aos endereços listados",
+      "text": "Um pedido passa por estes passos por esta ordem. Use um deles ou combine-os.",
+      "nothing": "Ainda nada usa as decisões, por isso nenhum visitante é bloqueado por causa do CrowdSec. Escolha pelo menos um dos passos abaixo.",
+      "fieldsEmpty": "O CrowdSec está desativado, por isso o que estas regras leem dele está vazio: {{names}}",
+      "limits": "Limites de taxa que usam o CrowdSec:"
+    },
+    "xdp": {
+      "title": "Descartar no kernel (XDP)",
+      "text": "O que gasta menos recursos: os pacotes de endereços bloqueados são descartados antes de chegarem ao proxy. Nenhuma regra os pode deixar passar e não aparecem em nenhum registo.",
+      "switch": "Descartar endereços bloqueados no kernel",
+      "turnOn": "Ativar",
+      "open": "Abrir Host Defense",
+      "waiting": "A alteração tem efeito quando aplicar a configuração.",
+      "counting": "O Host Defense está no modo Monitor: os pacotes são apenas contados, não descartados. Redes bloqueadas no kernel: {{n}}.",
+      "dropping": "Redes bloqueadas no kernel: {{n}}.",
+      "skipped": "Deixadas de fora por falta de espaço ou por serem demasiado amplas: {{n}}.",
+      "problems": {
+        "unknown": "Não foi possível carregar o estado do XDP Host Defense.",
+        "realip": "Não é possível aqui: um backend lê o endereço do visitante de um cabeçalho, por isso o kernel só vê a sua CDN ou o balanceador de carga. Use antes uma regra de segurança.",
+        "off": "O XDP Host Defense está desativado, por isso nada é descartado.",
+        "modeOff": "O XDP Host Defense ignora endereços, porque o seu modo IP / CIDR está desativado.",
+        "notReady": "O XDP Host Defense não está pronto, por isso nada é descartado."
+      },
+      "notes": {
+        "noRule": "Nenhuma regra pode deixar passar um endereço bloqueado, nem mesmo uma com a ação «Permitir».",
+        "noLog": "Os pacotes descartados não aparecem em nenhum registo. O Host Defense mostra apenas quantos foram.",
+        "bansOnly": "Só os bloqueios são descartados. As decisões de captcha ficam para as suas regras de segurança."
+      },
+      "monitorFirst": "O Host Defense está no modo Monitor, por isso para já os pacotes são apenas contados. Mude para Enforce quando os números parecerem certos.",
+      "allow": "Nunca descartar estes endereços",
+      "allowHint": "Um endereço IP ou uma rede por linha. Adicione os endereços a partir dos quais gere este host. A lista também os protege de tudo o resto que o XDP descarta."
+    },
+    "risk": {
+      "title": "Somar à pontuação de risco",
+      "text": "Os endereços listados recebem pontos. Isso por si só não bloqueia ninguém: é preciso uma regra de segurança ou um limite de taxa que leia a pontuação.",
+      "add": "Adicionar regra de risco",
+      "name": "Listado pelo CrowdSec",
+      "none": "Nenhuma regra de risco usa o CrowdSec."
+    },
+    "security": {
+      "title": "Decidir numa regra de segurança",
+      "text": "Bloqueia, desafia ou redireciona, com uma entrada no registo e só nos listeners que escolher. Decide a primeira regra que corresponder, e uma regra nova vai para o fim da lista.",
+      "block": "Bloquear os bloqueios",
+      "challenge": "Desafiar decisões de captcha",
+      "none": "Nenhuma regra de segurança usa o CrowdSec.",
+      "names": {
+        "block": "Bloqueios do CrowdSec",
+        "challenge": "Captchas do CrowdSec"
+      }
     },
     "decisions": {
-      "help": "Decisões LAPI em cache disponíveis como campos crowdsec.*.",
-      "value": "Valor",
-      "scope": "Escopo",
-      "type": "Tipo",
-      "scenario": "Cenário",
+      "search": "Endereço, cenário ou origem",
+      "searchHint": "Um endereço IP completo também encontra as redes que o contêm.",
+      "type": "Decisão",
+      "allTypes": "Todas as decisões",
+      "found": "{{found}} de {{total}}",
+      "address": "Endereço",
+      "reason": "Motivo",
       "origin": "Origem",
-      "ttl": "TTL",
-      "empty": "Nenhuma decisão em cache ainda."
+      "left": "Termina em",
+      "none": "Não há decisões carregadas.",
+      "noMatch": "Nada encontrado. Se procurou um endereço, o CrowdSec não tem nada contra ele.",
+      "cut": "Só são mostradas as primeiras {{n}}. Use a pesquisa para encontrar as outras.",
+      "lift": "Para levantar uma decisão, elimine-a no seu servidor CrowdSec:"
+    },
+    "origins": {
+      "community": "Comunidade CrowdSec",
+      "list": "Lista de bloqueio",
+      "manual": "Adicionada à mão",
+      "console": "CrowdSec Console",
+      "own": "Os seus próprios servidores"
+    },
+    "settings": {
+      "server": "Servidor CrowdSec",
+      "serverText": "O policy agent carrega as decisões da Local API do seu servidor CrowdSec.",
+      "enabled": "Usar o CrowdSec",
+      "url": "Endereço da Local API",
+      "urlHint": "Tal como o policy agent o alcança, que pode ser diferente do endereço no seu computador.",
+      "key": "Chave de bouncer",
+      "keyHint": "Para criar uma, execute isto no servidor CrowdSec:",
+      "keySaved": "Guardada. Escreva para a substituir.",
+      "keyGoes": "A chave é removida ao guardar.",
+      "keepKey": "Mantê-la",
+      "tls": "Verificar o certificado",
+      "tlsHint": "Desative apenas para um certificado autoassinado numa rede em que confia.",
+      "scopes": "Decisões a carregar",
+      "ip": "Endereços individuais",
+      "range": "Redes",
+      "test": "Testar ligação",
+      "testing": "A testar…",
+      "testOk": "O servidor responde e aceita a chave.",
+      "saved": "Guardado. Aplique a configuração para usar as novas definições."
+    },
+    "reputation": {
+      "title": "Consultas de reputação",
+      "text": "Pergunta ao CrowdSec pela reputação dos seus visitantes e usa-a como crowdsec.score, também para endereços sem decisão. Sem consultas, a decisão define a pontuação: 80 para um bloqueio, 50 para um captcha, 25 para uma limitação.",
+      "enabled": "Consultar visitantes",
+      "privacy": "Envia o endereço de cada visitante ao CrowdSec (cti.api.crowdsec.net). Verifique a sua política de privacidade e se a sua quota é suficiente. As respostas são lembradas durante uma hora.",
+      "key": "Chave da API CTI",
+      "keyHint": "Da sua conta na CrowdSec Console.",
+      "test": "Testar chave",
+      "testOk": "O CrowdSec aceita a chave.",
+      "remembered": "As consultas de reputação estão ativadas. Endereços lembrados: {{n}}.",
+      "failed": "A última consulta de reputação falhou: {{error}}"
+    },
+    "problems": {
+      "url": "Introduza um endereço como http://crowdsec:8080.",
+      "keyMissing": "Introduza primeiro uma chave.",
+      "keyAgain": "Introduza a chave de novo. A guardada só é enviada para o endereço guardado.",
+      "key": "A chave foi recusada. Verifique-a ou crie uma nova.",
+      "notLapi": "Algo responde neste endereço, mas não é uma Local API do CrowdSec.",
+      "certificate": "O certificado do servidor não é de confiança.",
+      "unreachable": "O servidor não responde. Verifique o endereço e se o servidor é acessível a partir daqui.",
+      "quota": "A chave funciona, mas a sua quota está esgotada."
+    },
+    "errors": {
+      "url": "Introduza o endereço da Local API ou desative o CrowdSec.",
+      "key": "Introduza uma chave de bouncer ou desative o CrowdSec.",
+      "scopes": "Escolha pelo menos um tipo de decisão a carregar.",
+      "ctiKey": "Introduza uma chave da API CTI ou desative as consultas de reputação."
     }
   },
   "systemPolicyAgent": {

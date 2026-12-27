@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import { Settings as SettingsIcon, Users as UsersIcon, Flag, History, Table as TableIcon, Database, Activity, Shield, ShieldAlert, Bot } from 'lucide-react'
 import { Tabs } from '../components/ui'
 import SystemSettings from './SystemSettings'
@@ -17,7 +18,9 @@ type SystemTab = 'settings' | 'users' | 'features' | 'ai' | 'snapshots' | 'table
 
 export default function System() {
   const { t } = useTranslation(['pages', 'common'])
-  const [tab, setTab] = useState<SystemTab>('settings')
+  // Other pages link to a tab.
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState<SystemTab>(params.get('tab') === 'hostDefense' ? 'hostDefense' : 'settings')
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold flex items-center gap-2"><SettingsIcon className="h-5 w-5 text-primary" /> {t('pages:system.title')}</h1>

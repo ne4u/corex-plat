@@ -45,7 +45,9 @@
     "publish": "发布",
     "rollback": "回滚",
     "details": "详情",
-    "importing": "导入中..."
+    "importing": "导入中...",
+    "saveAndAdd": "保存并继续添加",
+    "duplicate": "复制"
   },
   "status": {
     "enabled": "已启用",
@@ -128,6 +130,8 @@
     "gigabytes": "GB"
   },
   "scope": {
-    "all": "全部"
+    "all": "全部",
+    "some": "仅部分",
+    "search": "搜索{{label}}"
   }
 }

@@ -1,12 +1,12 @@
 import { ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, X } from 'lucide-react'
-import { IconButton } from '../ui'
-import { Condition, Endpoint, ObjectRef, Scope, Source, Unit, UNIT_NAMES, unitOf, UNITS } from './model'
+import ScopeField from '../ScopeField'
+import { Button, IconButton } from '../ui'
+import { Condition, Endpoint, ObjectRef, Scope, Source, splitAddress, Unit, UNIT_NAMES, unitOf, UNITS, withMissing } from './model'
 
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
 const CONDITION_SOURCES: Source[] = ['param', 'query', 'form', 'cookie']
-export const TABLE = 'w-full text-sm text-start [&_th]:pe-4 [&_th]:whitespace-nowrap [&_td]:pe-4 [&_td]:py-2'
 
 export function Field({ label, htmlFor, hint, children }: { label: string; htmlFor?: string; hint?: string; children: ReactNode }) {
   return (
@@ -19,58 +19,72 @@ export function Field({ label, htmlFor, hint, children }: { label: string; htmlF
 }
 
 /** Rows of "source + name", with a value column for conditions. */
-export function RefRows<T extends ObjectRef>({ rows, sources, blank, label, addLabel, min = 0, onChange }: {
+export function RefRows<T extends ObjectRef>({ rows, sources, blank, label, addLabel, hint, params = [], min = 0, onChange }: {
   rows: T[]
   sources: Source[]
   blank: T
   label: string
   addLabel: string
+  hint?: string
+  /** Names of the variable parts of the path, to choose from. */
+  params?: string[]
   min?: number
   onChange: (rows: T[]) => void
 }) {
   const { t } = useTranslation(['pages', 'common'])
   const patch = (i: number, change: Partial<Condition>) =>
     onChange(rows.map((r, n) => (n === i ? { ...r, ...change } : r)))
+  const nameLabel = `${label}: ${t('pages:businessLogic.form.field')}`
   return (
     <fieldset className="space-y-2">
       <legend className="label">{label}</legend>
       {rows.map((row, i) => (
-        <div key={i} className="flex items-center gap-2">
-          <select
-            className="input !w-52 shrink-0"
-            aria-label={`${label}: ${t('pages:businessLogic.form.source')}`}
-            value={row.source}
-            onChange={(e) => patch(i, { source: e.target.value as Source })}
-          >
-            {sources.map((s) => <option key={s} value={s}>{t(`pages:businessLogic.sources.${s}`)}</option>)}
-          </select>
-          <input
-            className="input font-mono"
-            aria-label={`${label}: ${t('pages:businessLogic.form.field')}`}
-            placeholder={t('pages:businessLogic.form.field')}
-            value={row.name}
-            required
-            onChange={(e) => patch(i, { name: e.target.value })}
-          />
-          {'value' in row && (
-            <>
-              <span className="text-muted-foreground">=</span>
+        <div key={i} className="flex items-start gap-1">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <select
+              className="input !w-auto min-w-60 flex-1"
+              aria-label={`${label}: ${t('pages:businessLogic.form.source')}`}
+              value={row.source}
+              onChange={(e) => {
+                const source = e.target.value as Source
+                patch(i, { source, ...(source === 'path' && params.length > 0 && !params.includes(row.name) && { name: params[params.length - 1] }) })
+              }}
+            >
+              {sources.map((s) => <option key={s} value={s}>{t(`pages:businessLogic.sources.${s}`)}</option>)}
+            </select>
+            {row.source === 'path' && params.includes(row.name) ? (
+              <select className="input !w-auto min-w-32 flex-1 font-mono" aria-label={nameLabel} value={row.name} onChange={(e) => patch(i, { name: e.target.value })}>
+                {params.map((name) => <option key={name}>{name}</option>)}
+              </select>
+            ) : (
               <input
-                className="input font-mono"
-                aria-label={`${label}: ${t('pages:businessLogic.form.value')}`}
-                placeholder={t('pages:businessLogic.form.value')}
-                value={String(row.value)}
+                className="input !w-auto min-w-32 flex-1 font-mono"
+                aria-label={nameLabel}
+                placeholder={t('pages:businessLogic.form.field')}
+                value={row.name}
                 required
-                onChange={(e) => patch(i, { value: e.target.value })}
+                maxLength={128}
+                onChange={(e) => patch(i, { name: e.target.value })}
               />
-            </>
+            )}
+            {'value' in row && (
+              <>
+                <span className="text-muted-foreground">=</span>
+                <input
+                  className="input !w-auto min-w-32 flex-1 font-mono"
+                  aria-label={`${label}: ${t('pages:businessLogic.form.value')}`}
+                  placeholder={t('pages:businessLogic.form.value')}
+                  value={String(row.value)}
+                  required
+                  maxLength={256}
+                  onChange={(e) => patch(i, { value: e.target.value })}
+                />
+              </>
+            )}
+          </div>
+          {rows.length > min && (
+            <IconButton icon={X} className="mt-2" aria-label={t('common:actions.remove')} onClick={() => onChange(rows.filter((_, n) => n !== i))} />
           )}
-          <IconButton
-            icon={X}
-            aria-label={t('common:actions.remove')}
-            disabled={rows.length <= min}
-            onClick={() => onChange(rows.filter((_, n) => n !== i))}
-          />
         </div>
       ))}
       {rows.length < 10 && (
@@ -78,75 +92,107 @@ export function RefRows<T extends ObjectRef>({ rows, sources, blank, label, addL
           <Plus className="h-3 w-3" /> {addLabel}
         </button>
       )}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </fieldset>
   )
 }
 
-export function ScopeSelect({ id, options, value, required, onChange }: {
-  id: string
-  options: Scope[]
-  value: number[]
-  required?: boolean
-  onChange: (ids: number[]) => void
-}) {
-  // A saved id that is gone stays listed so it can be deselected: dropping it
-  // silently could widen the rule to everything.
-  const stale = value.filter((v) => !options.some((o) => o.id === v))
+export function MethodsField({ value, onChange }: { value: string[]; onChange: (methods: string[]) => void }) {
+  const { t } = useTranslation('pages')
   return (
-    <select
-      id={id}
-      multiple
-      required={required}
-      className="input !h-24"
-      value={value.map(String)}
-      onChange={(e) => onChange(Array.from(e.target.selectedOptions).map((o) => Number(o.value)))}
-    >
-      {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-      {stale.map((v) => <option key={`stale-${v}`} value={v}>#{v}</option>)}
-    </select>
+    <fieldset>
+      <legend className="label">{t('businessLogic.form.methods')}</legend>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        {METHODS.map((m) => (
+          <label key={m} className="flex items-center gap-1.5 text-xs font-mono">
+            <input
+              type="checkbox"
+              checked={value.includes(m)}
+              onChange={(e) => onChange(e.target.checked ? [...value, m] : value.filter((x) => x !== m))}
+            />
+            {m}
+          </label>
+        ))}
+      </div>
+    </fieldset>
   )
 }
 
-/** Methods, path and conditions of a page or API call. */
-export function EndpointFields({ id, value, pathHint, conditionsHint, onChange }: {
+/** Path and conditions of a page or API call. An address copied from the browser is taken apart. */
+export function PageFields({ id, value, pathHint, conditionsHint, usedIds, onUseAsId, onPathDone, onChange }: {
   id: string
-  value: Endpoint
+  value: Pick<Endpoint, 'path' | 'conditions'>
   pathHint?: string
   conditionsHint?: string
+  /** Fields that are checked already, and what checks another one. */
+  usedIds?: string[]
+  onUseAsId?: (name: string) => void
+  /** The path was entered, and is ready to be read. */
+  onPathDone?: (path: string) => void
   onChange: (change: Partial<Endpoint>) => void
 }) {
   const { t } = useTranslation('pages')
+  const [fields, setFields] = useState<{ name: string; value: string }[]>([])
+  const left = fields.filter(({ name }) => !usedIds?.includes(name) && !value.conditions.some((c) => c.name === name))
+
+  const tidy = () => {
+    const address = splitAddress(value.path)
+    if (address.path !== value.path) {
+      onChange({ path: address.path })
+      setFields(address.fields)
+    }
+    onPathDone?.(address.path)
+  }
+
   return (
     <>
-      <Field label={t('businessLogic.form.path')} htmlFor={`${id}-path`} hint={pathHint}>
-        <input id={`${id}-path`} className="input font-mono" required value={value.path} onChange={(e) => onChange({ path: e.target.value })} />
-      </Field>
-      <fieldset>
-        <legend className="label">{t('businessLogic.form.methods')}</legend>
-        <div className="flex flex-wrap gap-x-4 gap-y-1">
-          {METHODS.map((m) => (
-            <label key={m} className="flex items-center gap-1.5 text-xs font-mono">
-              <input
-                type="checkbox"
-                checked={value.methods.includes(m)}
-                onChange={(e) => onChange({ methods: e.target.checked ? [...value.methods, m] : value.methods.filter((x) => x !== m) })}
-              />
-              {m}
-            </label>
-          ))}
-        </div>
-      </fieldset>
       <div>
-        <RefRows
-          rows={value.conditions}
-          sources={CONDITION_SOURCES}
-          blank={{ source: 'param', name: '', value: '' }}
-          label={t('businessLogic.form.conditions')}
-          addLabel={t('businessLogic.form.addCondition')}
-          onChange={(conditions) => onChange({ conditions })}
-        />
-        {conditionsHint && <p className="text-xs text-muted-foreground mt-1">{conditionsHint}</p>}
+        <Field label={t('businessLogic.form.path')} htmlFor={`${id}-path`} hint={pathHint}>
+          <input
+            id={`${id}-path`}
+            className="input font-mono"
+            dir="ltr"
+            required
+            spellCheck={false}
+            autoComplete="off"
+            value={value.path}
+            onChange={(e) => onChange({ path: e.target.value })}
+            onBlur={tidy}
+          />
+        </Field>
+        {left.length > 0 && (
+          <div role="status" className="mt-2 space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+            <p>{t('businessLogic.form.fromAddress')}</p>
+            {left.map((field) => (
+              <div key={field.name} className="flex flex-wrap items-center gap-2">
+                <code className="me-auto [overflow-wrap:anywhere]">{field.name}={field.value}</code>
+                {onUseAsId && (
+                  <Button size="sm" variant="secondary" aria-label={`${t('businessLogic.form.useAsId')}: ${field.name}`} onClick={() => onUseAsId(field.name)}>
+                    {t('businessLogic.form.useAsId')}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  aria-label={`${t('businessLogic.form.useAsCondition')}: ${field.name}`}
+                  onClick={() => onChange({ conditions: [...value.conditions, { source: 'param', ...field }] })}
+                >
+                  {t('businessLogic.form.useAsCondition')}
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
+      <RefRows
+        rows={value.conditions}
+        sources={CONDITION_SOURCES}
+        blank={{ source: 'param', name: '', value: '' }}
+        label={t('businessLogic.form.conditions')}
+        addLabel={t('businessLogic.form.addCondition')}
+        hint={conditionsHint}
+        onChange={(conditions) => onChange({ conditions })}
+      />
     </>
   )
 }
@@ -154,18 +200,101 @@ export function EndpointFields({ id, value, pathHint, conditionsHint, onChange }
 export function EndpointSummary({ methods, path, conditions }: { methods: string[] | null; path: string; conditions: Condition[] | null }) {
   const { t } = useTranslation('pages')
   return (
-    <>
+    <div className="font-mono text-xs [overflow-wrap:anywhere]">
       {!!methods?.length && <span className="text-muted-foreground">{methods.join(', ')} </span>}
-      {path}
+      <span dir="ltr">{path}</span>
       {(conditions || []).map((c, i) => (
-        <div key={i} className="text-muted-foreground">{t(`businessLogic.sources.${c.source}`)} {c.name}={c.value}</div>
+        <div key={i} className="mt-0.5 text-muted-foreground">
+          <span className="font-sans">{t('businessLogic.form.conditions')}</span> {c.name}={c.value}
+          {/* Without a word, it may be in any of the usual places. */}
+          {c.source !== 'param' && <span className="font-sans"> ({t(`businessLogic.sources.${c.source}`)})</span>}
+        </div>
       ))}
-    </>
+    </div>
+  )
+}
+
+/** The listeners and backends that a rule or login is for. */
+export function ScopeSummary({ listeners, backends, listenerIds, backendIds }: {
+  listeners: Scope[]
+  backends: Scope[]
+  listenerIds: number[] | null
+  backendIds: number[] | null
+}) {
+  const { t } = useTranslation(['pages', 'common'])
+  const names = (all: Scope[], ids: number[]) => ids.map((id) => all.find((one) => one.id === id)?.name ?? `#${id}`).join(', ')
+  return (
+    <div className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+      <div>{t('pages:businessLogic.form.listeners')}: {listenerIds?.length ? names(listeners, listenerIds) : t('common:scope.all')}</div>
+      {!!backendIds?.length && <div>{t('pages:businessLogic.form.backends')}: {names(backends, backendIds)}</div>}
+    </div>
+  )
+}
+
+/** A titled part of a dialog. */
+export function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="min-w-0 rounded-lg border border-border p-4 pt-2">
+      <legend className="px-1 text-sm font-semibold">{title}</legend>
+      <div className="space-y-4">{children}</div>
+    </fieldset>
+  )
+}
+
+/** Options that few need. They start open if one of them is in use, and what is typed never folds them up. */
+export function MoreOptions({ title, used, children }: { title: string; used: boolean; children: ReactNode }) {
+  const [open] = useState(used)
+  return (
+    <details open={open} className="rounded-lg border border-border p-4">
+      <summary className="cursor-pointer text-sm font-medium">{title}</summary>
+      <div className="mt-4 space-y-4">{children}</div>
+    </details>
+  )
+}
+
+/** Where a rule or login applies, and what that means for uploads there. */
+export function ScopeFields({ listeners, backends, value, readsBodies, onChange }: {
+  listeners: Scope[]
+  backends: Scope[]
+  value: { listener_ids: number[] | null; backend_ids: number[] | null }
+  readsBodies: boolean
+  onChange: (change: { listener_ids?: number[] | null; backend_ids?: number[] | null }) => void
+}) {
+  const { t } = useTranslation(['pages', 'common'])
+  return (
+    <Section title={t('pages:businessLogic.sections.scope')}>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <ScopeField
+          label={t('pages:businessLogic.form.listeners')}
+          options={withMissing(listeners, value.listener_ids)}
+          value={value.listener_ids}
+          onChange={(listener_ids) => onChange({ listener_ids })}
+          none={t('common:table.empty')}
+        />
+        <ScopeField
+          label={t('pages:businessLogic.form.backends')}
+          options={withMissing(backends, value.backend_ids)}
+          value={value.backend_ids}
+          onChange={(backend_ids) => onChange({ backend_ids })}
+          none={t('common:table.empty')}
+          hint={value.listener_ids && value.backend_ids ? t('pages:businessLogic.form.bothScopes') : undefined}
+        />
+      </div>
+      {readsBodies && <p className="text-xs text-muted-foreground">{t('pages:businessLogic.form.bodyHint')}</p>}
+    </Section>
   )
 }
 
 /** A number of seconds, entered in a unit that suits it. Optional means 0 may be left out. */
-export function DurationInput({ id, value, optional, onChange }: { id: string; value: number; optional?: boolean; onChange: (seconds: number) => void }) {
+export function DurationInput({ id, value, optional, min = 1, max, onChange }: {
+  id: string
+  value: number
+  optional?: boolean
+  /** Both in seconds. */
+  min?: number
+  max?: number
+  onChange: (seconds: number) => void
+}) {
   const { t } = useTranslation('pages')
   const [chosen, setChosen] = useState(() => unitOf(value))
   const unit = value % UNITS[chosen] === 0 ? chosen : unitOf(value)
@@ -175,7 +304,8 @@ export function DurationInput({ id, value, optional, onChange }: { id: string; v
         id={id}
         className="input"
         type="number"
-        min={optional ? 0 : 1}
+        min={optional ? 0 : Math.max(1, min / UNITS[unit])}
+        max={max && max / UNITS[unit]}
         step="any"
         required={!optional}
         value={value ? value / UNITS[unit] : ''}

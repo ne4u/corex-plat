@@ -2,6 +2,7 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import RiskScoring from '../RiskScoring'
 
@@ -22,8 +23,11 @@ vi.mock('../../services/api', () => {
   const list = () => vi.fn(() => Promise.resolve({ data: [] }))
   return {
     riskRules: { list: list(), create: mocks.create, validate: vi.fn(() => Promise.resolve({ data: { ok: true, error: null } })) },
-    riskRulesets: { list: vi.fn(() => Promise.resolve({ data: [{ id: 1, name: 'Default', slug: 'default', description: '' }] })) },
+    riskRulesets: { list: vi.fn(() => Promise.resolve({ data: [{ id: 1, name: 'Default', slug: 'default', description: '', enabled: true }] })) },
     listeners: { list: list() },
+    securityRules: { list: list() },
+    rateLimits: { list: list() },
+    settings: { get: vi.fn(() => Promise.resolve({ data: { value: 'true' } })) },
     securityLists: {
       network: { list: list() },
       asn: { list: list() },
@@ -32,13 +36,12 @@ vi.mock('../../services/api', () => {
       pattern: { list: list() },
     },
     getErrorDetail: () => 'error',
-    applyConfig: vi.fn(),
-    getConfigStatus: vi.fn(() => Promise.resolve({ data: false })),
+    getConfigStatus: vi.fn(() => Promise.resolve({ data: { unapplied: false } })),
   }
 })
 
 it('offers https and http for the scheme of a request', async () => {
-  render(<RiskScoring />)
+  render(<MemoryRouter><RiskScoring /></MemoryRouter>)
   const add = await screen.findByRole('button', { name: 'Add Rule' })
   await waitFor(() => expect(add).toBeEnabled())
   await userEvent.click(add)
