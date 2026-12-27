@@ -174,10 +174,9 @@ def parse_exemption(db: Session, expression: str | None) -> dict[str, Any] | Non
 
     The rules run before risk scoring and before the response exists, and a
     field that is not set yet makes ``!=`` true, so such an exemption could
-    switch the rule off for everyone. A pattern the agent cannot compile is
-    refused here because the agent would run the rule without the exemption.
+    switch the rule off for everyone. ``translate`` refuses a pattern the agent
+    cannot compile: it would run the rule without the exemption.
     """
-    from .mcp_regex import validate_rust_compatible_regex
     from .security_rules import expression_ast_is_response, parse_expression, translate
 
     if not expression or not expression.strip():
@@ -190,11 +189,6 @@ def parse_exemption(db: Session, expression: str | None) -> dict[str, Any] | Non
         raise ValueError("an exemption cannot use risk fields: these rules run before risk scoring")
     if any(f.startswith(("bola.", "sequence.")) for f in _fields(ast)):
         raise ValueError("an exemption cannot use bola or sequence fields: these rules set them")
-    for node in _nodes(ast):
-        if node.get("op") in ("~", "!~"):
-            error, _ = validate_rust_compatible_regex(str(node.get("value") or ""))
-            if error:
-                raise ValueError(f"exemption pattern {node.get('value')!r}: {error}")
     return ast
 
 

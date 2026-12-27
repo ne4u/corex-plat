@@ -27,6 +27,13 @@ describe('expression-parser', () => {
       ])
     })
 
+    it('keeps the backslashes of a pattern', () => {
+      const value = (input: string) => tokenize(input).find(t => t.type === 'VALUE')?.value
+      expect(value(String.raw`http.request.uri.path ~ "^/v\d+/.*\.php$"`)).toBe(String.raw`^/v\d+/.*\.php$`)
+      // As the builder writes it.
+      expect(value(String.raw`http.request.uri.path ~ "^/v\\d+/a\"b"`)).toBe(String.raw`^/v\d+/a"b`)
+    })
+
     it('tokenizes list references and `in` operator', () => {
       const input = 'ip.src in $network:blocklist'
       const tokens = tokenize(input)

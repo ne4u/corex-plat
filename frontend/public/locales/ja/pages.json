@@ -1357,7 +1357,8 @@
       "skipRules": "残りのルールをスキップ",
       "skipRulesRatelimit": "ルール + レート制限をスキップ",
       "skipRulesWaf": "ルール + WAFをスキップ",
-      "skipAll": "すべてスキップ (ルール + レート制限 + WAF)"
+      "skipAll": "すべてスキップ (ルール + レート制限 + WAF)",
+      "log": "記録のみ"
     },
     "modal": {
       "editTitle": "セキュリティルールを編集",

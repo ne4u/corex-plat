@@ -242,6 +242,7 @@ class TestSecurityRulesAPI:
             "skip_rules_ratelimit",
             "skip_rules_waf",
             "skip_all",
+            "log",
         ]:
             resp = client.post(
                 "/api/v1/security-rules",
@@ -252,6 +253,56 @@ class TestSecurityRulesAPI:
                 },
             )
             assert resp.status_code == 200, f"Failed for action {action}: {resp.text}"
+
+    @pytest.mark.parametrize(
+        ("expression", "action"),
+        [
+            # The agent refuses all of the configuration for such a pattern.
+            ('http.request.uri.path ~ "("', "block"),
+            ('http.request.uri.path ~ "^/(?!public)"', "block"),
+            ('http.request.uri.path ~ "${jndi"', "block"),
+            # These would never match.
+            ('ip.src = "10.0.0"', "block"),
+            ('ip.src in ["10.0.0.0/8", "office"]', "block"),
+            ("http.request.uri.path contains 5", "block"),
+            # Not known any more, or too late, when the response comes.
+            ("http.response.status_code = 404 and risk.score > 5", "block"),
+            ("http.response.status_code = 404 and auth.valid = false", "block"),
+            ("http.response.status_code = 404", "challenge"),
+        ],
+    )
+    def test_rules_that_cannot_work_are_refused(self, client, db, expression, action):
+        rule = {"name": "r", "expression": expression, "action": action}
+        resp = client.post("/api/v1/security-rules", json=rule)
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"]
+
+    @pytest.mark.parametrize(
+        "expression",
+        [
+            r'http.request.uri.path ~ "^/v\d+/[\w-]+\.php$"',
+            r'http.request.uri.path ~ "^/\p{L}+$"',
+            'http.request.uri.query["cmd"] ~ "(?i)union.+select"',
+            'http.request.uri.query["cmd"] contains "evil"',
+            "http.request.tls != true",
+            'ip.src in ["10.0.0.0/8", "2001:db8::/32", "192.0.2.1"]',
+            'http.response.status_code = 404 and http.request.uri.path starts_with "/admin"',
+        ],
+    )
+    def test_rules_that_work_are_accepted(self, client, db, expression):
+        resp = client.post("/api/v1/security-rules", json={"name": "r", "expression": expression})
+        assert resp.status_code == 200, resp.text
+
+    def test_an_old_rule_that_cannot_work_can_still_be_turned_off(self, client, db):
+        from tests.factories import make_security_rule
+
+        rule = make_security_rule(db, expression='http.request.uri.path ~ "("')
+        db.commit()
+        url = f"/api/v1/security-rules/{rule.id}"
+        # The form sends all fields.
+        same = {"name": "old", "expression": rule.expression, "action": rule.action, "enabled": False}
+        assert client.put(url, json=same).json()["enabled"] is False
+        assert client.put(url, json={**same, "action": "allow"}).status_code == 400
 
     def test_create_redirect_rule(self, client, db):
         resp = client.post(

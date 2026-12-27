@@ -449,7 +449,9 @@ them on, as they already do for API Armor and the WAF. On those
 listeners the proxy answers `413` to any body over 1 MB, on every path. If an
 app takes larger uploads, serve them from a listener without these features, or
 turn on **Allow uploads over 1 MB** in the listener's WAF rule. Larger uploads
-are then refused only where one of these rules has to read the whole body.
+are then refused only where one of these rules has to read the whole body. A
+security rule that skips the WAF (**Skip rules + WAF**, **Skip all** or
+**Allow**) lets them pass as well, for the requests that it matches.
 A login with a username field and a rule for IDs that were shown have the same
 effect on their listeners.
 

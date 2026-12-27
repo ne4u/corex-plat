@@ -46,6 +46,7 @@ const ACTIONS = [
   { value: 'skip_rules_ratelimit', labelKey: 'securityRules.actions.skipRulesRatelimit' },
   { value: 'skip_rules_waf', labelKey: 'securityRules.actions.skipRulesWaf' },
   { value: 'skip_all', labelKey: 'securityRules.actions.skipAll' },
+  { value: 'log', labelKey: 'securityRules.actions.log' },
 ] as const
 
 export default function SecurityRules() {
@@ -416,6 +417,7 @@ export default function SecurityRules() {
                   value={form.redirect_url}
                   onChange={e => setForm({ ...form, redirect_url: e.target.value })}
                   placeholder="https://example.com/blocked"
+                  required
                 />
               </div>
               <div>

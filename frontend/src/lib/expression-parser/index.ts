@@ -72,7 +72,9 @@ export function tokenize(input: string): Token[] {
       pos++ // Skip opening quote
       let value = ''
       while (pos < len && input[pos] !== quote) {
-        if (input[pos] === '\\' && pos + 1 < len) {
+        // Before anything else a backslash stands for itself, so that a
+        // pattern such as "\d+\.php" is what it looks like.
+        if (input[pos] === '\\' && pos + 1 < len && '\\"\''.includes(input[pos + 1])) {
           pos++
           value += input[pos]
         } else {

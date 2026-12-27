@@ -139,6 +139,8 @@ pub struct Lists {
     ja4s: HashMap<String, HashSet<String>>,
     ja4ts: HashMap<String, HashSet<String>>,
     patterns: HashMap<String, RegexSet>,
+    /// Those of them that only a path as the client wrote it can match.
+    raw_path_patterns: HashMap<String, RegexSet>,
 }
 
 impl Lists {
@@ -150,6 +152,7 @@ impl Lists {
             ja4s: HashMap::new(),
             ja4ts: HashMap::new(),
             patterns: HashMap::new(),
+            raw_path_patterns: HashMap::new(),
         };
         for (key, cfg) in &bundle.lists {
             let name = cfg.name.as_ref().unwrap_or(key);
@@ -201,6 +204,11 @@ impl Lists {
                             false
                         }
                     });
+                    let valid: Vec<&String> = valid.collect();
+                    let raw = valid.iter().filter(|e| crate::modules::rules::wants_raw_path(true, e));
+                    if let Some(set) = RegexSet::new(raw).ok().filter(|set| !set.is_empty()) {
+                        out.raw_path_patterns.insert(name.clone(), set);
+                    }
                     match RegexSet::new(valid) {
                         Ok(set) => {
                             out.patterns.insert(name.clone(), set);
@@ -240,6 +248,12 @@ impl Lists {
 
     pub fn pattern_in(&self, list: &str, value: &str) -> bool {
         self.patterns.get(list).is_some_and(|set| set.is_match(value))
+    }
+
+    /// Whether a pattern of the list that is about escapes or dot segments
+    /// (`\.\./`, `%2e`) matches the path as the client wrote it.
+    pub fn raw_path_pattern_in(&self, list: &str, path: &str) -> bool {
+        self.raw_path_patterns.get(list).is_some_and(|set| set.is_match(path))
     }
 }
 

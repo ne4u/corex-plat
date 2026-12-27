@@ -562,6 +562,8 @@ pub enum RuleAction {
     SkipRulesRatelimit,
     SkipRulesWaf,
     SkipAll,
+    /// Only record the match and go on with the next rule.
+    Log,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -320,4 +320,24 @@ mod tests {
         assert_eq!(geo.region_code(&ip), None);
         assert_eq!(geo.city_name(&ip), None);
     }
+
+    /// The response has no `Accept-Language`: every visitor was a mismatch.
+    #[test]
+    fn a_response_rule_compares_the_language_of_the_request() {
+        use crate::modules::{lists::Lists, rules::{PreparedAst, RuleCtx}};
+        let geo = GeoIp { country: db(json!({"country": {"iso_code": "DE"}})), ..GeoIp::load(&Default::default()) };
+        let lists = Lists::load(&Default::default());
+        let ctx = RuleCtx {
+            lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None,
+            gov: None, logic: Default::default(),
+        };
+        let rule = PreparedAst::compile(&json!({"type": "bool_field", "field": "http.request.geo_lang_mismatch"})).unwrap();
+        for (language, mismatch) in [("de-DE", false), ("fr-FR", true)] {
+            let mut response = xngin_rs::Request::default();
+            response.fields.insert("src-ip".into(), xngin_rs::Value::Str("1.2.3.4".into()));
+            let sent = vec![("Accept-Language".into(), xngin_rs::Value::Str(language.into()))];
+            response.fields.insert("req-headers".into(), xngin_rs::Value::Kvl(sent));
+            assert_eq!(rule.eval(&response, &ctx, true), mismatch, "{language}");
+        }
+    }
 }

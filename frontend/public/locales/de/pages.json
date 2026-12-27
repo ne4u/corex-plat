@@ -1357,7 +1357,8 @@
       "skipRules": "Verbleibende Regeln überspringen",
       "skipRulesRatelimit": "Regeln + Rate Limiting überspringen",
       "skipRulesWaf": "Regeln + WAF überspringen",
-      "skipAll": "Alle überspringen (Regeln + Rate Limit + WAF)"
+      "skipAll": "Alle überspringen (Regeln + Rate Limit + WAF)",
+      "log": "Nur protokollieren"
     },
     "modal": {
       "editTitle": "Sicherheitsregel bearbeiten",

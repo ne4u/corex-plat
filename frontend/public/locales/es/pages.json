@@ -1357,7 +1357,8 @@
       "skipRules": "Omitir reglas restantes",
       "skipRulesRatelimit": "Omitir reglas + limitación de tasa",
       "skipRulesWaf": "Omitir reglas + WAF",
-      "skipAll": "Omitir todo (reglas + limitación de tasa + WAF)"
+      "skipAll": "Omitir todo (reglas + limitación de tasa + WAF)",
+      "log": "Solo registrar"
     },
     "modal": {
       "editTitle": "Editar regla de seguridad",

@@ -110,6 +110,17 @@ def identity_record(identity: AgentIdentity) -> dict[str, Any]:
 
 
 def policy_record(policy: AgentPolicy) -> dict[str, Any]:
+    from .agent_scopes import parse_policy_expression
+    from .security_rules import agent_compiles
+
+    # What the expression means today: the saved AST can come from an older parser.
+    applies_to, action = policy.applies_to or "mcp", policy.action or "allow"
+    try:
+        ast, _ = parse_policy_expression(policy.expression, applies_to, action)
+    except ValueError:
+        ast = policy.expression_ast
+    if not agent_compiles(ast, policy.name):
+        ast = policy.expression_ast
     return {
         "id": policy.id,
         "team_id": policy.team_id,
@@ -117,9 +128,9 @@ def policy_record(policy: AgentPolicy) -> dict[str, Any]:
         "enabled": bool(policy.enabled),
         "priority": int(policy.priority or 0),
         "expression": policy.expression,
-        "expression_ast": policy.expression_ast,
-        "action": policy.action or "allow",
-        "applies_to": policy.applies_to or "mcp",
+        "expression_ast": ast,
+        "action": action,
+        "applies_to": applies_to,
         "log": bool(policy.log) and not bool(policy.no_log),
     }
 
