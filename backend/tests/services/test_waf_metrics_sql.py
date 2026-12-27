@@ -49,16 +49,14 @@ def _seed(db, n, action="deny", rule_id="1"):
 def test_get_waf_metrics_query_count_is_constant(db):
     """Query count must not grow with the number of WafMetric rows."""
     now = datetime.now(UTC)
+    # Without the cache around it, which now and then reads its own settings from the database.
+    get_waf_metrics = waf_metrics.get_waf_metrics.__wrapped__
 
     _seed(db, 5)
-    n5 = _count_queries(
-        db, lambda: waf_metrics.get_waf_metrics(db, now - timedelta(minutes=5), breakdown="action")
-    )
+    n5 = _count_queries(db, lambda: get_waf_metrics(db, now - timedelta(minutes=5), breakdown="action"))
 
     _seed(db, 45)  # 50 total
-    n50 = _count_queries(
-        db, lambda: waf_metrics.get_waf_metrics(db, now - timedelta(minutes=5), breakdown="action")
-    )
+    n50 = _count_queries(db, lambda: get_waf_metrics(db, now - timedelta(minutes=5), breakdown="action"))
 
     assert n5 == n50, f"query count grew from {n5} to {n50} (pushdown not effective)"
 
