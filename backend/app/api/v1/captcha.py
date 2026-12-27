@@ -535,12 +535,12 @@ def get_challenge_timeseries_route(
     # Bucket into hours
     buckets: dict[int, dict[str, int]] = {}
     for r in rows:
-        bucket = int(r.created_at.replace(minute=0, second=0, microsecond=0).timestamp())
+        bucket = int(r.created_at.replace(tzinfo=UTC, minute=0, second=0, microsecond=0).timestamp())
         if bucket not in buckets:
             buckets[bucket] = {"issued": 0, "solved": 0, "failed": 0}
         buckets[bucket][r.event_type] += 1
     # Fill in empty buckets
-    now_hour = int(datetime.now(UTC).replace(tzinfo=None, minute=0, second=0, microsecond=0).timestamp())
+    now_hour = int(datetime.now(UTC).replace(minute=0, second=0, microsecond=0).timestamp())
     result = []
     for i in range(hours):
         b = now_hour - (hours - 1 - i) * 3600

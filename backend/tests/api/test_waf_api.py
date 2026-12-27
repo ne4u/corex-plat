@@ -1,4 +1,5 @@
 import os
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -1136,3 +1137,26 @@ def test_waf_rule_update_rejects_invalid_rate_controls_without_committing(client
     row = next(x for x in rules if x["id"] == rid)
     assert row["rate_algorithm"] == "gcra"
     assert row["rate_consistency"] == "local"
+
+
+@pytest.mark.parametrize("zone", ["UTC", "America/Los_Angeles", "Asia/Kolkata"])
+def test_captcha_statistics_have_the_right_hours_in_any_time_zone(client, db, monkeypatch, zone):
+    from app.models.waf import ChallengeEvent
+
+    now = int(time.time())
+    for ago, kind in ((0, "issued"), (0, "solved"), (7200, "issued")):
+        at = datetime.fromtimestamp(now - ago, UTC).replace(tzinfo=None)
+        db.add(ChallengeEvent(created_at=at, rule_type="waf", rule_id=1, event_type=kind))
+    db.commit()
+    with monkeypatch.context() as server:
+        server.setenv("TZ", zone)
+        time.tzset()
+        points = client.get("/api/v1/captcha/stats/waf/1").json()
+    time.tzset()
+
+    hour = now // 3600 * 3600
+    assert len(points) == 24 and all(p["bucket"] % 3600 == 0 for p in points)
+    assert [(p["bucket"], p["issued"], p["solved"]) for p in points if p["issued"]] == [
+        (hour - 7200, 1, 0),
+        (hour, 1, 1),
+    ]
