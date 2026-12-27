@@ -1,7 +1,7 @@
 """API discovery ingest, spec diff and posture analyzer.
 
-``ApiDiscoveryIngest`` tails the policy-agent's ``api-discovery.ndjson`` (same
-rotated-tail pattern as ``ApiArmorProfiler``) and merges the deltas into
+``ApiDiscoveryIngest`` tails the policy-agent's ``api-discovery.ndjson`` (with
+``LogTail``, as ``ApiArmorProfiler`` does) and merges the deltas into
 ``api_endpoints``. ``analyze`` diffs the inventory against the enabled OpenAPI
 specs and the auth policies and maintains ``api_findings``.
 
@@ -12,9 +12,7 @@ ignores the host.
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 import threading
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -25,8 +23,8 @@ from sqlalchemy.orm import Session
 from ..core.database import SessionLocal
 from ..models.api_armor import ApiEndpoint, ApiFinding, AuthPolicy, OpenApiSpec
 from ..models.base import utcnow
-from .api_armor_profiler import read_rotated_tail
 from .api_discovery import discovery_log_path, get_discovery_settings
+from .log_tail import LogTail
 
 logger = logging.getLogger(__name__)
 
@@ -213,12 +211,10 @@ class ApiDiscoveryIngest:
         self.sample_interval = sample_interval
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
-        self._offset = 0
-        self._inode = 0
         self._dirty = False
         self._last_analyze = 0.0
         self._last_prune = 0.0
-        self._load_offset()
+        self._tail = LogTail(self.log_path, self.log_path + ".ingest.offset", self._save, self._stop_event.is_set)
 
     # -- lifecycle --------------------------------------------------------
     def start(self) -> None:
@@ -276,78 +272,16 @@ class ApiDiscoveryIngest:
         finally:
             db.close()
 
-    # -- offset persistence ----------------------------------------------
-    def _state_path(self) -> str:
-        return self.log_path + ".ingest.offset"
-
-    def _load_offset(self) -> None:
-        try:
-            with open(self._state_path()) as handle:
-                data = json.load(handle)
-            self._offset = int(data.get("offset", 0))
-            self._inode = int(data.get("inode", 0))
-        except OSError, ValueError, TypeError:
-            self._offset = 0
-            self._inode = 0
-
-    def _save_offset(self, inode: int) -> None:
-        tmp = self._state_path() + ".tmp"
-        with open(tmp, "w") as handle:
-            handle.write(json.dumps({"offset": self._offset, "inode": inode}))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, self._state_path())
-
     # -- tailing -----------------------------------------------------------
     def _process_new_lines(self) -> int:
-        if not os.path.exists(self.log_path):
-            return 0
-        try:
-            stat = os.stat(self.log_path)
-        except OSError:
-            return 0
-        rotated: list[dict] = []
-        if self._inode and stat.st_ino != self._inode:
-            rotated = read_rotated_tail(self.log_path, self._inode, self._offset)
-            self._offset = 0
-        if stat.st_size < self._offset:
-            self._offset = 0
-        if stat.st_size == self._offset and not rotated:
-            return 0
-        entries: list[dict] = list(rotated)
-        try:
-            with open(self.log_path) as handle:
-                handle.seek(self._offset)
-                for line in handle:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entries.append(json.loads(line))
-                    except ValueError:
-                        continue
-                self._offset = handle.tell()
-        except OSError as exc:
-            logger.error("Error reading discovery log: %s", exc)
-            return 0
-        if entries:
-            db = SessionLocal()
-            try:
-                for entry in entries:
-                    ingest_discovery_entry(db, entry)
-                db.commit()
-            except Exception as exc:
-                logger.error("Error processing discovery batch: %s", exc)
-                db.rollback()
-                return 0
-            finally:
-                db.close()
-        try:
-            self._save_offset(stat.st_ino)
-            self._inode = stat.st_ino
-        except OSError as exc:
-            logger.error("Error persisting discovery offset: %s", exc)
-        return len(entries)
+        return self._tail.drain()
+
+    @staticmethod
+    def _save(entries: list[dict[str, Any]]) -> None:
+        with SessionLocal() as db:
+            for entry in entries:
+                ingest_discovery_entry(db, entry)
+            db.commit()
 
 
 _ingest: ApiDiscoveryIngest | None = None

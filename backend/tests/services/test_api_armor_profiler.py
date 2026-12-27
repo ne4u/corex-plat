@@ -235,7 +235,7 @@ def test_profiler_handles_log_rotation(db):
         profiler = ApiArmorProfiler(log_path=log_path, sample_interval=0.1)
         # Process the first line
         profiler._process_new_lines()
-        assert profiler._offset > 0
+        assert profiler._tail.offset > 0
 
         # Simulate log rotation — truncate and write a shorter line
         with open(log_path, "w") as f:

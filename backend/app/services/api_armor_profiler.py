@@ -32,6 +32,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.api_armor import ApiAnomaly, ApiProfile
+from .log_tail import LogTail
 from .settings import get_setting
 
 logger = logging.getLogger(__name__)
@@ -108,10 +109,8 @@ class ApiArmorProfiler:
         self.sample_interval = sample_interval
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
-        self._offset = 0  # byte offset in the log file
-        self._inode = 0
         self._last_prune_at = 0.0  # throttle DB prune to once per hour
-        self._load_offset()
+        self._tail = LogTail(self.log_path, self.log_path + ".profiler.offset", self._save, self._stop_event.is_set)
 
     def start(self) -> None:
         """Start the profiler background thread."""
@@ -161,122 +160,17 @@ class ApiArmorProfiler:
         finally:
             db.close()
 
-    def _state_path(self) -> str:
-        return self.log_path + ".profiler.offset"
-
-    def _load_offset(self) -> None:
-        try:
-            with open(self._state_path()) as handle:
-                data = json.load(handle)
-            self._offset = int(data.get("offset", 0))
-            self._inode = int(data.get("inode", 0))
-        except OSError, ValueError, TypeError, json.JSONDecodeError:
-            self._offset = 0
-            self._inode = 0
-
-    def _save_offset(self, inode: int) -> None:
-        payload = json.dumps({"offset": self._offset, "inode": inode})
-        tmp = self._state_path() + ".tmp"
-        with open(tmp, "w") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, self._state_path())
-
     def _process_new_lines(self) -> int:
-        """Read new lines from the log file and process them in one transaction.
+        """Learn from the new lines of the log. Returns how many there were."""
+        return self._tail.drain()
 
-        Returns the number of lines processed.
-        """
-        if not os.path.exists(self.log_path):
-            return 0
-
-        try:
-            stat = os.stat(self.log_path)
-        except OSError:
-            return 0
-
-        rotated_entries: list[dict] = []
-        switched = False
-        if self._inode and stat.st_ino != self._inode:
-            rotated_entries = read_rotated_tail(self.log_path, self._inode, self._offset)
-            self._offset = 0
-            switched = True
-        if stat.st_size < self._offset:
-            self._offset = 0
-        if stat.st_size == self._offset and not rotated_entries:
-            if switched:
-                self._inode = stat.st_ino
-                try:
-                    self._save_offset(stat.st_ino)
-                except OSError as exc:
-                    logger.error("Error persisting profiling offset: %s", exc)
-            return 0
-
-        entries: list[dict] = list(rotated_entries)
-        try:
-            with open(self.log_path) as handle:
-                handle.seek(self._offset)
-                for line in handle:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entries.append(json.loads(line))
-                    except (json.JSONDecodeError, KeyError) as exc:
-                        logger.debug("Skipping malformed profiling log line: %s", exc)
-                self._offset = handle.tell()
-        except OSError as exc:
-            logger.error("Error reading profiling log: %s", exc)
-            return 0
-
-        if entries:
-            db = SessionLocal()
-            try:
-                for entry in entries:
-                    ingest_profiling_entry(db, entry)
-                drop_oldest_anomalies(db)
-                db.commit()
-            except Exception as exc:
-                logger.error("Error processing profiling batch: %s", exc)
-                db.rollback()
-                return 0
-            finally:
-                db.close()
-        try:
-            self._save_offset(stat.st_ino)
-            self._inode = stat.st_ino
-        except OSError as exc:
-            logger.error("Error persisting profiling offset: %s", exc)
-        return len(entries)
-
-
-def read_rotated_tail(log_path: str, inode: int, offset: int) -> list[dict]:
-    """Read samples left in ``log_path.1`` after the active log was renamed."""
-    rotated = log_path + ".1"
-    if inode <= 0 or not os.path.exists(rotated):
-        return []
-    try:
-        stat = os.stat(rotated)
-    except OSError:
-        return []
-    if stat.st_ino != inode or stat.st_size <= offset:
-        return []
-    rows: list[dict] = []
-    try:
-        with open(rotated) as handle:
-            handle.seek(offset)
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError, KeyError:
-                    continue
-    except OSError:
-        return rows
-    return rows
+    @staticmethod
+    def _save(entries: list[dict[str, Any]]) -> None:
+        with SessionLocal() as db:
+            for entry in entries:
+                ingest_profiling_entry(db, entry)
+            drop_oldest_anomalies(db)
+            db.commit()
 
 
 def ingest_profiling_entry(db: Session, entry: dict) -> None:
