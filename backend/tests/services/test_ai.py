@@ -687,6 +687,82 @@ async def test_chat_meta_tools_when_catalog_is_large():
     assert events[-1]["status"] == "complete"
 
 
+def _app_tool(name, read_only, properties, required):
+    return {
+        "name": name,
+        "description": name,
+        "inputSchema": {"type": "object", "properties": properties, "required": required},
+        "annotations": {"readOnlyHint": read_only},
+    }
+
+
+GET_APP = _app_tool("get_fcgi_app", True, {"fid": {"type": "integer"}}, ["fid"])
+UPDATE_APP = _app_tool(
+    "update_fcgi_app", False, {"fid": {"type": "integer"}, "body": {"type": "object"}}, ["fid", "body"]
+)
+GET_MEMBER = _app_tool(
+    "get_member", True, {"sid": {"type": "integer"}, "mid": {"type": "integer"}}, ["sid", "mid"]
+)
+
+
+def _tool_messages(events):
+    return [e["message"] for e in events if e["type"] == "message" and e["message"]["role"] == "tool"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meta", [True, False])
+async def test_chat_plain_id_reaches_the_id_argument_of_the_tool(meta):
+    filler = [_app_tool(f"list_thing_{i}", True, {}, []) for i in range(chat_mod.DIRECT_TOOL_LIMIT if meta else 0)]
+    call = _tc("c1", "call_tool", {"name": "get_fcgi_app", "arguments": {"id": 1}}) if meta else _tc("c1", "get_fcgi_app", {"id": 1})
+    session, mcp = _session(tools=[GET_APP, *filler], turns=[[call]])
+    events = await _run(session, [{"role": "user", "content": "show app 1"}])
+    assert session.meta is meta
+    assert mcp.calls == [("get_fcgi_app", {"fid": 1})]
+    assert not _tool_messages(events)[0]["is_error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_asks_approval_for_the_corrected_id():
+    session, _ = _session(tools=[UPDATE_APP], turns=[[_tc("c1", "update_fcgi_app", {"id": 1, "body": {"name": "a"}})]])
+    events = await _run(session, [{"role": "user", "content": "rename app 1"}])
+    pending = next(e for e in events if e["type"] == "confirm_required")
+    assert pending["arguments"] == {"fid": 1, "body": {"name": "a"}}
+
+
+@pytest.mark.asyncio
+async def test_chat_never_asks_approval_for_a_call_without_its_required_arguments():
+    session, mcp = _session(tools=[UPDATE_APP], turns=[[_tc("c1", "update_fcgi_app", {"id": 1, "name": "a"})]])
+    events = await _run(session, [{"role": "user", "content": "rename app 1"}])
+    assert not any(e["type"] == "confirm_required" for e in events)
+    assert mcp.calls == []
+    msg = _tool_messages(events)[0]
+    assert msg["is_error"] and "missing required argument: body." in msg["content"]
+    assert "fid (integer, required), body (object, required)" in msg["content"]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ({"id": 5}, {"id": 5}),  # two IDs are missing: it could mean either
+        ({"sid": 3, "id": 5}, {"sid": 3, "mid": 5}),
+        ({"sid": 3, "mid": 5, "id": 9}, {"sid": 3, "mid": 5, "id": 9}),
+        ({"id": 5, "sid": 3, "mid": None}, {"mid": 5, "sid": 3}),
+    ],
+)
+def test_plain_id_is_moved_only_when_it_can_mean_one_thing(args, expected):
+    assert chat_mod._name_the_id(GET_MEMBER, args) == expected
+
+
+def test_plain_id_stays_when_the_tool_has_that_argument():
+    tool = _app_tool("t", True, {"id": {"type": "integer"}, "fid": {"type": "integer"}}, ["fid"])
+    assert chat_mod._name_the_id(tool, {"id": 1}) == {"id": 1}
+
+
+def test_tool_search_shows_the_arguments():
+    hit = chat_mod._search([GET_APP], "fcgi app", 5)[0]
+    assert hit["arguments"] == "fid (integer, required)"
+
+
 @pytest.mark.asyncio
 async def test_chat_provider_error_is_reported():
     class Boom:

@@ -1293,6 +1293,22 @@ async def test_tool_search_finds_the_tool_for_everyday_words(openapi_spec, query
     assert wanted in hits, hits
 
 
+@pytest.mark.asyncio
+async def test_chat_accepts_a_plain_id_for_every_tool_with_one_id(openapi_spec):
+    import tools as mcp_tools
+    from app.services.ai.chat import _name_the_id
+
+    catalog = await mcp_tools.discover_tools(spec=openapi_spec, scope="write")
+    checked = 0
+    for tool in catalog:
+        ids = [k for k in tool["inputSchema"]["required"] if k.endswith("id")]
+        if len(ids) == 1 and "id" not in tool["inputSchema"]["properties"]:
+            assert ids[0] in tool["_path_params"], tool["name"]
+            assert _name_the_id(tool, {"id": 1}) == {ids[0]: 1}, tool["name"]
+            checked += 1
+    assert checked > 100
+
+
 def test_whole_guide_reaches_the_chat():
     import prompts as mcp_prompts
     from app.services.ai.chat import GUIDE_MAX_CHARS
