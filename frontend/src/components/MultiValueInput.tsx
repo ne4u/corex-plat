@@ -20,6 +20,8 @@ interface MultiValueInputProps {
   max?: number
   loading?: boolean
   id?: string
+  /** Enter, with nothing typed. */
+  onEnter?: () => void
 }
 
 function splitCsv(value: string): string[] {
@@ -38,11 +40,14 @@ export default function MultiValueInput({
   max,
   loading,
   id,
+  onEnter,
 }: MultiValueInputProps) {
   const { t } = useTranslation(['pages'])
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
   const [highlighted, setHighlighted] = useState(0)
+  // Moved to with the arrow keys, and not only the first one of the list.
+  const [chosen, setChosen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -62,6 +67,7 @@ export default function MultiValueInput({
 
   useEffect(() => {
     setHighlighted(0)
+    setChosen(false)
   }, [filtered])
 
   useEffect(() => {
@@ -94,24 +100,33 @@ export default function MultiValueInput({
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    // The list stays open after a pick. The next Enter or Tab must not take the first of the others, too.
+    const option = isOpen && (query.trim() || chosen) ? filtered[highlighted] : undefined
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       if (!isOpen) setIsOpen(true)
+      setChosen(true)
       setHighlighted(i => Math.min(i + 1, filtered.length - 1))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
+      setChosen(true)
       setHighlighted(i => Math.max(i - 1, 0))
     } else if (e.key === 'Enter' || e.key === ',') {
       e.preventDefault()
-      if (isOpen && filtered[highlighted]) {
-        commit(filtered[highlighted].value)
+      if (option) {
+        commit(option.value)
+      } else if (e.key === 'Enter' && !query.trim()) {
+        setIsOpen(false)
+        onEnter?.()
       } else if (allowCustom) {
         commit(query)
       }
     } else if (e.key === 'Tab') {
-      if (isOpen && filtered[highlighted]) {
+      if (option) {
         e.preventDefault()
-        commit(filtered[highlighted].value)
+        commit(option.value)
+      } else {
+        setIsOpen(false)
       }
     } else if (e.key === 'Escape') {
       if (isOpen) e.preventDefault() // Only the list closes, not a dialog around it.

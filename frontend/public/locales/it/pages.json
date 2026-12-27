@@ -2059,25 +2059,16 @@
       "catalog": "Catalogo feed"
     },
     "addList": "Aggiungi Lista",
-    "addEntry": "Aggiungi Voce",
     "addFeed": "Aggiungi Feed",
     "tableHeaders": {
       "name": "Nome",
-      "description": "Descrizione",
       "entries": "Voci",
       "lastUpdated": "Ultimo Aggiornamento",
       "note": "Nota",
-      "type": "Tipo",
-      "url": "URL",
-      "intervalHours": "Intervallo (h)",
-      "enabled": "Abilitato",
-      "error": "Errore"
+      "enabled": "Abilitato"
     },
-    "selectList": "Seleziona una lista",
-    "selectListToView": "Seleziona una lista per visualizzarne le voci.",
     "noListsYet": "Nessuna lista ancora.",
     "noEntriesYet": "Nessuna voce ancora.",
-    "loading": "Caricamento...",
     "valueLabels": {
       "network": "IP / CIDR",
       "asn": "ASN",
@@ -2089,18 +2080,13 @@
       "editTitle": "Modifica Lista",
       "addTitle": "Aggiungi Lista",
       "name": "Nome",
-      "description": "Descrizione",
-      "save": "Salva"
+      "description": "Descrizione"
     },
     "entryModal": {
-      "editTitle": "Modifica Voce",
-      "addTitle": "Aggiungi Voce",
       "searchCountry": "Cerca paese...",
-      "note": "Nota",
-      "save": "Salva"
+      "note": "Nota"
     },
     "confirmDeleteList": "Eliminare la lista \"{{name}}\"? Questo elimina anche tutte le sue voci.",
-    "confirmDeleteEntry": "Eliminare la voce \"{{value}}\"?",
     "feeds": {
       "title": "Feed dinamici",
       "editTitle": "Modifica Feed",
@@ -2117,16 +2103,10 @@
       "description": "Descrizione",
       "enabled": "Abilitato",
       "autoApply": "Applica automaticamente",
-      "save": "Salva",
-      "noFeedsYet": "Nessun feed dinamico ancora.",
-      "noEntriesInList": "Nessuna voce in questa lista.",
-      "entriesTitle": "Voci: {{name}}",
-      "entriesTitleDefault": "Voci",
-      "confirmDeleteFeed": "Eliminare il feed \"{{name}}\"?\n\nFai clic su OK per eliminare anche la lista di destinazione e le sue voci, o Annulla per mantenere la lista."
+      "noFeedsYet": "Nessun feed dinamico ancora."
     },
     "catalog": {
       "managed": "Gestito",
-      "lastAttempt": "Ultimo tentativo",
       "nextAttempt": "Prossimo tentativo",
       "failures": "{{n}} errori consecutivi",
       "readOnlySource": "La sorgente è gestita dal catalogo feed. Elimina il feed e creane uno tuo per personalizzarlo.",
@@ -2175,98 +2155,63 @@
   },
   "apiArmor": {
     "title": "API Armor",
-    "description": "Analisi delle query GraphQL, validazione dello schema JSON, validazione dell'autenticazione JWT/API-key, profilazione comportamentale multidimensionale e limitazione di frequenza per endpoint.",
+    "noFingerprints": "API Armor richiede che HTTP Request Fingerprinting sia abilitato. Abilitalo prima in Opzioni globali.",
     "tabs": {
-      "settings": "Impostazioni",
-      "presets": "Regole Predefinite",
-      "specs": "Specifiche OpenAPI",
       "schemas": "Schemi",
       "auth": "Policy di Auth",
-      "keys": "Liste di API Key",
-      "profiles": "Profili",
-      "anomalies": "Anomalie"
-    },
-    "settings": {
-      "enableApiArmor": "Abilita API Armor",
-      "enableSchemaLearning": "Abilita apprendimento schema dal traffico",
-      "enableProfileLearning": "Abilita apprendimento profilo comportamentale",
-      "maxBodyBytes": "Byte Massimi Corpo",
-      "profileRetentionDays": "Conservazione Profilo (giorni)",
-      "saveSettings": "Salva Impostazioni",
-      "saving": "Salvataggio...",
-      "settingsSaved": "Impostazioni salvate.",
-      "failedToLoadSettings": "Caricamento impostazioni fallito",
-      "failedToSaveSettings": "Salvataggio impostazioni fallito.",
-      "requiresReqFp": "API Armor richiede che HTTP Request Fingerprinting sia abilitato. Abilitalo prima in Opzioni globali.",
-      "scope": "Ambito",
-      "scopeListener": "Per Listener (opzione per listener)",
-      "scopeBackend": "Per Backend (tutto il traffico ai backend selezionati)",
-      "scopePath": "Per Backend + Percorso (backend selezionati, pattern di percorso opzionali)",
-      "backendIds": "Backend Protetti",
-      "pathPatterns": "Pattern Regex Percorso",
-      "pathPatternsPlaceholder": "^/api/v1/.*\n^/graphql$"
-    },
-    "presets": {
-      "title": "Regole di Sicurezza Predefinite",
-      "applyAllPresets": "Applica Tutti i Preset",
-      "appliedRules": "{{count}} regole applicate.",
-      "failedToLoadPresets": "Caricamento preset fallito",
-      "failedToApplyPresets": "Applicazione preset fallita."
+      "behavior": "Profili",
+      "rules": "Regole Predefinite",
+      "settings": "Impostazioni"
     },
     "specs": {
       "title": "Specifiche OpenAPI",
-      "importSpec": "Importa Specifica",
-      "specName": "Nome specifica",
-      "pasteSpec": "Incolla OpenAPI JSON/YAML qui...",
-      "import": "Importa",
-      "delete": "Elimina",
-      "noSpecs": "Nessuna specifica caricata ancora.",
-      "specImported": "Specifica importata con successo.",
-      "failedToLoadSpecs": "Caricamento specifiche fallito",
-      "failedToImportSpec": "Importazione specifica fallita.",
-      "schemasCount": "v{{version}} • {{count}} schemi"
+      "import": "Importa Specifica",
+      "none": "Nessuna specifica caricata ancora.",
+      "paste": "Incolla OpenAPI JSON/YAML qui..."
     },
     "schemas": {
       "title": "Schemi API",
-      "noSchemas": "Nessuno schema definito.",
-      "schemaJson": "Schema JSON",
-      "samples": "{{count}} campioni",
-      "delete": "Elimina",
-      "deleteAll": "Elimina appresi",
-      "confirmDelete": "Eliminare {{method}} {{path}}? Il prossimo Apply lo rimuove dal bundle generato. Il traffico corrispondente lo riapprende.",
-      "confirmDeleteAll": "Eliminare tutti i {{count}} schemi appresi? Gli schemi OpenAPI restano. Il prossimo Apply li rimuove dal bundle generato. Il traffico corrispondente li riapprende.",
-      "deleted": "Eliminati {{count}} schemi appresi.",
-      "failedToDelete": "Eliminazione dello schema non riuscita."
+      "learned": "Appreso",
+      "json": "Schema JSON",
+      "deleteAll": "Elimina appresi"
     },
     "auth": {
       "title": "Policy di Auth",
-      "noPolicies": "Nessuna policy di auth configurata.",
-      "type": "Tipo",
-      "algorithm": "Algoritmo",
+      "none": "Nessuna policy di auth configurata.",
       "onFailure": "In caso di fallimento",
       "issuer": "Emittente",
-      "jwtCookie": "Cookie che può contenere il token (facoltativo)",
-      "jwtCookieHint": "Per le app web che conservano il JWT in un cookie. L'header Authorization resta accettato; se vengono inviati entrambi e sono diversi, l'autenticazione fallisce."
+      "algorithm": "Algoritmo",
+      "cookie": "Cookie che può contenere il token (facoltativo)",
+      "cookieHint": "Per le app web che conservano il JWT in un cookie. L'header Authorization resta accettato; se vengono inviati entrambi e sono diversi, l'autenticazione fallisce."
     },
     "keys": {
       "title": "Liste di API Key",
-      "noLists": "Nessuna lista di API key configurata.",
-      "keysCount": "{{count}} chiavi"
+      "none": "Nessuna lista di API key configurata."
     },
     "profiles": {
       "title": "Profili Comportamentali",
-      "noProfiles": "Nessun profilo appreso ancora.",
       "learned": "Appreso",
       "learning": "Apprendimento",
-      "samples": "{{count}} campioni",
-      "dimensions": "Dimensioni: {{dims}}"
+      "none": "Nessun profilo appreso ancora."
     },
     "anomalies": {
-      "title": "Anomalie Rilevate",
-      "clearAll": "Cancella Tutte",
-      "noAnomalies": "Nessuna anomalia rilevata.",
-      "observed": "Osservato:",
-      "ip": "IP:"
+      "title": "Anomalie",
+      "none": "Nessuna anomalia rilevata.",
+      "clear": "Cancella Tutte"
+    },
+    "presets": {
+      "title": "Regole di Sicurezza Predefinite"
+    },
+    "settings": {
+      "title": "Impostazioni",
+      "enabled": "Abilita API Armor",
+      "maxBody": "Byte Massimi Corpo",
+      "scope": "Ambito",
+      "patterns": "Pattern Regex Percorso",
+      "learning": "Apprendimento",
+      "schemas": "Abilita apprendimento schema dal traffico",
+      "profiles": "Abilita apprendimento profilo comportamentale",
+      "profileRetention": "Conservazione Profilo (giorni)"
     }
   },
   "businessLogic": {

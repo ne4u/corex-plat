@@ -11,7 +11,7 @@ import json
 import os
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -46,6 +46,20 @@ def safe_filename(name: str) -> str:
 
 _ASN_RE = re.compile(r"^(?:AS)?(\d+)$", re.IGNORECASE)
 _MAX_ASN = 4294967295
+_LIST_NAME_RE = re.compile(r"[A-Za-z0-9_.:-]+")
+
+
+def validate_list_name(name: str) -> str:
+    """Return a name for a list that conditions can refer to as ``$type:name``."""
+    name = name.strip()
+    if not name:
+        raise ValueError("Enter a name for the list.")
+    if not _LIST_NAME_RE.fullmatch(name):
+        raise ValueError(
+            f"Invalid list name {name!r}: use only plain letters, digits and _ . : - and no spaces. "
+            "Rules could not use the list otherwise."
+        )
+    return name
 
 
 def validate_network_value(value: str) -> str:
@@ -875,8 +889,21 @@ def write_security_list_files(db: Session) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# "In use" reference detection (for delete protection)
+# What uses a list: it cannot be deleted then, and a new name goes there too
 # ---------------------------------------------------------------------------
+
+# Conditions name a list as ``$type:name``. The policy agent knows some types by
+# a second name, which agent policies can hold: nothing checks it there.
+_LIST_TYPE_NAMES = {"network": ("network", "ip"), "geo": ("geo", "country"), "ja4": ("ja4", "ja4t")}
+
+# Settings with the names of lists: a JSON list, or names with commas between.
+_LIST_SETTINGS = {
+    "network": {
+        "restore_client_ip_trusted_network_list": "Restore Client IP trusted-source setting (Global Options)",
+        "xdp_cidr_lists": "Host Defense, CIDR lists",
+    },
+    "ja4": {"xdp_ja4t_lists": "Host Defense, JA4T lists"},
+}
 
 
 # Map list_type -> model class. Lazy import to avoid circular imports
@@ -893,13 +920,86 @@ def _list_model(list_type: str):
     }.get(list_type)
 
 
+def _condition_columns() -> tuple[tuple[Any, str, str, str | None], ...]:
+    """Every column with a condition that can read a list: the model, what to
+    call a row, the text and what was parsed from it."""
+    from ..models.models import AgentPolicy, LogicRule, McpSkill, RateLimit, RiskRule, SecurityRule
+
+    return (
+        (SecurityRule, "security rule", "expression", "expression_ast"),
+        (RiskRule, "risk rule", "expression", "expression_ast"),
+        (LogicRule, "business-logic rule", "exempt_expression", "exempt_ast"),
+        (RateLimit, "rate limit", "expression", None),
+        (AgentPolicy, "agent policy", "expression", "expression_ast"),
+        (McpSkill, "MCP skill", "enable_when", "enable_when_ast"),
+    )
+
+
+def _rename_in_text(text: str | None, types: tuple[str, ...], old: str, new: str) -> str | None:
+    from .security_rules import rename_list
+
+    try:
+        for list_type in types if text else ():
+            text = rename_list(text, list_type, old, new)
+    except ValueError:
+        pass  # A HAProxy condition from before 2026-12, which cannot name a list.
+    return text
+
+
+def _rename_in_ast(node: Any, types: tuple[str, ...], old: str, new: str) -> Any:
+    if isinstance(node, list):
+        return [_rename_in_ast(n, types, old, new) for n in node]
+    if not isinstance(node, dict):
+        return node
+    if node.get("type") == "in_list" and node.get("list_type") in types and node.get("list_name") == old:
+        return {**node, "list_name": new}
+    return {k: _rename_in_ast(v, types, old, new) for k, v in node.items()}
+
+
+def _conditions_reading(db: Session, list_type: str, old: str, new: str = "") -> Iterator[tuple[str, Any, dict]]:
+    """The rows with a condition that reads a list: what each one is, the row,
+    and its columns as they are when the list is called ``new``."""
+    types = _LIST_TYPE_NAMES.get(list_type, (list_type,))
+    for model, what, text, ast in _condition_columns():
+        for row in db.query(model).order_by(model.id).all():
+            renamed = {text: _rename_in_text(getattr(row, text), types, old, new)}
+            if ast:
+                renamed[ast] = _rename_in_ast(getattr(row, ast), types, old, new)
+            if any(getattr(row, column) != value for column, value in renamed.items()):
+                yield what, row, renamed
+
+
+def _setting_names(value: str | None) -> tuple[list[str], bool]:
+    """The names of lists in a setting, and whether they are JSON."""
+    try:
+        names = json.loads(value or "")
+        if isinstance(names, list):
+            return [str(n) for n in names], True
+    except ValueError:
+        pass
+    return [n.strip() for n in (value or "").split(",") if n.strip()], False
+
+
+def bots_using_feed(db: Session, feed: Any) -> list[str]:
+    """The verified bots that are on and check addresses against a feed.
+
+    One that is off does not count: turning it on subscribes to its feeds again.
+    """
+    from ..models.models import VerifiedBot
+
+    if not feed.catalog_id:
+        return []
+    bots = db.query(VerifiedBot).filter(VerifiedBot.enabled.is_(True)).order_by(VerifiedBot.id).all()
+    return [f"verified bot '{b.name}' (while it is on)" for b in bots if feed.catalog_id in (b.feed_catalog_ids or [])]
+
+
 def find_list_references(db: Session, list_type: str, list_id: int) -> dict[str, Any]:
     """Collect every reference to a security list.
 
     Returns a dict with:
       - ``feed``: the DynamicFeed targeting this list (network/asn/ja4), or None.
-      - ``rule_refs``: list of human-readable strings naming the rules and rate
-        limits that reference this list via an ``in_list`` condition.
+      - ``rule_refs``: list of human-readable strings naming the rules, limits,
+        policies and bots that read this list.
       - ``setting_refs``: list of human-readable strings for setting-based
         references (e.g. the Restore Client IP trusted-source setting).
 
@@ -916,37 +1016,39 @@ def find_list_references(db: Session, list_type: str, list_id: int) -> dict[str,
     obj = db.get(model, list_id)
     if obj is None:
         return refs
-    list_name = obj.name
 
     # Dynamic feed ownership (network/asn/ja4 only).
-    feed = (
-        db.query(DynamicFeed).filter(DynamicFeed.list_type == list_type, DynamicFeed.target_list_id == list_id).first()
+    feeds = (
+        db.query(DynamicFeed).filter(DynamicFeed.list_type == list_type, DynamicFeed.target_list_id == list_id).all()
     )
-    refs["feed"] = feed
+    refs["feed"] = feeds[0] if feeds else None
 
-    # Security rule references (in_list AST nodes).
-    from .security_rules import rules_referencing_list
+    for what, row, _ in _conditions_reading(db, list_type, obj.name):
+        # Only advanced rate limits use their expression.
+        if what != "rate limit" or row.limit_type == "advanced":
+            refs["rule_refs"].append(f"{what} '{row.name}'")
+    for feed in feeds:
+        refs["rule_refs"].extend(bots_using_feed(db, feed))
 
-    for rule in rules_referencing_list(db, list_type, list_name):
-        refs["rule_refs"].append(f"security rule '{rule.name}'")
-    from .business_logic import rules_exempting_list
-
-    for rule in rules_exempting_list(db, list_type, list_name):
-        refs["rule_refs"].append(f"business-logic rule '{rule.name}'")
-    from .rate_limits import rate_limits_referencing_list
-
-    for limit in rate_limits_referencing_list(db, list_type, list_name):
-        refs["rule_refs"].append(f"rate limit '{limit.name}'")
-
-    # Setting-based references.
-    if list_type == "network":
-        trusted = _get_setting(db, "restore_client_ip_trusted_network_list")
-        if trusted:
-            trusted_names = [n.strip() for n in trusted.split(",") if n.strip()]
-            if list_name in trusted_names:
-                refs["setting_refs"].append("Restore Client IP trusted-source setting (Global Options)")
+    for key, label in _LIST_SETTINGS.get(list_type, {}).items():
+        if obj.name in _setting_names(_get_setting(db, key))[0]:
+            refs["setting_refs"].append(label)
 
     return refs
+
+
+def rename_list_references(db: Session, list_type: str, old: str, new: str) -> None:
+    """Give everything that names a list its new name. The caller commits."""
+    from ..models.models import Setting
+
+    for _, row, renamed in _conditions_reading(db, list_type, old, new):
+        for column, value in renamed.items():
+            setattr(row, column, value)
+    for row in db.query(Setting).filter(Setting.key.in_(list(_LIST_SETTINGS.get(list_type, {})))).all():
+        names, is_json = _setting_names(row.value)
+        if old in names:
+            names = [new if n == old else n for n in names]
+            row.value = json.dumps(names) if is_json else ",".join(names)
 
 
 def build_in_use_message(list_name: str, refs: dict[str, Any]) -> str | None:

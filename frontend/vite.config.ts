@@ -6,7 +6,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': {
+      // With the slash, so that pages such as /api-armor are not taken for the API.
+      '/api/': {
         target: 'http://localhost:8000',
         changeOrigin: true,
       },

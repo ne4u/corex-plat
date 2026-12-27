@@ -12,11 +12,15 @@ interface Props<T> {
   /** Empties the fields for another one, and says what was saved. Without it, the dialog closes after saving. */
   onNext?: (saved: T) => string
   onClose: () => void
+  /** Text on the main button, instead of "Save". */
+  submitLabel?: string
+  /** The main button deletes something. */
+  danger?: boolean
   children: ReactNode
 }
 
 /** A dialog with a form that stays open, and says why, if it cannot be saved. */
-export default function FormDialog<T extends object>({ title, read, onSave, onNext, onClose, children }: Props<T>) {
+export default function FormDialog<T extends object>({ title, read, onSave, onNext, onClose, submitLabel, danger, children }: Props<T>) {
   const { t } = useTranslation('common')
   const formRef = useRef<HTMLFormElement>(null)
   const [error, setError] = useState('')
@@ -63,7 +67,9 @@ export default function FormDialog<T extends object>({ title, read, onSave, onNe
         <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
           <Button variant="ghost" onClick={onClose}>{t('actions.cancel')}</Button>
           {onNext && <Button variant="secondary" disabled={saving} onClick={() => void save(true)}>{t('actions.saveAndAdd')}</Button>}
-          <Button type="submit" disabled={saving}>{t(saving ? 'actions.saving' : 'actions.save')}</Button>
+          <Button type="submit" variant={danger ? 'danger' : 'primary'} disabled={saving}>
+            {submitLabel ?? t(saving ? 'actions.saving' : 'actions.save')}
+          </Button>
         </div>
       </form>
     </Modal>

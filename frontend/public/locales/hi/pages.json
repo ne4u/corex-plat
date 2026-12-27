@@ -2059,25 +2059,16 @@
       "catalog": "फ़ीड कैटलॉग"
     },
     "addList": "सूची जोड़ें",
-    "addEntry": "प्रविष्टि जोड़ें",
     "addFeed": "फ़ीड जोड़ें",
     "tableHeaders": {
       "name": "नाम",
-      "description": "विवरण",
       "entries": "प्रविष्टियाँ",
       "lastUpdated": "अंतिम अपडेट",
       "note": "नोट",
-      "type": "प्रकार",
-      "url": "URL",
-      "intervalHours": "अंतराल (घं)",
-      "enabled": "सक्षम",
-      "error": "त्रुटि"
+      "enabled": "सक्षम"
     },
-    "selectList": "सूची चुनें",
-    "selectListToView": "इसकी प्रविष्टियाँ देखने के लिए एक सूची चुनें।",
     "noListsYet": "अभी तक कोई सूची नहीं।",
     "noEntriesYet": "अभी तक कोई प्रविष्टि नहीं।",
-    "loading": "लोड हो रहा है...",
     "valueLabels": {
       "network": "IP / CIDR",
       "asn": "ASN",
@@ -2089,18 +2080,13 @@
       "editTitle": "सूची संपादित करें",
       "addTitle": "सूची जोड़ें",
       "name": "नाम",
-      "description": "विवरण",
-      "save": "सहेजें"
+      "description": "विवरण"
     },
     "entryModal": {
-      "editTitle": "प्रविष्टि संपादित करें",
-      "addTitle": "प्रविष्टि जोड़ें",
       "searchCountry": "देश खोजें...",
-      "note": "नोट",
-      "save": "सहेजें"
+      "note": "नोट"
     },
     "confirmDeleteList": "सूची \"{{name}}\" हटाएं? यह इसकी सभी प्रविष्टियाँ भी हटा देता है।",
-    "confirmDeleteEntry": "प्रविष्टि \"{{value}}\" हटाएं?",
     "feeds": {
       "title": "गतिशील फ़ीड",
       "editTitle": "फ़ीड संपादित करें",
@@ -2117,16 +2103,10 @@
       "description": "विवरण",
       "enabled": "सक्षम",
       "autoApply": "स्वतः लागू करें",
-      "save": "सहेजें",
-      "noFeedsYet": "अभी तक कोई गतिशील फ़ीड नहीं।",
-      "noEntriesInList": "इस सूची में कोई प्रविष्टि नहीं।",
-      "entriesTitle": "प्रविष्टियाँ: {{name}}",
-      "entriesTitleDefault": "प्रविष्टियाँ",
-      "confirmDeleteFeed": "फ़ीड \"{{name}}\" हटाएं?\n\nलक्ष्य सूची और इसकी प्रविष्टियाँ हटाने के लिए ठीक क्लिक करें, या सूची रखने के लिए रद्द करें।"
+      "noFeedsYet": "अभी तक कोई गतिशील फ़ीड नहीं।"
     },
     "catalog": {
       "managed": "प्रबंधित",
-      "lastAttempt": "अंतिम प्रयास",
       "nextAttempt": "अगला प्रयास",
       "failures": "लगातार {{n}} विफलताएँ",
       "readOnlySource": "स्रोत फ़ीड कैटलॉग द्वारा बनाए रखा जाता है। इसे अनुकूलित करने के लिए फ़ीड हटाएँ और अपना फ़ीड बनाएँ।",
@@ -2175,98 +2155,63 @@
   },
   "apiArmor": {
     "title": "API Armor",
-    "description": "GraphQL क्वेरी पार्सिंग, JSON स्कीमा सत्यापन, JWT/API-key ऑथ सत्यापन, बहु-आयामी व्यवहार प्रोफाइलिंग, और प्रति-एंडपॉइंट रेट लिमिटिंग।",
+    "noFingerprints": "API Armor के लिए HTTP Request Fingerprinting सक्षम होना आवश्यक है। इसे पहले Global Options में सक्षम करें।",
     "tabs": {
-      "settings": "सेटिंग्स",
-      "presets": "प्रीसेट नियम",
-      "specs": "OpenAPI स्पेक्स",
       "schemas": "स्कीमा",
       "auth": "ऑथ नीतियाँ",
-      "keys": "API Key सूचियाँ",
-      "profiles": "प्रोफाइल",
-      "anomalies": "विसंगतियाँ"
-    },
-    "settings": {
-      "enableApiArmor": "API Armor सक्षम करें",
-      "enableSchemaLearning": "ट्रैफ़िक से स्कीमा लर्निंग सक्षम करें",
-      "enableProfileLearning": "व्यवहार प्रोफाइल लर्निंग सक्षम करें",
-      "maxBodyBytes": "अधिकतम बॉडी बाइट्स",
-      "profileRetentionDays": "प्रोफाइल प्रतिधारण (दिन)",
-      "saveSettings": "सेटिंग्स सहेजें",
-      "saving": "सहेज रहे हैं...",
-      "settingsSaved": "सेटिंग्स सहेजी गईं।",
-      "failedToLoadSettings": "सेटिंग्स लोड करने में विफल",
-      "failedToSaveSettings": "सेटिंग्स सहेजने में विफल।",
-      "requiresReqFp": "API Armor के लिए HTTP Request Fingerprinting सक्षम होना आवश्यक है। इसे पहले Global Options में सक्षम करें।",
-      "scope": "स्कोप",
-      "scopeListener": "Listener के अनुसार (प्रति-Listener विकल्प)",
-      "scopeBackend": "Backend के अनुसार (चयनित backends की सभी ट्रैफिक)",
-      "scopePath": "Backend + Path के अनुसार (चयनित backends, वैकल्पिक path पैटर्न)",
-      "backendIds": "संरक्षित Backends",
-      "pathPatterns": "Path Regex Patterns",
-      "pathPatternsPlaceholder": "^/api/v1/.*\n^/graphql$"
-    },
-    "presets": {
-      "title": "प्रीसेट सुरक्षा नियम",
-      "applyAllPresets": "सभी प्रीसेट लागू करें",
-      "appliedRules": "{{count}} नियम लागू किए गए।",
-      "failedToLoadPresets": "प्रीसेट लोड करने में विफल",
-      "failedToApplyPresets": "प्रीसेट लागू करने में विफल।"
+      "behavior": "प्रोफाइल",
+      "rules": "प्रीसेट नियम",
+      "settings": "सेटिंग्स"
     },
     "specs": {
       "title": "OpenAPI स्पेक्स",
-      "importSpec": "स्पेक आयात करें",
-      "specName": "स्पेक नाम",
-      "pasteSpec": "OpenAPI JSON/YAML यहाँ पेस्ट करें...",
-      "import": "आयात करें",
-      "delete": "हटाएं",
-      "noSpecs": "अभी तक कोई स्पेक अपलोड नहीं की गई।",
-      "specImported": "स्पेक सफलतापूर्वक आयात की गई।",
-      "failedToLoadSpecs": "स्पेक्स लोड करने में विफल",
-      "failedToImportSpec": "स्पेक आयात करने में विफल।",
-      "schemasCount": "v{{version}} • {{count}} स्कीमा"
+      "import": "स्पेक आयात करें",
+      "none": "अभी तक कोई स्पेक अपलोड नहीं की गई।",
+      "paste": "OpenAPI JSON/YAML यहाँ पेस्ट करें..."
     },
     "schemas": {
       "title": "API स्कीमा",
-      "noSchemas": "कोई स्कीमा परिभाषित नहीं।",
-      "schemaJson": "स्कीमा JSON",
-      "samples": "{{count}} नमूने",
-      "delete": "हटाएं",
-      "deleteAll": "सीखी गई हटाएं",
-      "confirmDelete": "{{method}} {{path}} हटाएं? अगला Apply इसे जनरेटेड बंडल से हटा देता है। मेल खाता ट्रैफ़िक इसे फिर से सीखता है।",
-      "confirmDeleteAll": "सभी {{count}} सीखे गए स्कीमा हटाएं? OpenAPI स्कीमा बने रहते हैं। अगला Apply उन्हें जनरेटेड बंडल से हटा देता है। मेल खाता ट्रैफ़िक उन्हें फिर से सीखता है।",
-      "deleted": "{{count}} सीखी गई स्कीमा हटाई गईं।",
-      "failedToDelete": "स्कीमा हटाना विफल रहा।"
+      "learned": "सीखा गया",
+      "json": "स्कीमा JSON",
+      "deleteAll": "सीखी गई हटाएं"
     },
     "auth": {
       "title": "ऑथ नीतियाँ",
-      "noPolicies": "कोई ऑथ नीति कॉन्फ़िगर नहीं की गई।",
-      "type": "प्रकार",
-      "algorithm": "एल्गोरिदम",
+      "none": "कोई ऑथ नीति कॉन्फ़िगर नहीं की गई।",
       "onFailure": "विफलता पर",
       "issuer": "जारीकर्ता",
-      "jwtCookie": "वह कुकी जिसमें टोकन हो सकता है (वैकल्पिक)",
-      "jwtCookieHint": "उन वेब ऐप के लिए जो JWT को कुकी में रखते हैं। Authorization हेडर अब भी स्वीकार होता है; अगर दोनों भेजे जाएँ और अलग हों, तो प्रमाणीकरण विफल होता है।"
+      "algorithm": "एल्गोरिदम",
+      "cookie": "वह कुकी जिसमें टोकन हो सकता है (वैकल्पिक)",
+      "cookieHint": "उन वेब ऐप के लिए जो JWT को कुकी में रखते हैं। Authorization हेडर अब भी स्वीकार होता है; अगर दोनों भेजे जाएँ और अलग हों, तो प्रमाणीकरण विफल होता है।"
     },
     "keys": {
       "title": "API Key सूचियाँ",
-      "noLists": "कोई API key सूची कॉन्फ़िगर नहीं की गई।",
-      "keysCount": "{{count}} कुंजियाँ"
+      "none": "कोई API key सूची कॉन्फ़िगर नहीं की गई।"
     },
     "profiles": {
       "title": "व्यवहार प्रोफाइल",
-      "noProfiles": "अभी तक कोई प्रोफाइल नहीं सीखा गया।",
       "learned": "सीखा गया",
       "learning": "सीख रहे हैं",
-      "samples": "{{count}} नमूने",
-      "dimensions": "आयाम: {{dims}}"
+      "none": "अभी तक कोई प्रोफाइल नहीं सीखा गया।"
     },
     "anomalies": {
-      "title": "पहचानी गई विसंगतियाँ",
-      "clearAll": "सभी साफ़ करें",
-      "noAnomalies": "कोई विसंगति पहचानी नहीं गई।",
-      "observed": "देखा गया:",
-      "ip": "IP:"
+      "title": "विसंगतियाँ",
+      "none": "कोई विसंगति पहचानी नहीं गई।",
+      "clear": "सभी साफ़ करें"
+    },
+    "presets": {
+      "title": "प्रीसेट सुरक्षा नियम"
+    },
+    "settings": {
+      "title": "सेटिंग्स",
+      "enabled": "API Armor सक्षम करें",
+      "maxBody": "अधिकतम बॉडी बाइट्स",
+      "scope": "स्कोप",
+      "patterns": "Path Regex Patterns",
+      "learning": "सीख रहे हैं",
+      "schemas": "ट्रैफ़िक से स्कीमा लर्निंग सक्षम करें",
+      "profiles": "व्यवहार प्रोफाइल लर्निंग सक्षम करें",
+      "profileRetention": "प्रोफाइल प्रतिधारण (दिन)"
     }
   },
   "businessLogic": {

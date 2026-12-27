@@ -44,10 +44,10 @@ class ApiArmorSettings(BaseModel):
     )
     api_armor_scope: str = Field(default="listener", description="API Armor scope: listener, backend, or path")
     api_armor_backend_ids: list[int] = Field(
-        default_factory=list, description="Backend IDs to protect when scope is backend/path"
+        default_factory=list, description="Backend IDs to protect when scope is backend"
     )
     api_armor_path_patterns: list[str] = Field(
-        default_factory=list, description="Path regex patterns to protect when scope is path"
+        default_factory=list, description="Path regex patterns to protect when scope is path, or to narrow the backend scope"
     )
 
 
@@ -64,7 +64,7 @@ def _parse_json_list(value: str | None, item_type: type) -> list[Any]:
         return []
 
 
-def _api_armor_warnings(db: Session, scope: str, backend_ids: list[int]) -> list[str]:
+def _api_armor_warnings(db: Session, scope: str, backend_ids: list[int], path_patterns: list[str]) -> list[str]:
     """Tell operators when a scope cannot actually enforce anything."""
     from ...models.api_armor import AuthPolicy
     from ...models.models import Listener
@@ -72,8 +72,12 @@ def _api_armor_warnings(db: Session, scope: str, backend_ids: list[int]) -> list
     warnings: list[str] = []
     if scope == "backend" and not backend_ids:
         warnings.append("API Armor scope is backend but no backend ids are selected, so no traffic is gated.")
+    if scope == "path" and not path_patterns:
+        warnings.append("API Armor scope is path but there are no path patterns, so no traffic is gated.")
     if scope == "listener":
         for listener in db.query(Listener).order_by(Listener.id).all():
+            if (listener.mode or "http") != "http":
+                continue
             options = listener.options or {}
             if not options.get("api_armor"):
                 warnings.append(
@@ -114,7 +118,7 @@ def _get_api_armor_settings(db: Session) -> dict:
         "api_armor_scope": scope,
         "api_armor_backend_ids": backend_ids,
         "api_armor_path_patterns": path_patterns,
-        "warnings": _api_armor_warnings(db, scope, backend_ids),
+        "warnings": _api_armor_warnings(db, scope, backend_ids, path_patterns),
     }
 
 
@@ -208,8 +212,8 @@ def update_api_armor_settings_route(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    """Update API Armor feature settings."""
-    result = _update_api_armor_settings(db, s_in.model_dump())
+    """Update API Armor feature settings. Fields that are not sent keep their value."""
+    result = _update_api_armor_settings(db, s_in.model_dump(exclude_unset=True))
     return ApiArmorSettings(**result)
 
 
@@ -780,6 +784,8 @@ def update_auth_policy(
     policy = db.get(AuthPolicy, pid)
     if not policy:
         raise HTTPException(status_code=404, detail="Auth policy not found")
+    if db.query(AuthPolicy).filter(AuthPolicy.name == p_in.name, AuthPolicy.id != pid).first():
+        raise HTTPException(status_code=409, detail="Auth policy with this name already exists")
     for k, v in p_in.model_dump().items():
         setattr(policy, k, v)
     db.commit()
@@ -825,10 +831,15 @@ def delete_auth_policy(
 # ----- API Key Lists -----
 
 
+class ApiKeyListEntryCreate(BaseModel):
+    value: str = Field(min_length=1)
+    note: str | None = None
+
+
 class ApiKeyListCreate(BaseModel):
     name: str
     description: str | None = None
-    entries: list[str] = Field(default_factory=list)
+    entries: list[str | ApiKeyListEntryCreate] = Field(default_factory=list)
 
 
 class ApiKeyListEntryResponse(BaseModel):
@@ -895,9 +906,9 @@ def create_api_key_list(
     key_list = ApiKeyList(name=k_in.name, description=k_in.description)
     db.add(key_list)
     db.flush()
-    for value in k_in.entries:
-        entry = _new_key_entry(key_list.id, value)
-        db.add(entry)
+    for item in k_in.entries:
+        value, note = (item, None) if isinstance(item, str) else (item.value, item.note)
+        db.add(_new_key_entry(key_list.id, value, note))
     db.commit()
     db.refresh(key_list)
     entries = db.query(ApiKeyListEntry).filter(ApiKeyListEntry.list_id == key_list.id).all()
@@ -935,7 +946,7 @@ class ApiKeyListUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
     # Strings are new secrets or legacy masks. Objects may include the entry id
-    # so two keys that share a mask can be removed independently.
+    # so two keys that share a mask can be removed independently, and a note.
     entries: list[Any] = Field(default_factory=list)
 
 
@@ -971,16 +982,20 @@ def update_api_key_list(
     for entry in current:
         pools.setdefault(entry.key_prefix or "****", []).append(entry)
     kept_ids: set[int] = set()
-    fresh: list[str] = []
+    fresh: list[tuple[str, str | None]] = []
     for item in k_in.entries:
         entry_id = None
+        note = None
         raw = item
         if isinstance(item, dict):
             entry_id = item.get("id")
+            note = str(item.get("note") or "").strip() or None
             raw = item.get("value") or ""
         raw = str(raw)
         if isinstance(entry_id, int) and entry_id in by_id:
             kept_ids.add(entry_id)
+            if "note" in item:
+                by_id[entry_id].note = note
             continue
         pool = pools.get(raw)
         if pool:
@@ -988,12 +1003,12 @@ def update_api_key_list(
         elif raw == "****" and pools.get("****"):
             kept_ids.add(pools["****"].pop(0).id)
         elif raw:
-            fresh.append(raw)
+            fresh.append((raw, note))
     for entry in current:
         if entry.id not in kept_ids:
             db.delete(entry)
-    for raw in fresh:
-        db.add(_new_key_entry(key_list.id, raw))
+    for raw, note in fresh:
+        db.add(_new_key_entry(key_list.id, raw, note))
 
     db.commit()
     db.refresh(key_list)
@@ -1004,11 +1019,6 @@ def update_api_key_list(
         description=key_list.description,
         entries=[_masked_key_entry(e) for e in entries],
     )
-
-
-class ApiKeyListEntryCreate(BaseModel):
-    value: str
-    note: str | None = None
 
 
 @router.post("/api-armor/api-key-lists/{lid}/entries", response_model=ApiKeyListEntryResponse)
@@ -1061,12 +1071,16 @@ def delete_api_key_list(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    """Delete an API key list and its entries."""
-    from ...models.api_armor import ApiKeyList
+    """Delete an API key list and its entries. Refused while an auth policy checks keys against it."""
+    from ...models.api_armor import ApiKeyList, AuthPolicy
 
     key_list = db.get(ApiKeyList, lid)
     if not key_list:
         raise HTTPException(status_code=404, detail="API key list not found")
+    policies = db.query(AuthPolicy.name).filter(AuthPolicy.api_key_list_id == lid).order_by(AuthPolicy.name).all()
+    if policies:
+        names = ", ".join(name for (name,) in policies)
+        raise HTTPException(status_code=409, detail=f"This list is used by the auth policy: {names}")
     db.delete(key_list)
     db.commit()
     return {"status": "ok"}
@@ -1349,6 +1363,8 @@ def learn_schema(
     from ...services.api_armor_schemas import merge_learned_schema
 
     schema = merge_learned_schema(db, req.method.upper(), req.path, req.body)
+    if schema is None:
+        raise HTTPException(status_code=400, detail="The path has an encoding that API Armor rejects")
     return ApiSchemaResponse(
         id=schema.id,
         name=schema.name,

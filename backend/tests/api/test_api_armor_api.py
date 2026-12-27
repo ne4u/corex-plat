@@ -734,3 +734,85 @@ def test_ingest_anomaly(client, db):
     data = resp.json()
     assert data["dimension"] == "content_type"
     assert data["observed_value"] == "text/xml"
+
+
+# ----- What the API Armor page relies on -----
+
+ARMOR = "/api/v1/api-armor"
+
+
+def test_partial_settings_update_keeps_the_rest(client, db):
+    """Global Options only sends the switch, and must not reset what is protected."""
+    from app.services.settings import set_setting
+
+    set_setting(db, "req_fp_enabled", "true")
+    db.commit()
+    kept = {
+        "api_armor_scope": "backend",
+        "api_armor_backend_ids": [3],
+        "api_armor_path_patterns": ["^/api/"],
+        "api_armor_schema_learning_enabled": True,
+        "api_armor_max_body_bytes": 4096,
+    }
+    assert client.put(f"{ARMOR}/settings", json=kept).status_code == 200
+    data = client.put(f"{ARMOR}/settings", json={"api_armor_enabled": True}).json()
+    assert data["api_armor_enabled"] is True
+    assert {key: data[key] for key in kept} == kept
+
+
+def test_settings_warn_only_about_what_matters(client, db):
+    from app.models.models import Listener
+
+    db.add(Listener(name="web", bind_address="0.0.0.0", bind_port=80, mode="http", options={}))
+    db.add(Listener(name="db", bind_address="0.0.0.0", bind_port=5432, mode="tcp", options={}))
+    db.commit()
+    warnings = client.get(f"{ARMOR}/settings").json()["warnings"]
+    assert len(warnings) == 1 and "web" in warnings[0]
+    warnings = client.put(f"{ARMOR}/settings", json={"api_armor_scope": "path"}).json()["warnings"]
+    assert len(warnings) == 1 and "no path patterns" in warnings[0]
+
+
+def test_rename_auth_policy_to_a_taken_name(client):
+    first = {"name": "first", "auth_type": "jwt", "jwt_secret_env": "API_ARMOR_JWT_ONE"}
+    client.post(f"{ARMOR}/auth-policies", json=first)
+    pid = client.post(f"{ARMOR}/auth-policies", json={**first, "name": "second"}).json()["id"]
+    assert client.put(f"{ARMOR}/auth-policies/{pid}", json=first).status_code == 409
+    assert client.put(f"{ARMOR}/auth-policies/{pid}", json={**first, "name": "second"}).status_code == 200
+
+
+def test_key_notes_are_saved_with_the_list(client):
+    created = client.post(
+        f"{ARMOR}/api-key-lists",
+        json={"name": "partners", "entries": ["plain-key-0123456789", {"value": "acme-key-0123456789", "note": "Acme"}]},
+    ).json()
+    plain, acme = created["entries"]
+    assert (plain["note"], acme["note"]) == (None, "Acme")
+    saved = client.put(
+        f"{ARMOR}/api-key-lists/{created['id']}",
+        json={
+            "name": "partners",
+            "entries": [
+                {"id": plain["id"], "value": plain["value"], "note": "Old one"},
+                {"id": acme["id"], "value": acme["value"]},
+                {"value": "globex-key-0123456789", "note": "Globex"},
+            ],
+        },
+    ).json()["entries"]
+    assert [(e["value"], e["note"]) for e in saved] == [
+        ("plai…6789", "Old one"), ("acme…6789", "Acme"), ("glob…6789", "Globex"),
+    ]
+
+
+def test_delete_key_list_in_use(client):
+    lid = client.post(f"{ARMOR}/api-key-lists", json={"name": "partners", "entries": []}).json()["id"]
+    policy = {"name": "Partner API", "auth_type": "api_key", "api_key_header": "X-API-Key", "api_key_list_id": lid}
+    pid = client.post(f"{ARMOR}/auth-policies", json=policy).json()["id"]
+    refused = client.delete(f"{ARMOR}/api-key-lists/{lid}")
+    assert refused.status_code == 409 and "Partner API" in refused.json()["detail"]
+    client.delete(f"{ARMOR}/auth-policies/{pid}")
+    assert client.delete(f"{ARMOR}/api-key-lists/{lid}").status_code == 200
+
+
+def test_learn_from_a_rejected_path(client):
+    res = client.post(f"{ARMOR}/schemas/learn", json={"method": "POST", "path": "/a%2Fb", "body": {"x": 1}})
+    assert res.status_code == 400 and "encoding" in res.json()["detail"]
