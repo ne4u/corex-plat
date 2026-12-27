@@ -11,12 +11,16 @@ from ...models.models import *
 from ...schemas.security_lists import *
 from ...services.security_list_feeds import refresh_feed as refresh_dynamic_feed
 from ...services.security_lists import (
+    bots_using_feed,
     build_in_use_message,
     find_list_references,
     get_country_options,
+    rename_list_references,
+    safe_filename,
     validate_asn_value,
     validate_country_code,
     validate_ja4_value,
+    validate_list_name,
     validate_network_value,
     validate_pattern_value,
 )
@@ -122,6 +126,41 @@ _LIST_KINDS = {
 }
 
 
+def _free_name(db: Session, kind: str, name: str, lid: int | None = None) -> str:
+    """The name for a list, checked. ``lid`` is the list that gets it, if there is one already."""
+    try:
+        name = validate_list_name(name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    model = _LIST_KINDS[kind][0]
+    for other_id, other in db.query(model.id, model.name).all():
+        if other_id == lid:
+            continue
+        if other == name:
+            raise HTTPException(status_code=409, detail=f"There is already a list of this type named '{name}'.")
+        # Angie reads lists from files.
+        if safe_filename(other) == safe_filename(name):
+            raise HTTPException(
+                status_code=409, detail=f"The name '{name}' is too similar to that of the list '{other}'."
+            )
+    return name
+
+
+def _rename_list(db: Session, kind: str, lst, data: dict) -> None:
+    """Check the new name in an update, if there is one, and give it to
+    everything that uses the list. A name from before they were checked can stay."""
+    if data.get("name", lst.name) == lst.name:
+        return
+    data["name"] = _free_name(db, kind, data["name"], lst.id)
+    rename_list_references(db, kind, lst.name, data["name"])
+
+
+def _check_feed_name(db: Session, name: str, fid: int | None = None) -> None:
+    other = db.query(DynamicFeed).filter(DynamicFeed.name == name).first()
+    if other and other.id != fid:
+        raise HTTPException(status_code=409, detail=f"There is already a feed named '{name}'.")
+
+
 @router.post("/security-lists/{kind}/{lid}/entries/batch", response_model=ListEntriesAdded)
 def add_list_entries(
     kind: Literal["network", "asn", "geo", "ja4", "pattern"],
@@ -171,7 +210,7 @@ def list_network_lists(db: Session = Depends(get_db), user=Depends(get_current_u
 def create_network_list(
     a: NetworkListCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
-    obj = NetworkList(name=a.name, description=a.description)
+    obj = NetworkList(name=_free_name(db, "network", a.name), description=a.description)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -197,6 +236,7 @@ def update_network_list(
         raise HTTPException(status_code=404, detail="Network list not found")
     data = a_in.model_dump(exclude_unset=True)
     entries = data.pop("entries", None)
+    _rename_list(db, "network", obj, data)
     for k, v in data.items():
         setattr(obj, k, v)
     if entries is not None:
@@ -314,7 +354,7 @@ def list_asn_lists(db: Session = Depends(get_db), user=Depends(get_current_user)
 def create_asn_list(
     a: AsnListCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
-    obj = AsnList(name=a.name, description=a.description)
+    obj = AsnList(name=_free_name(db, "asn", a.name), description=a.description)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -340,6 +380,7 @@ def update_asn_list(
         raise HTTPException(status_code=404, detail="ASN list not found")
     data = a_in.model_dump(exclude_unset=True)
     entries = data.pop("entries", None)
+    _rename_list(db, "asn", obj, data)
     for k, v in data.items():
         setattr(obj, k, v)
     if entries is not None:
@@ -460,7 +501,7 @@ def list_geo_countries(user=Depends(get_current_user), _=Depends(rate_limit)):
 def create_geo_list(
     a: GeoListCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
-    obj = GeoList(name=a.name, description=a.description)
+    obj = GeoList(name=_free_name(db, "geo", a.name), description=a.description)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -486,6 +527,7 @@ def update_geo_list(
         raise HTTPException(status_code=404, detail="GeoIP list not found")
     data = a_in.model_dump(exclude_unset=True)
     entries = data.pop("entries", None)
+    _rename_list(db, "geo", obj, data)
     for k, v in data.items():
         setattr(obj, k, v)
     if entries is not None:
@@ -596,7 +638,7 @@ def list_ja4_lists(db: Session = Depends(get_db), user=Depends(get_current_user)
 def create_ja4_list(
     a: Ja4ListCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
-    obj = Ja4List(name=a.name, description=a.description)
+    obj = Ja4List(name=_free_name(db, "ja4", a.name), description=a.description)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -622,6 +664,7 @@ def update_ja4_list(
         raise HTTPException(status_code=404, detail="JA4 list not found")
     data = a_in.model_dump(exclude_unset=True)
     entries = data.pop("entries", None)
+    _rename_list(db, "ja4", obj, data)
     for k, v in data.items():
         setattr(obj, k, v)
     if entries is not None:
@@ -735,7 +778,7 @@ def list_pattern_lists(db: Session = Depends(get_db), user=Depends(get_current_u
 def create_pattern_list(
     a: PatternListCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
-    obj = PatternList(name=a.name, description=a.description)
+    obj = PatternList(name=_free_name(db, "pattern", a.name), description=a.description)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -761,6 +804,7 @@ def update_pattern_list(
         raise HTTPException(status_code=404, detail="Pattern list not found")
     data = a_in.model_dump(exclude_unset=True)
     entries = data.pop("entries", None)
+    _rename_list(db, "pattern", obj, data)
     for k, v in data.items():
         setattr(obj, k, v)
     if entries is not None:
@@ -920,17 +964,11 @@ def create_dynamic_feed(
 ):
     if any(u.startswith("builtin:") for u in [f.url, *(f.extra_urls or [])]):
         raise HTTPException(status_code=400, detail="builtin: sources are only available via the feed catalog")
+    _check_feed_name(db, f.name)
     target_list_id = f.target_list_id
     if target_list_id is None:
         # Create a new empty list named after the feed.
-        if f.list_type == "network":
-            lst = NetworkList(name=f.name)
-        elif f.list_type == "asn":
-            lst = AsnList(name=f.name)
-        elif f.list_type == "ja4":
-            lst = Ja4List(name=f.name)
-        else:
-            raise HTTPException(status_code=400, detail="list_type must be 'network', 'asn', or 'ja4'")
+        lst = _LIST_KINDS[f.list_type][0](name=_free_name(db, f.list_type, f.name))
         db.add(lst)
         db.flush()
         target_list_id = lst.id
@@ -980,6 +1018,8 @@ def update_dynamic_feed(
     if not obj:
         raise HTTPException(status_code=404, detail="Dynamic feed not found")
     data = f_in.model_dump(exclude_unset=True)
+    if "name" in data:
+        _check_feed_name(db, data["name"], fid)
     if "parser" in data and data["parser"] is not None:
         data["parser"] = {k: v for k, v in data["parser"].items() if v is not None}
     source_fields = ("url", "extra_urls", "parser", "list_type", "target_list_id")
@@ -1013,18 +1053,19 @@ def delete_dynamic_feed(
     obj = db.get(DynamicFeed, fid)
     if not obj:
         raise HTTPException(status_code=404, detail="Dynamic feed not found")
-    target_list_id = obj.target_list_id
-    list_type = obj.list_type
+    bots = bots_using_feed(db, obj)
+    if bots:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Feed '{obj.name}' is in use by: {', '.join(bots)}. Remove those references before deleting.",
+        )
+    lst = db.get(_LIST_KINDS[obj.list_type][0], obj.target_list_id) if delete_list else None
+    if lst:
+        in_use_msg = build_in_use_message(lst.name, find_list_references(db, obj.list_type, lst.id))
+        if in_use_msg:
+            raise HTTPException(status_code=409, detail=in_use_msg)
+        db.delete(lst)
     db.delete(obj)
-    if delete_list:
-        if list_type == "network":
-            lst = db.get(NetworkList, target_list_id)
-        elif list_type == "asn":
-            lst = db.get(AsnList, target_list_id)
-        else:
-            lst = db.get(Ja4List, target_list_id)
-        if lst:
-            db.delete(lst)
     db.commit()
     return {"status": "ok"}
 

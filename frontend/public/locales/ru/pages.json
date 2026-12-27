@@ -2059,25 +2059,16 @@
       "catalog": "Каталог фидов"
     },
     "addList": "Добавить список",
-    "addEntry": "Добавить запись",
     "addFeed": "Добавить ленту",
     "tableHeaders": {
       "name": "Имя",
-      "description": "Описание",
       "entries": "Записи",
       "lastUpdated": "Последнее обновление",
       "note": "Заметка",
-      "type": "Тип",
-      "url": "URL",
-      "intervalHours": "Интервал (ч)",
-      "enabled": "Включено",
-      "error": "Ошибка"
+      "enabled": "Включено"
     },
-    "selectList": "Выберите список",
-    "selectListToView": "Выберите список для просмотра его записей.",
     "noListsYet": "Списков пока нет.",
     "noEntriesYet": "Записей пока нет.",
-    "loading": "Загрузка...",
     "valueLabels": {
       "network": "IP / CIDR",
       "asn": "ASN",
@@ -2089,18 +2080,13 @@
       "editTitle": "Изменить список",
       "addTitle": "Добавить список",
       "name": "Имя",
-      "description": "Описание",
-      "save": "Сохранить"
+      "description": "Описание"
     },
     "entryModal": {
-      "editTitle": "Изменить запись",
-      "addTitle": "Добавить запись",
       "searchCountry": "Поиск страны...",
-      "note": "Заметка",
-      "save": "Сохранить"
+      "note": "Заметка"
     },
     "confirmDeleteList": "Удалить список «{{name}}»? Это также удалит все его записи.",
-    "confirmDeleteEntry": "Удалить запись «{{value}}»?",
     "feeds": {
       "title": "Динамические ленты",
       "editTitle": "Изменить ленту",
@@ -2117,16 +2103,10 @@
       "description": "Описание",
       "enabled": "Включено",
       "autoApply": "Автоматическое применение",
-      "save": "Сохранить",
-      "noFeedsYet": "Динамических лент пока нет.",
-      "noEntriesInList": "В этом списке нет записей.",
-      "entriesTitle": "Записи: {{name}}",
-      "entriesTitleDefault": "Записи",
-      "confirmDeleteFeed": "Удалить ленту «{{name}}»?\n\nНажмите OK, чтобы также удалить целевой список и его записи, или Отмена, чтобы сохранить список."
+      "noFeedsYet": "Динамических лент пока нет."
     },
     "catalog": {
       "managed": "Управляемый",
-      "lastAttempt": "Последняя попытка",
       "nextAttempt": "Следующая попытка",
       "failures": "Ошибок подряд: {{n}}",
       "readOnlySource": "Источник поддерживается каталогом фидов. Чтобы изменить его, удалите фид и создайте собственный.",
@@ -2175,98 +2155,63 @@
   },
   "apiArmor": {
     "title": "API Armor",
-    "description": "Разбор запросов GraphQL, валидация JSON-схемы, валидация аутентификации JWT/API-ключей, многомерное поведенческое профилирование и ограничение скорости по endpoint.",
+    "noFingerprints": "Для работы API Armor требуется включить HTTP Request Fingerprinting. Сначала включите его в Глобальных параметрах.",
     "tabs": {
-      "settings": "Настройки",
-      "presets": "Предустановленные правила",
-      "specs": "OpenAPI спецификации",
       "schemas": "Схемы",
       "auth": "Политики аутентификации",
-      "keys": "Списки API-ключей",
-      "profiles": "Профили",
-      "anomalies": "Аномалии"
-    },
-    "settings": {
-      "enableApiArmor": "Включить API Armor",
-      "enableSchemaLearning": "Включить обучение схеме из трафика",
-      "enableProfileLearning": "Включить обучение поведенческого профиля",
-      "maxBodyBytes": "Макс. байт тела",
-      "profileRetentionDays": "Хранение профиля (дни)",
-      "saveSettings": "Сохранить настройки",
-      "saving": "Сохранение...",
-      "settingsSaved": "Настройки сохранены.",
-      "failedToLoadSettings": "Не удалось загрузить настройки",
-      "failedToSaveSettings": "Не удалось сохранить настройки.",
-      "requiresReqFp": "Для работы API Armor требуется включить HTTP Request Fingerprinting. Сначала включите его в Глобальных параметрах.",
-      "scope": "Область",
-      "scopeListener": "По Listener (настройка для listener)",
-      "scopeBackend": "По Backend (весь трафик к выбранным backend)",
-      "scopePath": "По Backend + Путь (выбранные backend, необязательные шаблоны путей)",
-      "backendIds": "Защищаемые Backend",
-      "pathPatterns": "Регулярные выражения путей",
-      "pathPatternsPlaceholder": "^/api/v1/.*\n^/graphql$"
-    },
-    "presets": {
-      "title": "Предустановленные правила безопасности",
-      "applyAllPresets": "Применить все предустановки",
-      "appliedRules": "Применено {{count}} правил.",
-      "failedToLoadPresets": "Не удалось загрузить предустановки",
-      "failedToApplyPresets": "Не удалось применить предустановки."
+      "behavior": "Профили",
+      "rules": "Предустановленные правила",
+      "settings": "Настройки"
     },
     "specs": {
       "title": "OpenAPI спецификации",
-      "importSpec": "Импортировать спецификацию",
-      "specName": "Имя спецификации",
-      "pasteSpec": "Вставьте OpenAPI JSON/YAML сюда...",
-      "import": "Импорт",
-      "delete": "Удалить",
-      "noSpecs": "Спецификации ещё не загружены.",
-      "specImported": "Спецификация успешно импортирована.",
-      "failedToLoadSpecs": "Не удалось загрузить спецификации",
-      "failedToImportSpec": "Не удалось импортировать спецификацию.",
-      "schemasCount": "v{{version}} • {{count}} схем"
+      "import": "Импортировать спецификацию",
+      "none": "Спецификации ещё не загружены.",
+      "paste": "Вставьте OpenAPI JSON/YAML сюда..."
     },
     "schemas": {
       "title": "API схемы",
-      "noSchemas": "Схемы не определены.",
-      "schemaJson": "JSON схемы",
-      "samples": "{{count}} образцов",
-      "delete": "Удалить",
-      "deleteAll": "Удалить изученные",
-      "confirmDelete": "Удалить {{method}} {{path}}? Следующий Apply удалит его из сгенерированного бандла. Совпадающий трафик изучит его заново.",
-      "confirmDeleteAll": "Удалить все {{count}} изученных схем? Схемы OpenAPI останутся. Следующий Apply удалит их из сгенерированного бандла. Совпадающий трафик изучит их заново.",
-      "deleted": "Удалено изученных схем: {{count}}.",
-      "failedToDelete": "Не удалось удалить схему."
+      "learned": "Изучен",
+      "json": "JSON схемы",
+      "deleteAll": "Удалить изученные"
     },
     "auth": {
       "title": "Политики аутентификации",
-      "noPolicies": "Политики аутентификации не настроены.",
-      "type": "Тип",
-      "algorithm": "Алгоритм",
+      "none": "Политики аутентификации не настроены.",
       "onFailure": "При отказе",
       "issuer": "Эмитент",
-      "jwtCookie": "Cookie, в котором может передаваться токен (необязательно)",
-      "jwtCookieHint": "Для веб-приложений, которые хранят JWT в cookie. Заголовок Authorization по-прежнему принимается; если переданы оба и они различаются, аутентификация не проходит."
+      "algorithm": "Алгоритм",
+      "cookie": "Cookie, в котором может передаваться токен (необязательно)",
+      "cookieHint": "Для веб-приложений, которые хранят JWT в cookie. Заголовок Authorization по-прежнему принимается; если переданы оба и они различаются, аутентификация не проходит."
     },
     "keys": {
       "title": "Списки API-ключей",
-      "noLists": "Списки API-ключей не настроены.",
-      "keysCount": "{{count}} ключей"
+      "none": "Списки API-ключей не настроены."
     },
     "profiles": {
       "title": "Поведенческие профили",
-      "noProfiles": "Профили ещё не изучены.",
       "learned": "Изучен",
       "learning": "Изучение",
-      "samples": "{{count}} образцов",
-      "dimensions": "Измерения: {{dims}}"
+      "none": "Профили ещё не изучены."
     },
     "anomalies": {
-      "title": "Обнаруженные аномалии",
-      "clearAll": "Очистить всё",
-      "noAnomalies": "Аномалии не обнаружены.",
-      "observed": "Наблюдено:",
-      "ip": "IP:"
+      "title": "Аномалии",
+      "none": "Аномалии не обнаружены.",
+      "clear": "Очистить всё"
+    },
+    "presets": {
+      "title": "Предустановленные правила безопасности"
+    },
+    "settings": {
+      "title": "Настройки",
+      "enabled": "Включить API Armor",
+      "maxBody": "Макс. байт тела",
+      "scope": "Область",
+      "patterns": "Регулярные выражения путей",
+      "learning": "Изучение",
+      "schemas": "Включить обучение схеме из трафика",
+      "profiles": "Включить обучение поведенческого профиля",
+      "profileRetention": "Хранение профиля (дни)"
     }
   },
   "businessLogic": {

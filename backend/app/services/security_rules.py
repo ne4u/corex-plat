@@ -38,6 +38,9 @@ from shared.expression_core import (
     parse_expression as _shared_parse_expression,
 )
 from shared.expression_core import (
+    rename_list as rename_list,
+)
+from shared.expression_core import (
     to_dnf,
 )
 
@@ -1014,38 +1017,3 @@ def rules_referencing_fields(db: Session, fields: tuple[str, ...]) -> list[Any]:
 
     rules = db.query(SecurityRule).filter(SecurityRule.enabled == True).all()
     return [r for r in rules if rule_references_fields(r, fields)]
-
-
-def _ast_references_list(node: dict[str, Any], list_type: str, list_name: str) -> bool:
-    """Recursively check whether an AST node references the given security list.
-
-    Matches ``in_list`` leaf nodes whose ``list_type`` and ``list_name`` equal
-    the given values.
-    """
-    if not isinstance(node, dict):
-        return False
-    t = node.get("type")
-    if t in ("and", "or"):
-        return any(_ast_references_list(c, list_type, list_name) for c in node.get("children", []))
-    if t == "not":
-        return _ast_references_list(node.get("child", {}), list_type, list_name)
-    if t == "in_list":
-        return node.get("list_type") == list_type and node.get("list_name") == list_name
-    return False
-
-
-def rules_referencing_list(db: Session, list_type: str, list_name: str) -> list[Any]:
-    """Return SecurityRules whose expression references the given security list.
-
-    Walks each rule's pre-parsed ``expression_ast`` for ``in_list`` leaf nodes
-    matching ``list_type`` and ``list_name``. Used by the global "list in use"
-    delete protection to block deletion of a list referenced by a rule.
-    """
-    from ..models.models import SecurityRule
-
-    matches: list[SecurityRule] = []
-    for rule in db.query(SecurityRule).all():
-        ast = rule.expression_ast
-        if isinstance(ast, dict) and _ast_references_list(ast, list_type, list_name):
-            matches.append(rule)
-    return matches

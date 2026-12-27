@@ -158,7 +158,22 @@ def test_a_host_without_any_site_gets_503(db):
     listener = make_listener(db)
     _rule(db, listener, _backend(db, "shop"), "/shop", ctype="path", op="beg")
 
-    assert 'return  503 "no backend configured";' in server_blocks(angie.generate_config(db))[0]
+    assert "try_files  /.cx-no-backend  =503;" in server_blocks(angie.generate_config(db))[0]
+
+
+def test_the_policy_agent_is_asked_about_a_host_without_any_site(db):
+    """A rule that blocks IP addresses as the host had no effect on listeners
+    without a default backend: `return` answers before the agent is asked, so
+    the visitor got a 503 instead of the 403."""
+    listener = make_listener(db)
+    _rule(db, listener, _backend(db, "shop"), "shop.test")
+
+    block = block_for(angie.generate_config(db), "192.0.2.1")
+    body = re.search(r"location / \{\n(.*?)\n        \}", block, re.S)[1]
+
+    assert "xngin_enable  on;" in block
+    assert "=503;" in body
+    assert "return" not in body
 
 
 # -- What every block needs --------------------------------------------------

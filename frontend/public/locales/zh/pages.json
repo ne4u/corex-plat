@@ -2059,25 +2059,16 @@
       "catalog": "订阅源目录"
     },
     "addList": "添加列表",
-    "addEntry": "添加条目",
     "addFeed": "添加源",
     "tableHeaders": {
       "name": "名称",
-      "description": "描述",
       "entries": "条目",
       "lastUpdated": "最后更新",
       "note": "备注",
-      "type": "类型",
-      "url": "URL",
-      "intervalHours": "间隔（小时）",
-      "enabled": "已启用",
-      "error": "错误"
+      "enabled": "已启用"
     },
-    "selectList": "选择列表",
-    "selectListToView": "选择列表以查看其条目。",
     "noListsYet": "尚无列表。",
     "noEntriesYet": "尚无条目。",
-    "loading": "加载中...",
     "valueLabels": {
       "network": "IP / CIDR",
       "asn": "ASN",
@@ -2089,18 +2080,13 @@
       "editTitle": "编辑列表",
       "addTitle": "添加列表",
       "name": "名称",
-      "description": "描述",
-      "save": "保存"
+      "description": "描述"
     },
     "entryModal": {
-      "editTitle": "编辑条目",
-      "addTitle": "添加条目",
       "searchCountry": "搜索国家...",
-      "note": "备注",
-      "save": "保存"
+      "note": "备注"
     },
     "confirmDeleteList": "删除列表\"{{name}}\"？这也会删除其所有条目。",
-    "confirmDeleteEntry": "删除条目\"{{value}}\"？",
     "feeds": {
       "title": "动态源",
       "editTitle": "编辑源",
@@ -2117,16 +2103,10 @@
       "description": "描述",
       "enabled": "已启用",
       "autoApply": "自动应用",
-      "save": "保存",
-      "noFeedsYet": "尚无任何动态源。",
-      "noEntriesInList": "此列表中没有条目。",
-      "entriesTitle": "条目：{{name}}",
-      "entriesTitleDefault": "条目",
-      "confirmDeleteFeed": "删除源\"{{name}}\"？\n\n点击确定也将删除目标列表及其条目，或点击取消以保留列表。"
+      "noFeedsYet": "尚无任何动态源。"
     },
     "catalog": {
       "managed": "托管",
-      "lastAttempt": "上次尝试",
       "nextAttempt": "下次尝试",
       "failures": "连续失败 {{n}} 次",
       "readOnlySource": "该来源由订阅源目录维护。如需自定义，请删除此订阅源并自行创建。",
@@ -2175,98 +2155,63 @@
   },
   "apiArmor": {
     "title": "API Armor",
-    "description": "GraphQL查询解析、JSON模式验证、JWT/API密钥认证验证、多维行为分析和每端点速率限制。",
+    "noFingerprints": "API Armor 需要启用 HTTP 请求指纹识别。请先在全局选项中启用它。",
     "tabs": {
-      "settings": "设置",
-      "presets": "预设规则",
-      "specs": "OpenAPI规范",
       "schemas": "模式",
       "auth": "认证策略",
-      "keys": "API密钥列表",
-      "profiles": "配置文件",
-      "anomalies": "异常"
-    },
-    "settings": {
-      "enableApiArmor": "启用API Armor",
-      "enableSchemaLearning": "从流量启用模式学习",
-      "enableProfileLearning": "启用行为配置文件学习",
-      "maxBodyBytes": "最大主体字节",
-      "profileRetentionDays": "配置文件保留（天）",
-      "saveSettings": "保存设置",
-      "saving": "保存中...",
-      "settingsSaved": "设置已保存。",
-      "failedToLoadSettings": "加载设置失败",
-      "failedToSaveSettings": "保存设置失败。",
-      "requiresReqFp": "API Armor 需要启用 HTTP 请求指纹识别。请先在全局选项中启用它。",
-      "scope": "范围",
-      "scopeListener": "按监听器（每个监听器选项）",
-      "scopeBackend": "按后端（到所选后端的所有流量）",
-      "scopePath": "按后端 + 路径（所选后端，可选路径模式）",
-      "backendIds": "受保护后端",
-      "pathPatterns": "路径正则表达式",
-      "pathPatternsPlaceholder": "^/api/v1/.*\n^/graphql$"
-    },
-    "presets": {
-      "title": "预设安全规则",
-      "applyAllPresets": "应用所有预设",
-      "appliedRules": "已应用{{count}}条规则。",
-      "failedToLoadPresets": "加载预设失败",
-      "failedToApplyPresets": "应用预设失败。"
+      "behavior": "配置文件",
+      "rules": "预设规则",
+      "settings": "设置"
     },
     "specs": {
       "title": "OpenAPI规范",
-      "importSpec": "导入规范",
-      "specName": "规范名称",
-      "pasteSpec": "在此粘贴OpenAPI JSON/YAML...",
-      "import": "导入",
-      "delete": "删除",
-      "noSpecs": "尚未上传规范。",
-      "specImported": "规范导入成功。",
-      "failedToLoadSpecs": "加载规范失败",
-      "failedToImportSpec": "导入规范失败。",
-      "schemasCount": "v{{version}} • {{count}}个模式"
+      "import": "导入规范",
+      "none": "尚未上传规范。",
+      "paste": "在此粘贴OpenAPI JSON/YAML..."
     },
     "schemas": {
       "title": "API模式",
-      "noSchemas": "未定义模式。",
-      "schemaJson": "模式JSON",
-      "samples": "{{count}}个样本",
-      "delete": "删除",
-      "deleteAll": "删除已学习",
-      "confirmDelete": "删除 {{method}} {{path}}？下次 Apply 会将其从生成的包中移除。匹配的流量会再次学习它。",
-      "confirmDeleteAll": "删除全部 {{count}} 个已学习的模式？OpenAPI 模式保留。下次 Apply 会将其从生成的包中移除。匹配的流量会再次学习它们。",
-      "deleted": "已删除 {{count}} 个已学习模式。",
-      "failedToDelete": "删除模式失败。"
+      "learned": "已学习",
+      "json": "模式JSON",
+      "deleteAll": "删除已学习"
     },
     "auth": {
       "title": "认证策略",
-      "noPolicies": "未配置认证策略。",
-      "type": "类型",
-      "algorithm": "算法",
+      "none": "未配置认证策略。",
       "onFailure": "失败时",
       "issuer": "签发者",
-      "jwtCookie": "可能携带令牌的 Cookie(可选)",
-      "jwtCookieHint": "适用于将 JWT 存放在 Cookie 中的 Web 应用。仍然接受 Authorization 请求头;如果两者同时发送且内容不同,则认证失败。"
+      "algorithm": "算法",
+      "cookie": "可能携带令牌的 Cookie(可选)",
+      "cookieHint": "适用于将 JWT 存放在 Cookie 中的 Web 应用。仍然接受 Authorization 请求头;如果两者同时发送且内容不同,则认证失败。"
     },
     "keys": {
       "title": "API密钥列表",
-      "noLists": "未配置API密钥列表。",
-      "keysCount": "{{count}}个密钥"
+      "none": "未配置API密钥列表。"
     },
     "profiles": {
       "title": "行为配置文件",
-      "noProfiles": "尚未学习配置文件。",
       "learned": "已学习",
       "learning": "学习中",
-      "samples": "{{count}}个样本",
-      "dimensions": "维度：{{dims}}"
+      "none": "尚未学习配置文件。"
     },
     "anomalies": {
-      "title": "检测到的异常",
-      "clearAll": "清除全部",
-      "noAnomalies": "未检测到异常。",
-      "observed": "观察到：",
-      "ip": "IP："
+      "title": "异常",
+      "none": "未检测到异常。",
+      "clear": "清除全部"
+    },
+    "presets": {
+      "title": "预设安全规则"
+    },
+    "settings": {
+      "title": "设置",
+      "enabled": "启用API Armor",
+      "maxBody": "最大主体字节",
+      "scope": "范围",
+      "patterns": "路径正则表达式",
+      "learning": "学习中",
+      "schemas": "从流量启用模式学习",
+      "profiles": "启用行为配置文件学习",
+      "profileRetention": "配置文件保留（天）"
     }
   },
   "businessLogic": {

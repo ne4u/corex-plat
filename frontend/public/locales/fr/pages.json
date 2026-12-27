@@ -2059,25 +2059,16 @@
       "catalog": "Catalogue de flux"
     },
     "addList": "Ajouter une Liste",
-    "addEntry": "Ajouter une Entrée",
     "addFeed": "Ajouter un Flux",
     "tableHeaders": {
       "name": "Nom",
-      "description": "Description",
       "entries": "Entrées",
       "lastUpdated": "Dernière Mise à Jour",
       "note": "Note",
-      "type": "Type",
-      "url": "URL",
-      "intervalHours": "Intervalle (h)",
-      "enabled": "Activé",
-      "error": "Erreur"
+      "enabled": "Activé"
     },
-    "selectList": "Sélectionner une liste",
-    "selectListToView": "Sélectionnez une liste pour voir ses entrées.",
     "noListsYet": "Aucune liste pour le moment.",
     "noEntriesYet": "Aucune entrée pour le moment.",
-    "loading": "Chargement...",
     "valueLabels": {
       "network": "IP / CIDR",
       "asn": "ASN",
@@ -2089,18 +2080,13 @@
       "editTitle": "Modifier la Liste",
       "addTitle": "Ajouter une Liste",
       "name": "Nom",
-      "description": "Description",
-      "save": "Enregistrer"
+      "description": "Description"
     },
     "entryModal": {
-      "editTitle": "Modifier l'Entrée",
-      "addTitle": "Ajouter une Entrée",
       "searchCountry": "Rechercher un pays...",
-      "note": "Note",
-      "save": "Enregistrer"
+      "note": "Note"
     },
     "confirmDeleteList": "Supprimer la liste \"{{name}}\" ? Cela supprime également toutes ses entrées.",
-    "confirmDeleteEntry": "Supprimer l'entrée \"{{value}}\" ?",
     "feeds": {
       "title": "Flux dynamiques",
       "editTitle": "Modifier le Flux",
@@ -2117,16 +2103,10 @@
       "description": "Description",
       "enabled": "Activé",
       "autoApply": "Appliquer automatiquement",
-      "save": "Enregistrer",
-      "noFeedsYet": "Aucun flux dynamique pour le moment.",
-      "noEntriesInList": "Aucune entrée dans cette liste.",
-      "entriesTitle": "Entrées : {{name}}",
-      "entriesTitleDefault": "Entrées",
-      "confirmDeleteFeed": "Supprimer le flux \"{{name}}\" ?\n\nCliquez sur OK pour supprimer également la liste cible et ses entrées, ou Annuler pour conserver la liste."
+      "noFeedsYet": "Aucun flux dynamique pour le moment."
     },
     "catalog": {
       "managed": "Géré",
-      "lastAttempt": "Dernière tentative",
       "nextAttempt": "Prochaine tentative",
       "failures": "{{n}} échecs consécutifs",
       "readOnlySource": "La source est maintenue par le catalogue de flux. Supprimez le flux et créez le vôtre pour le personnaliser.",
@@ -2175,98 +2155,63 @@
   },
   "apiArmor": {
     "title": "API Armor",
-    "description": "Analyse de requêtes GraphQL, validation de schéma JSON, validation d'authentification JWT/API-key, profilage comportemental multidimensionnel et limitation de débit par endpoint.",
+    "noFingerprints": "API Armor nécessite que HTTP Request Fingerprinting soit activé. Activez-le d'abord dans les Options globales.",
     "tabs": {
-      "settings": "Paramètres",
-      "presets": "Règles Prédéfinies",
-      "specs": "Spécifications OpenAPI",
       "schemas": "Schémas",
       "auth": "Politiques d'Auth",
-      "keys": "Listes de Clés API",
-      "profiles": "Profils",
-      "anomalies": "Anomalies"
-    },
-    "settings": {
-      "enableApiArmor": "Activer API Armor",
-      "enableSchemaLearning": "Activer l'apprentissage de schéma depuis le trafic",
-      "enableProfileLearning": "Activer l'apprentissage de profil comportemental",
-      "maxBodyBytes": "Octets Max du Corps",
-      "profileRetentionDays": "Rétention du Profil (jours)",
-      "saveSettings": "Enregistrer les Paramètres",
-      "saving": "Enregistrement...",
-      "settingsSaved": "Paramètres enregistrés.",
-      "failedToLoadSettings": "Échec du chargement des paramètres",
-      "failedToSaveSettings": "Échec de l'enregistrement des paramètres.",
-      "requiresReqFp": "API Armor nécessite que HTTP Request Fingerprinting soit activé. Activez-le d'abord dans les Options globales.",
-      "scope": "Portée",
-      "scopeListener": "Par Listener (option par listener)",
-      "scopeBackend": "Par Backend (tout le trafic vers les backends sélectionnés)",
-      "scopePath": "Par Backend + Chemin (backends sélectionnés, motifs de chemin optionnels)",
-      "backendIds": "Backends Protégés",
-      "pathPatterns": "Motifs Regex de Chemin",
-      "pathPatternsPlaceholder": "^/api/v1/.*\n^/graphql$"
-    },
-    "presets": {
-      "title": "Règles de Sécurité Prédéfinies",
-      "applyAllPresets": "Appliquer Tous les Presets",
-      "appliedRules": "{{count}} règles appliquées.",
-      "failedToLoadPresets": "Échec du chargement des presets",
-      "failedToApplyPresets": "Échec de l'application des presets."
+      "behavior": "Profils",
+      "rules": "Règles Prédéfinies",
+      "settings": "Paramètres"
     },
     "specs": {
       "title": "Spécifications OpenAPI",
-      "importSpec": "Importer une Spécification",
-      "specName": "Nom de la spécification",
-      "pasteSpec": "Collez OpenAPI JSON/YAML ici...",
-      "import": "Importer",
-      "delete": "Supprimer",
-      "noSpecs": "Aucune spécification téléchargée pour le moment.",
-      "specImported": "Spécification importée avec succès.",
-      "failedToLoadSpecs": "Échec du chargement des spécifications",
-      "failedToImportSpec": "Échec de l'importation de la spécification.",
-      "schemasCount": "v{{version}} • {{count}} schémas"
+      "import": "Importer une Spécification",
+      "none": "Aucune spécification téléchargée pour le moment.",
+      "paste": "Collez OpenAPI JSON/YAML ici..."
     },
     "schemas": {
       "title": "Schémas d'API",
-      "noSchemas": "Aucun schéma défini.",
-      "schemaJson": "Schéma JSON",
-      "samples": "{{count}} échantillons",
-      "delete": "Supprimer",
-      "deleteAll": "Supprimer les appris",
-      "confirmDelete": "Supprimer {{method}} {{path}} ? Le prochain Apply le retire du bundle généré. Le trafic correspondant le réapprend.",
-      "confirmDeleteAll": "Supprimer les {{count}} schémas appris ? Les schémas OpenAPI restent. Le prochain Apply les retire du bundle généré. Le trafic correspondant les réapprend.",
-      "deleted": "{{count}} schéma(s) appris supprimé(s).",
-      "failedToDelete": "Échec de la suppression du schéma."
+      "learned": "Appris",
+      "json": "Schéma JSON",
+      "deleteAll": "Supprimer les appris"
     },
     "auth": {
       "title": "Politiques d'Auth",
-      "noPolicies": "Aucune politique d'auth configurée.",
-      "type": "Type",
-      "algorithm": "Algorithme",
+      "none": "Aucune politique d'auth configurée.",
       "onFailure": "En cas d'échec",
       "issuer": "Émetteur",
-      "jwtCookie": "Cookie pouvant contenir le jeton (facultatif)",
-      "jwtCookieHint": "Pour les applications web qui gardent le JWT dans un cookie. L'en-tête Authorization reste accepté ; si les deux sont envoyés et diffèrent, l'authentification échoue."
+      "algorithm": "Algorithme",
+      "cookie": "Cookie pouvant contenir le jeton (facultatif)",
+      "cookieHint": "Pour les applications web qui gardent le JWT dans un cookie. L'en-tête Authorization reste accepté ; si les deux sont envoyés et diffèrent, l'authentification échoue."
     },
     "keys": {
       "title": "Listes de Clés API",
-      "noLists": "Aucune liste de clés API configurée.",
-      "keysCount": "{{count}} clés"
+      "none": "Aucune liste de clés API configurée."
     },
     "profiles": {
       "title": "Profils Comportementaux",
-      "noProfiles": "Aucun profil appris pour le moment.",
       "learned": "Appris",
       "learning": "Apprentissage",
-      "samples": "{{count}} échantillons",
-      "dimensions": "Dimensions : {{dims}}"
+      "none": "Aucun profil appris pour le moment."
     },
     "anomalies": {
-      "title": "Anomalies Détectées",
-      "clearAll": "Tout Effacer",
-      "noAnomalies": "Aucune anomalie détectée.",
-      "observed": "Observé :",
-      "ip": "IP :"
+      "title": "Anomalies",
+      "none": "Aucune anomalie détectée.",
+      "clear": "Tout Effacer"
+    },
+    "presets": {
+      "title": "Règles de Sécurité Prédéfinies"
+    },
+    "settings": {
+      "title": "Paramètres",
+      "enabled": "Activer API Armor",
+      "maxBody": "Octets Max du Corps",
+      "scope": "Portée",
+      "patterns": "Motifs Regex de Chemin",
+      "learning": "Apprentissage",
+      "schemas": "Activer l'apprentissage de schéma depuis le trafic",
+      "profiles": "Activer l'apprentissage de profil comportemental",
+      "profileRetention": "Rétention du Profil (jours)"
     }
   },
   "businessLogic": {

@@ -1709,7 +1709,7 @@ impl PolicyAgent {
         let mut armor = None;
         let mut v = self.decide_request(&rt, req, &mut disc, &mut armor).await;
         if let Some(data) = armor {
-            rt.armor.learn(req, data, Self::listener_id(req));
+            rt.armor.learn(req, data, Self::listener_id(req), &uid, v.action != "allow");
         }
         if v.action != "allow" {
             // The application never sees it, so no response will settle it.
@@ -2097,6 +2097,8 @@ impl PolicyAgent {
                 let mut v = Verdict::deny(403, "policy: api profile anomaly");
                 v.vars.push(("req_fp".into(), data.fp.var()));
                 apply_claim_headers(&mut v, &[], &data.strip_headers);
+                // For the list of anomalies.
+                *armor = Some(data);
                 return v;
             }
             strip_headers = data.strip_headers.clone();
@@ -6370,22 +6372,24 @@ mod tests {
     async fn learning_samples_are_logged_after_the_decision() {
         let dir = std::env::temp_dir().join(format!("pa-learn-{}", rand::random::<u64>()));
         let log = dir.join("profiling.log");
-        let bundle: PolicyBundle = serde_json::from_value(json!({
-            "api_armor": {
-                "enabled": true, "profiling_learning_enabled": true, "profiling_log_path": log,
-                "profile_log_max_body_bytes": 2048,
-                "auth_policies": [{
-                    "id": 1, "name": "web", "enabled": true, "auth_type": "jwt", "on_failure": "block",
-                    "jwt_secret": "s3cret", "jwt_require_exp": false,
+        let agent = |rule: bool| {
+            let bundle: PolicyBundle = serde_json::from_value(json!({
+                "api_armor": {
+                    "enabled": true, "profiling_learning_enabled": true, "profiling_log_path": log,
+                    "profile_log_max_body_bytes": 2048,
+                    "auth_policies": [{
+                        "id": 1, "name": "web", "enabled": true, "auth_type": "jwt", "on_failure": "block",
+                        "jwt_secret": "s3cret", "jwt_require_exp": false,
+                    }],
+                },
+                "security_rules": [{
+                    "id": 1, "name": "deny-all", "enabled": rule, "action": "block",
+                    "expression_ast": {"type": "literal", "value": true},
                 }],
-            },
-            "security_rules": [{
-                "id": 1, "name": "deny-all", "enabled": true, "action": "block",
-                "expression_ast": {"type": "literal", "value": true},
-            }],
-        }))
-        .unwrap();
-        let agent = PolicyAgent::new(bundle, None).unwrap();
+            }))
+            .unwrap();
+            PolicyAgent::new(bundle, None).unwrap()
+        };
         let mut req = http_request();
         req.fields.insert("method".into(), Value::Str("post".into()));
         req.fields.insert("uri".into(), Value::Str("/api//orders/../items?x=1".into()));
@@ -6394,7 +6398,7 @@ mod tests {
         req.headers.insert("content-type".into(), vec!["Application/JSON; charset=utf-8".into()]);
         req.body = br#"{"name":"caf\u00e9","tags":["a","b"],"n":1.5}"#.to_vec();
         // Without credentials it is not something to learn from.
-        assert_eq!(agent.handle(&req).await.status, Some(401));
+        assert_eq!(agent(false).handle(&req).await.status, Some(401));
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &json!({"sub": "u1", "iss": "https://idp"}),
@@ -6402,8 +6406,11 @@ mod tests {
         )
         .unwrap();
         req.headers.insert("authorization".into(), vec![format!("Bearer {token}").into()]);
-        // What a rule denies later on still counts.
-        assert_eq!(agent.handle(&req).await.status, Some(403));
+        // Neither is what a check after API Armor denies.
+        let uri = req.fields.insert("uri".into(), Value::Str("/api/denied".into())).unwrap();
+        assert_eq!(agent(true).handle(&req).await.status, Some(403));
+        req.fields.insert("uri".into(), uri);
+        assert_eq!(agent(false).handle(&req).await.action, "allow");
 
         let mut lines = Vec::new();
         for _ in 0..200 {
@@ -6428,6 +6435,69 @@ mod tests {
             }}},
         }));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn requests_that_differ_from_a_profile_are_logged_with_their_sender() {
+        // The last one is denied by a rule, and only what differs is logged then.
+        for (enforcement, rule, status) in
+            [("log_only", false, None), ("enforce", false, Some(403)), ("log_only", true, Some(403))]
+        {
+            let dir = std::env::temp_dir().join(format!("pa-anomaly-{}", rand::random::<u64>()));
+            let log = dir.join("profiling.log");
+            let bundle: PolicyBundle = serde_json::from_value(json!({
+                "api_armor": {
+                    "enabled": true, "profiling_learning_enabled": true, "profiling_log_path": log,
+                    "profiles": [{
+                        "method": "POST", "path": "/api/items", "learned": true, "enforcement": enforcement,
+                        "dimensions": {"body_structure": {"values": ["[\"name\"]"], "count": 100}},
+                    }],
+                },
+                "security_rules": [{
+                    "id": 1, "name": "deny-all", "enabled": rule, "action": "block",
+                    "expression_ast": {"type": "literal", "value": true},
+                }],
+            }))
+            .unwrap();
+            let agent = PolicyAgent::new(bundle, None).unwrap();
+            let mut req = http_request();
+            req.fields.insert("method".into(), Value::Str("POST".into()));
+            req.fields.insert("uri".into(), Value::Str("/api/items".into()));
+            req.fields.insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(203, 0, 113, 9)));
+            req.fields.insert("vars".into(), Value::Kvl(vec![("api_armor".into(), Value::Str("1".into()))]));
+            req.headers.insert("content-type".into(), vec!["application/json".into()]);
+            let mut uid = String::new();
+            for body in [r#"{"name":"a"}"#, r#"{"name":"a","is_admin":true}"#] {
+                req.body = body.as_bytes().to_vec();
+                let v = agent.handle(&req).await;
+                assert_eq!(v.status, status.filter(|_| rule || body.contains("is_admin")), "{enforcement} {body}");
+                uid = v.vars.iter().find(|(k, _)| k == "unique_id").unwrap().1.to_string();
+            }
+
+            let mut lines: Vec<serde_json::Value> = Vec::new();
+            for _ in 0..200 {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                lines = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+                if lines.last().is_some_and(|l| l["profile_anomaly"] == true) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let differs = lines.pop().unwrap();
+            assert_eq!(lines.len(), usize::from(!rule), "{enforcement}");
+            for usual in lines {
+                assert_eq!(usual["profile_anomaly"], false);
+                assert!(usual.get("client_ip").is_none() && usual.get("request_id").is_none(), "{usual}");
+            }
+            assert_eq!(differs["profile_anomaly"], true);
+            assert_eq!(differs["client_ip"], "203.0.113.9");
+            assert_eq!(differs["request_id"], uid);
+            assert_eq!(differs["body_structure"]["top_keys"], json!(["is_admin", "name"]));
+            // What was denied is marked, and has nothing to learn a schema from.
+            assert_eq!(differs.get("denied").is_some(), status.is_some());
+            assert_eq!(differs.get("body_sample").is_none(), status.is_some());
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     #[tokio::test]

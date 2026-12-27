@@ -169,14 +169,15 @@ class ApiProfile(Base):
 class ApiAnomaly(Base):
     """A request that deviated from the learned ApiProfile on one or more dimensions.
 
-    Recorded by the profiler sampler when enforcement mode is active and a
-    request's dimension values are not in the learned baseline.
+    Recorded by the profiler sampler when a request's dimension values are not
+    in the learned baseline, whether or not the request was denied for it.
     """
 
     __tablename__ = "api_anomalies"
 
     id = Column(Integer, primary_key=True, index=True)
-    listener_id = Column(Integer, ForeignKey("listeners.id"), nullable=True)
+    # Not a foreign key: this is a log, and the listener may be deleted by now.
+    listener_id = Column(Integer, nullable=True)
     method = Column(String, nullable=False)
     path = Column(String, nullable=False)
     dimension = Column(String, nullable=False)  # which dimension was anomalous

@@ -2059,25 +2059,16 @@
       "catalog": "フィードカタログ"
     },
     "addList": "リストを追加",
-    "addEntry": "エントリを追加",
     "addFeed": "フィードを追加",
     "tableHeaders": {
       "name": "名前",
-      "description": "説明",
       "entries": "エントリ",
       "lastUpdated": "最終更新",
       "note": "メモ",
-      "type": "タイプ",
-      "url": "URL",
-      "intervalHours": "間隔（時間）",
-      "enabled": "有効",
-      "error": "エラー"
+      "enabled": "有効"
     },
-    "selectList": "リストを選択",
-    "selectListToView": "エントリを表示するにはリストを選択してください。",
     "noListsYet": "リストがまだありません。",
     "noEntriesYet": "エントリがまだありません。",
-    "loading": "読み込み中...",
     "valueLabels": {
       "network": "IP / CIDR",
       "asn": "ASN",
@@ -2089,18 +2080,13 @@
       "editTitle": "リストを編集",
       "addTitle": "リストを追加",
       "name": "名前",
-      "description": "説明",
-      "save": "保存"
+      "description": "説明"
     },
     "entryModal": {
-      "editTitle": "エントリを編集",
-      "addTitle": "エントリを追加",
       "searchCountry": "国を検索...",
-      "note": "メモ",
-      "save": "保存"
+      "note": "メモ"
     },
     "confirmDeleteList": "リスト\"{{name}}\"を削除しますか？これによりすべてのエントリも削除されます。",
-    "confirmDeleteEntry": "エントリ\"{{value}}\"を削除しますか？",
     "feeds": {
       "title": "動的フィード",
       "editTitle": "フィードを編集",
@@ -2117,16 +2103,10 @@
       "description": "説明",
       "enabled": "有効",
       "autoApply": "自動適用",
-      "save": "保存",
-      "noFeedsYet": "動的フィードがまだありません。",
-      "noEntriesInList": "このリストにエントリがありません。",
-      "entriesTitle": "エントリ: {{name}}",
-      "entriesTitleDefault": "エントリ",
-      "confirmDeleteFeed": "フィード\"{{name}}\"を削除しますか？\n\nOKをクリックしてターゲットリストとそのエントリも削除するか、キャンセルしてリストを保持します。"
+      "noFeedsYet": "動的フィードがまだありません。"
     },
     "catalog": {
       "managed": "管理対象",
-      "lastAttempt": "最終試行",
       "nextAttempt": "次回試行",
       "failures": "{{n}} 回連続で失敗",
       "readOnlySource": "ソースはフィードカタログで管理されています。カスタマイズするには、このフィードを削除して独自に作成してください。",
@@ -2175,98 +2155,63 @@
   },
   "apiArmor": {
     "title": "API Armor",
-    "description": "GraphQLクエリ解析、JSONスキーマ検証、JWT/APIキー認証検証、多次元行動プロファイリング、エンドポイントごとのレート制限。",
+    "noFingerprints": "API Armor を使用するには HTTP Request Fingerprinting を有効にする必要があります。最初にグローバルオプションで有効にしてください。",
     "tabs": {
-      "settings": "設定",
-      "presets": "プリセットルール",
-      "specs": "OpenAPIスペック",
       "schemas": "スキーマ",
       "auth": "認証ポリシー",
-      "keys": "APIキーリスト",
-      "profiles": "プロファイル",
-      "anomalies": "異常"
-    },
-    "settings": {
-      "enableApiArmor": "API Armorを有効化",
-      "enableSchemaLearning": "トラフィックからのスキーマ学習を有効化",
-      "enableProfileLearning": "行動プロファイル学習を有効化",
-      "maxBodyBytes": "最大ボディバイト",
-      "profileRetentionDays": "プロファイル保持（日）",
-      "saveSettings": "設定を保存",
-      "saving": "保存中...",
-      "settingsSaved": "設定が保存されました。",
-      "failedToLoadSettings": "設定の読み込みに失敗しました",
-      "failedToSaveSettings": "設定の保存に失敗しました。",
-      "requiresReqFp": "API Armor を使用するには HTTP Request Fingerprinting を有効にする必要があります。最初にグローバルオプションで有効にしてください。",
-      "scope": "スコープ",
-      "scopeListener": "リスナー別（リスナーごとのオプション）",
-      "scopeBackend": "バックエンド別（選択したバックエンドへの全トラフィック）",
-      "scopePath": "バックエンド + パス別（選択したバックエンド、任意のパスパターン）",
-      "backendIds": "保護対象バックエンド",
-      "pathPatterns": "パス正規表現パターン",
-      "pathPatternsPlaceholder": "^/api/v1/.*\n^/graphql$"
-    },
-    "presets": {
-      "title": "プリセットセキュリティルール",
-      "applyAllPresets": "すべてのプリセットを適用",
-      "appliedRules": "{{count}}件のルールを適用しました。",
-      "failedToLoadPresets": "プリセットの読み込みに失敗しました",
-      "failedToApplyPresets": "プリセットの適用に失敗しました。"
+      "behavior": "プロファイル",
+      "rules": "プリセットルール",
+      "settings": "設定"
     },
     "specs": {
       "title": "OpenAPIスペック",
-      "importSpec": "スペックをインポート",
-      "specName": "スペック名",
-      "pasteSpec": "OpenAPI JSON/YAMLをここに貼り付け...",
-      "import": "インポート",
-      "delete": "削除",
-      "noSpecs": "スペックがまだアップロードされていません。",
-      "specImported": "スペックが正常にインポートされました。",
-      "failedToLoadSpecs": "スペックの読み込みに失敗しました",
-      "failedToImportSpec": "スペックのインポートに失敗しました。",
-      "schemasCount": "v{{version}} • {{count}}スキーマ"
+      "import": "スペックをインポート",
+      "none": "スペックがまだアップロードされていません。",
+      "paste": "OpenAPI JSON/YAMLをここに貼り付け..."
     },
     "schemas": {
       "title": "APIスキーマ",
-      "noSchemas": "スキーマが定義されていません。",
-      "schemaJson": "スキーマJSON",
-      "samples": "{{count}}サンプル",
-      "delete": "削除",
-      "deleteAll": "学習済みを削除",
-      "confirmDelete": "{{method}} {{path}} を削除しますか？次の Apply で生成バンドルから削除されます。一致するトラフィックが再度学習します。",
-      "confirmDeleteAll": "{{count}}件の学習スキーマをすべて削除しますか？OpenAPIスキーマは残ります。次のApplyで生成バンドルから削除されます。一致するトラフィックが再度学習します。",
-      "deleted": "学習済みスキーマを {{count}} 件削除しました。",
-      "failedToDelete": "スキーマの削除に失敗しました。"
+      "learned": "学習済み",
+      "json": "スキーマJSON",
+      "deleteAll": "学習済みを削除"
     },
     "auth": {
       "title": "認証ポリシー",
-      "noPolicies": "認証ポリシーが設定されていません。",
-      "type": "タイプ",
-      "algorithm": "アルゴリズム",
+      "none": "認証ポリシーが設定されていません。",
       "onFailure": "失敗時",
       "issuer": "発行者",
-      "jwtCookie": "トークンを含む可能性のある Cookie(任意)",
-      "jwtCookieHint": "JWT を Cookie に保存する Web アプリ向けです。Authorization ヘッダーも引き続き使えます。両方が送信され、内容が異なる場合は認証に失敗します。"
+      "algorithm": "アルゴリズム",
+      "cookie": "トークンを含む可能性のある Cookie(任意)",
+      "cookieHint": "JWT を Cookie に保存する Web アプリ向けです。Authorization ヘッダーも引き続き使えます。両方が送信され、内容が異なる場合は認証に失敗します。"
     },
     "keys": {
       "title": "APIキーリスト",
-      "noLists": "APIキーリストが設定されていません。",
-      "keysCount": "{{count}}キー"
+      "none": "APIキーリストが設定されていません。"
     },
     "profiles": {
       "title": "行動プロファイル",
-      "noProfiles": "プロファイルがまだ学習されていません。",
       "learned": "学習済み",
       "learning": "学習中",
-      "samples": "{{count}}サンプル",
-      "dimensions": "次元: {{dims}}"
+      "none": "プロファイルがまだ学習されていません。"
     },
     "anomalies": {
-      "title": "検出された異常",
-      "clearAll": "すべて消去",
-      "noAnomalies": "異常は検出されませんでした。",
-      "observed": "観測:",
-      "ip": "IP:"
+      "title": "異常",
+      "none": "異常は検出されませんでした。",
+      "clear": "すべて消去"
+    },
+    "presets": {
+      "title": "プリセットセキュリティルール"
+    },
+    "settings": {
+      "title": "設定",
+      "enabled": "API Armorを有効化",
+      "maxBody": "最大ボディバイト",
+      "scope": "スコープ",
+      "patterns": "パス正規表現パターン",
+      "learning": "学習中",
+      "schemas": "トラフィックからのスキーマ学習を有効化",
+      "profiles": "行動プロファイル学習を有効化",
+      "profileRetention": "プロファイル保持（日）"
     }
   },
   "businessLogic": {

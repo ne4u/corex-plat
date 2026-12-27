@@ -6,7 +6,6 @@ from sqlalchemy import JSON, or_
 from sqlalchemy.orm import Session
 
 from ..models.models import (
-    ApiAnomaly,
     ApiProfile,
     AuthPolicy,
     Backend,
@@ -52,7 +51,6 @@ _LISTENER_REFERENCES = (
     ((ResponseHeader.listener_id, ResponseHeader.listener_ids), "response header", "response headers"),
     ((CustomErrorPage.listener_id, CustomErrorPage.listener_ids), "error page", "error pages"),
     ((ApiProfile.listener_id,), "API Armor profile", "API Armor profiles"),
-    ((ApiAnomaly.listener_id,), "API Armor anomaly", "API Armor anomalies"),
     ((OpenApiSpec.listener_ids,), "API specification", "API specifications"),
     ((AuthPolicy.listener_ids,), "auth policy", "auth policies"),
     ((LogicLogin.listener_ids,), "business logic login", "business logic logins"),

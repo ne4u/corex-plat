@@ -59,33 +59,30 @@ def _mcp_event(decision, **extra):
     ) + "\n"
 
 
-def test_samplers_route_governance_events(client, db, tmp_path):
+def test_samplers_route_governance_events(client, db, temp_agent_paths):
     from app.models.agent_governance import AgentEvent
     from app.models.mcp import McpEvent
     from app.models.models import WafMetric
     from app.services import mcp_metrics, waf_metrics
     from app.services.settings import set_setting
 
-    waf_log = tmp_path / "policy-agent.log"
-    waf_log.write_text(
-        _http_line("allow")
-        + _http_line("deny:insufficient_scope", status=403)
-        + json.dumps({"time": 1, "unique_id": "w", "module": "rules", "action": "deny", "status": 403,
-                      "rule_id": 942100, "msg": "SQLi", "uri": "/x"}) + "\n"
-    )
-    waf_metrics._ingest_file(str(waf_log), 0, db, None)
+    with open(temp_agent_paths["log"], "w") as waf_log:
+        waf_log.write(
+            _http_line("allow")
+            + _http_line("deny:insufficient_scope", status=403)
+            + json.dumps({"time": 1, "unique_id": "w", "module": "rules", "action": "deny", "status": 403,
+                          "rule_id": 942100, "msg": "SQLi", "uri": "/x"}) + "\n"
+        )
+    waf_metrics.sample_waf_metrics()
 
-    mcp_log = tmp_path / "events.ndjson"
-    mcp_log.write_text(_mcp_event("approval_pending") + json.dumps({"ts": "2025-12-21T10:00:01Z", "method": "tools/list"}) + "\n")
-    mcp_metrics._ingest_file(str(mcp_log), 0, db)
-    db.commit()
+    mcp_events = [json.loads(_mcp_event("approval_pending")), {"ts": "2025-12-21T10:00:01Z", "method": "tools/list"}]
+    mcp_metrics._save_events(mcp_events)
     # Governance disabled: MCP decisions are not mirrored.
     assert db.query(AgentEvent).filter(AgentEvent.plane == "mcp").count() == 0
     assert db.query(McpEvent).count() == 2
 
     set_setting(db, "agent_governance_enabled", "true")
-    mcp_metrics._ingest_file(str(mcp_log), 0, db)
-    db.commit()
+    mcp_metrics._save_events(mcp_events)
 
     # Governance lines are kept out of WAF metrics.
     assert [m.rule_id for m in db.query(WafMetric).all()] == ["942100"]

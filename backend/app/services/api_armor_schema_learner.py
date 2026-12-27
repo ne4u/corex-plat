@@ -5,9 +5,7 @@ enabled, merges observed request bodies ("body_sample") into per-endpoint
 learned JSON Schemas. It also prunes old learned schemas by retention.
 """
 
-import json
 import logging
-import os
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -18,8 +16,9 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.api_armor import ApiSchema
-from .api_armor_profiler import api_armor_learning_on, ensure_profiling_log_dir, profiling_log_path, read_rotated_tail
+from .api_armor_profiler import api_armor_learning_on, ensure_profiling_log_dir, profiling_log_path
 from .api_armor_schemas import merge_learned_schema, merge_learned_shape
+from .log_tail import LogTail
 from .settings import get_setting
 
 logger = logging.getLogger(__name__)
@@ -37,10 +36,8 @@ class ApiArmorSchemaLearner:
         self.sample_interval = sample_interval
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
-        self._offset = 0
-        self._inode = 0
         self._last_prune_at = 0.0  # throttle DB prune to once per hour
-        self._load_offset()
+        self._tail = LogTail(self.log_path, self.log_path + ".schema.offset", self._save, self._stop_event.is_set)
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -69,88 +66,15 @@ class ApiArmorSchemaLearner:
                 logger.error("API Armor schema learner error: %s", e)
             self._stop_event.wait(self.sample_interval)
 
-    def _state_path(self) -> str:
-        return self.log_path + ".schema.offset"
-
-    def _load_offset(self) -> None:
-        try:
-            with open(self._state_path()) as handle:
-                data = json.load(handle)
-            self._offset = int(data.get("offset", 0))
-            self._inode = int(data.get("inode", 0))
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            self._offset = 0
-            self._inode = 0
-
-    def _save_offset(self, inode: int) -> None:
-        tmp = self._state_path() + ".tmp"
-        with open(tmp, "w") as handle:
-            json.dump({"offset": self._offset, "inode": inode}, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, self._state_path())
-
     def _process_new_lines(self) -> int:
-        if not os.path.exists(self.log_path):
-            return 0
+        return self._tail.drain()
 
-        try:
-            stat = os.stat(self.log_path)
-        except OSError:
-            return 0
-
-        rotated_entries: list[dict[str, Any]] = []
-        switched = False
-        if self._inode and stat.st_ino != self._inode:
-            rotated_entries = read_rotated_tail(self.log_path, self._inode, self._offset)
-            self._offset = 0
-            switched = True
-        if stat.st_size < self._offset:
-            self._offset = 0
-        if stat.st_size == self._offset and not rotated_entries:
-            if switched:
-                self._inode = stat.st_ino
-                try:
-                    self._save_offset(stat.st_ino)
-                except OSError as exc:
-                    logger.error("Error persisting schema-learner offset: %s", exc)
-            return 0
-
-        entries: list[dict[str, Any]] = list(rotated_entries)
-        try:
-            with open(self.log_path) as handle:
-                handle.seek(self._offset)
-                for line in handle:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entries.append(json.loads(line))
-                    except (json.JSONDecodeError, KeyError) as exc:
-                        logger.debug("Skipping malformed schema-learning log line: %s", exc)
-                self._offset = handle.tell()
-        except OSError as exc:
-            logger.error("Error reading profiling log for schema learning: %s", exc)
-            return 0
-
-        if entries:
-            db = SessionLocal()
-            try:
-                for entry in entries:
-                    ingest_schema_learning_entry(db, entry, commit=False)
-                db.commit()
-            except Exception as exc:
-                logger.error("Error merging learned schemas: %s", exc)
-                db.rollback()
-                return 0
-            finally:
-                db.close()
-        try:
-            self._save_offset(stat.st_ino)
-            self._inode = stat.st_ino
-        except OSError as exc:
-            logger.error("Error persisting schema-learner offset: %s", exc)
-        return len(entries)
+    @staticmethod
+    def _save(entries: list[dict[str, Any]]) -> None:
+        with SessionLocal() as db:
+            for entry in entries:
+                ingest_schema_learning_entry(db, entry, commit=False)
+            db.commit()
 
     def _prune_old_schemas(self) -> None:
         now = time.monotonic()
@@ -193,7 +117,7 @@ def ingest_schema_learning_entry(db: Session, entry: dict[str, Any], *, commit: 
     path = entry.get("path", "")
     if not method or not path:
         return
-    if entry.get("auth_valid") is False:
+    if entry.get("auth_valid") is False or entry.get("denied"):
         return
 
     body = entry.get("body_sample")

@@ -251,6 +251,7 @@ export const securityLists = {
     entries: {
       list: (lid: number) => api.get(`/security-lists/network/${lid}/entries`),
       create: (lid: number, data: Record<string, unknown>) => api.post(`/security-lists/network/${lid}/entries`, data),
+      addMany: (lid: number, entries: { value: string; note?: string | null }[]) => api.post(`/security-lists/network/${lid}/entries/batch`, { entries }),
       update: (lid: number, eid: number, data: Record<string, unknown>) => api.put(`/security-lists/network/${lid}/entries/${eid}`, data),
       remove: (lid: number, eid: number) => api.delete(`/security-lists/network/${lid}/entries/${eid}`),
     },
@@ -263,6 +264,7 @@ export const securityLists = {
     entries: {
       list: (lid: number) => api.get(`/security-lists/asn/${lid}/entries`),
       create: (lid: number, data: Record<string, unknown>) => api.post(`/security-lists/asn/${lid}/entries`, data),
+      addMany: (lid: number, entries: { value: string; note?: string | null }[]) => api.post(`/security-lists/asn/${lid}/entries/batch`, { entries }),
       update: (lid: number, eid: number, data: Record<string, unknown>) => api.put(`/security-lists/asn/${lid}/entries/${eid}`, data),
       remove: (lid: number, eid: number) => api.delete(`/security-lists/asn/${lid}/entries/${eid}`),
     },
@@ -276,6 +278,7 @@ export const securityLists = {
     entries: {
       list: (lid: number) => api.get(`/security-lists/geo/${lid}/entries`),
       create: (lid: number, data: Record<string, unknown>) => api.post(`/security-lists/geo/${lid}/entries`, data),
+      addMany: (lid: number, entries: { value: string; note?: string | null }[]) => api.post(`/security-lists/geo/${lid}/entries/batch`, { entries }),
       update: (lid: number, eid: number, data: Record<string, unknown>) => api.put(`/security-lists/geo/${lid}/entries/${eid}`, data),
       remove: (lid: number, eid: number) => api.delete(`/security-lists/geo/${lid}/entries/${eid}`),
     },
@@ -288,6 +291,7 @@ export const securityLists = {
     entries: {
       list: (lid: number) => api.get(`/security-lists/ja4/${lid}/entries`),
       create: (lid: number, data: Record<string, unknown>) => api.post(`/security-lists/ja4/${lid}/entries`, data),
+      addMany: (lid: number, entries: { value: string; note?: string | null }[]) => api.post(`/security-lists/ja4/${lid}/entries/batch`, { entries }),
       update: (lid: number, eid: number, data: Record<string, unknown>) => api.put(`/security-lists/ja4/${lid}/entries/${eid}`, data),
       remove: (lid: number, eid: number) => api.delete(`/security-lists/ja4/${lid}/entries/${eid}`),
     },
@@ -300,6 +304,7 @@ export const securityLists = {
     entries: {
       list: (lid: number) => api.get(`/security-lists/pattern/${lid}/entries`),
       create: (lid: number, data: Record<string, unknown>) => api.post(`/security-lists/pattern/${lid}/entries`, data),
+      addMany: (lid: number, entries: { value: string; note?: string | null }[]) => api.post(`/security-lists/pattern/${lid}/entries/batch`, { entries }),
       update: (lid: number, eid: number, data: Record<string, unknown>) => api.put(`/security-lists/pattern/${lid}/entries/${eid}`, data),
       remove: (lid: number, eid: number) => api.delete(`/security-lists/pattern/${lid}/entries/${eid}`),
     },
@@ -954,6 +959,7 @@ export const apiArmor = {
   profiles: {
     list: (params?: Record<string, unknown>) => api.get('/api-armor/profiles', { params }),
     get: (id: number) => api.get(`/api-armor/profiles/${id}`),
+    update: (id: number, data: Record<string, unknown>) => api.put(`/api-armor/profiles/${id}`, data),
     finalize: (id: number, minSamples?: number) =>
       api.post(`/api-armor/profiles/${id}/finalize`, {}, { params: minSamples ? { min_samples: minSamples } : {} }),
     delete: (id: number) => api.delete(`/api-armor/profiles/${id}`),

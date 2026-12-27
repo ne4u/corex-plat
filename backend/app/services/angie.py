@@ -4536,7 +4536,10 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         elif backend:
             body, webp[backend.id] = proxy(backend)
         else:
-            body = 'return  503 "no backend configured";'
+            # Not `return`: Angie runs that before it asks the policy agent, so
+            # a request that a security rule blocks would get the 503 as well.
+            # The file does not exist.
+            body = "try_files  /.cx-no-backend  =503;"
         locations += [_backend_rule_comment(rule) for rule in site.whole_host_rules.values()]
         locations.append(_block("location /", body))
 

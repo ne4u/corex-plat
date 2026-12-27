@@ -152,7 +152,7 @@ def test_other_settings_start_another_count(db, shop):
 
 
 def seen(db, listener, path, ids=(), n=50, **over):
-    now = int(utcnow().timestamp())
+    now = int(time.time())
     entry = {"v": 1, "host": "shop.example.com", "method": "GET", "path": path, "listener_id": listener.id}
     counts = {"backend_id": 1, "count": n, "status": {"2xx": n}, "first_seen": now, "last_seen": now}
     fields = [{"when": when, "name": name, "n": n, "values": values} for when, name, values in ids]
@@ -178,7 +178,7 @@ def test_a_new_page_gets_in_when_the_fields_are_full(db, monkeypatch):
     listener = make_listener(db, name="web")
 
     def report(names, values=20, n=12, ago=0):
-        last = int((utcnow() - timedelta(days=ago)).timestamp())
+        last = int(time.time()) - ago * 86400
         return seen(db, listener, "/index.php", [(f"page={x}", "id", values) for x in names], n=n, last_seen=last)
 
     def shown():

@@ -27,7 +27,8 @@ export function TabHeader({ title, count, description, children }: {
 
 export function TableCard({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-sm">
+    // "relative" keeps hidden headers inside, or they make the whole page scroll sideways.
+    <div className="relative overflow-x-auto rounded-lg border border-border bg-card shadow-sm">
       <table className={cn('w-full text-start text-sm', className)}>{children}</table>
     </div>
   )

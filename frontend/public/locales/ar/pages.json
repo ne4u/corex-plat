@@ -2059,25 +2059,16 @@
       "catalog": "كتالوج الموجزات"
     },
     "addList": "إضافة قائمة",
-    "addEntry": "إضافة إدخال",
     "addFeed": "إضافة موجز",
     "tableHeaders": {
       "name": "الاسم",
-      "description": "الوصف",
       "entries": "الإدخالات",
       "lastUpdated": "آخر تحديث",
       "note": "ملاحظة",
-      "type": "النوع",
-      "url": "URL",
-      "intervalHours": "الفاصل (س)",
-      "enabled": "مفعّل",
-      "error": "خطأ"
+      "enabled": "مفعّل"
     },
-    "selectList": "اختر قائمة",
-    "selectListToView": "اختر قائمة لعرض إدخالاتها.",
     "noListsYet": "لا توجد قوائم بعد.",
     "noEntriesYet": "لا توجد إدخالات بعد.",
-    "loading": "جارٍ التحميل...",
     "valueLabels": {
       "network": "IP / CIDR",
       "asn": "ASN",
@@ -2089,18 +2080,13 @@
       "editTitle": "تعديل القائمة",
       "addTitle": "إضافة قائمة",
       "name": "الاسم",
-      "description": "الوصف",
-      "save": "حفظ"
+      "description": "الوصف"
     },
     "entryModal": {
-      "editTitle": "تعديل الإدخال",
-      "addTitle": "إضافة إدخال",
       "searchCountry": "ابحث عن دولة...",
-      "note": "ملاحظة",
-      "save": "حفظ"
+      "note": "ملاحظة"
     },
     "confirmDeleteList": "حذف القائمة \"{{name}}\"؟ سيؤدي هذا أيضاً إلى حذف جميع إدخالاتها.",
-    "confirmDeleteEntry": "حذف الإدخال \"{{value}}\"؟",
     "feeds": {
       "title": "موجزات ديناميكية",
       "editTitle": "تعديل الموجز",
@@ -2117,16 +2103,10 @@
       "description": "الوصف",
       "enabled": "مفعّل",
       "autoApply": "تطبيق تلقائي",
-      "save": "حفظ",
-      "noFeedsYet": "لا توجد موجزات ديناميكية بعد.",
-      "noEntriesInList": "لا توجد إدخالات في هذه القائمة.",
-      "entriesTitle": "الإدخالات: {{name}}",
-      "entriesTitleDefault": "الإدخالات",
-      "confirmDeleteFeed": "حذف الموجز \"{{name}}\"؟\n\nانقر موافق لحذف القائمة المستهدفة وإدخالاتها أيضاً، أو إلغاء للاحتفاظ بالقائمة."
+      "noFeedsYet": "لا توجد موجزات ديناميكية بعد."
     },
     "catalog": {
       "managed": "مُدار",
-      "lastAttempt": "آخر محاولة",
       "nextAttempt": "المحاولة التالية",
       "failures": "إخفاقات متتالية: {{n}}",
       "readOnlySource": "يتولى كتالوج الموجزات صيانة المصدر. لتخصيصه، احذف الموجز وأنشئ موجزك الخاص.",
@@ -2175,98 +2155,63 @@
   },
   "apiArmor": {
     "title": "درع API",
-    "description": "تحليل استعلامات GraphQL، التحقق من مخطط JSON، التحقق من مصادقة JWT/API-key، التنميط السلوكي متعدد الأبعاد، وتقييد المعدل لكل نقطة نهاية.",
+    "noFingerprints": "يتطلب API Armor تمكين HTTP Request Fingerprinting. قم بتمكينه في الخيارات العامة أولاً.",
     "tabs": {
-      "settings": "الإعدادات",
-      "presets": "قواعد مسبقة",
-      "specs": "مواصفات OpenAPI",
       "schemas": "المخططات",
       "auth": "سياسات المصادقة",
-      "keys": "قوائم مفاتيح API",
-      "profiles": "الملفات",
-      "anomalies": "الحالات الشاذة"
-    },
-    "settings": {
-      "enableApiArmor": "تفعيل درع API",
-      "enableSchemaLearning": "تفعيل تعلم المخطط من حركة المرور",
-      "enableProfileLearning": "تفعيل تعلم الملف السلوكي",
-      "maxBodyBytes": "أقصى بايت للنص",
-      "profileRetentionDays": "احتفاظ الملف (أيام)",
-      "saveSettings": "حفظ الإعدادات",
-      "saving": "جارٍ الحفظ...",
-      "settingsSaved": "تم حفظ الإعدادات.",
-      "failedToLoadSettings": "فشل تحميل الإعدادات",
-      "failedToSaveSettings": "فشل حفظ الإعدادات.",
-      "requiresReqFp": "يتطلب API Armor تمكين HTTP Request Fingerprinting. قم بتمكينه في الخيارات العامة أولاً.",
-      "scope": "النطاق",
-      "scopeListener": "حسب المستمع (خيار لكل مستمع)",
-      "scopeBackend": "حسب الخادم الخلفي (كل حركة المرور إلى الخوادم الخلفية المحددة)",
-      "scopePath": "حسب الخادم الخلفي + المسار (الخوادم الخلفية المحددة، أنماط المسارات اختيارية)",
-      "backendIds": "الخوادم الخلفية المحمية",
-      "pathPatterns": "أنماط Regex للمسار",
-      "pathPatternsPlaceholder": "^/api/v1/.*\n^/graphql$"
-    },
-    "presets": {
-      "title": "قواعد أمان مسبقة",
-      "applyAllPresets": "تطبيق جميع القواعد المسبقة",
-      "appliedRules": "تم تطبيق {{count}} قاعدة.",
-      "failedToLoadPresets": "فشل تحميل القواعد المسبقة",
-      "failedToApplyPresets": "فشل تطبيق القواعد المسبقة."
+      "behavior": "الملفات",
+      "rules": "قواعد مسبقة",
+      "settings": "الإعدادات"
     },
     "specs": {
       "title": "مواصفات OpenAPI",
-      "importSpec": "استيراد مواصفة",
-      "specName": "اسم المواصفة",
-      "pasteSpec": "الصق OpenAPI JSON/YAML هنا...",
-      "import": "استيراد",
-      "delete": "حذف",
-      "noSpecs": "لم يتم رفع أي مواصفات بعد.",
-      "specImported": "تم استيراد المواصفة بنجاح.",
-      "failedToLoadSpecs": "فشل تحميل المواصفات",
-      "failedToImportSpec": "فشل استيراد المواصفة.",
-      "schemasCount": "v{{version}} • {{count}} مخططات"
+      "import": "استيراد مواصفة",
+      "none": "لم يتم رفع أي مواصفات بعد.",
+      "paste": "الصق OpenAPI JSON/YAML هنا..."
     },
     "schemas": {
       "title": "مخططات API",
-      "noSchemas": "لا توجد مخططات معرّفة.",
-      "schemaJson": "مخطط JSON",
-      "samples": "{{count}} عينات",
-      "delete": "حذف",
-      "deleteAll": "حذف المتعلَّمة",
-      "confirmDelete": "حذف {{method}} {{path}}؟ يزيله Apply التالي من الحزمة المولدة. تعيد الحركة المطابقة تعلّمه.",
-      "confirmDeleteAll": "حذف كل المخططات المتعلَّمة ({{count}})؟ تبقى مخططات OpenAPI. يزيلها Apply التالي من الحزمة المولدة. تعيد الحركة المطابقة تعلّمها.",
-      "deleted": "تم حذف {{count}} من المخططات المتعلَّمة.",
-      "failedToDelete": "فشل حذف المخطط."
+      "learned": "تم التعلم",
+      "json": "مخطط JSON",
+      "deleteAll": "حذف المتعلَّمة"
     },
     "auth": {
       "title": "سياسات المصادقة",
-      "noPolicies": "لا توجد سياسات مصادقة مُعدة.",
-      "type": "النوع",
-      "algorithm": "الخوارزمية",
+      "none": "لا توجد سياسات مصادقة مُعدة.",
       "onFailure": "عند الفشل",
       "issuer": "المُصدِر",
-      "jwtCookie": "ملف تعريف الارتباط الذي قد يحمل الرمز (اختياري)",
-      "jwtCookieHint": "لتطبيقات الويب التي تحفظ JWT في ملف تعريف ارتباط. تظل ترويسة Authorization مقبولة؛ وإذا أُرسل الاثنان وكانا مختلفين تفشل المصادقة."
+      "algorithm": "الخوارزمية",
+      "cookie": "ملف تعريف الارتباط الذي قد يحمل الرمز (اختياري)",
+      "cookieHint": "لتطبيقات الويب التي تحفظ JWT في ملف تعريف ارتباط. تظل ترويسة Authorization مقبولة؛ وإذا أُرسل الاثنان وكانا مختلفين تفشل المصادقة."
     },
     "keys": {
       "title": "قوائم مفاتيح API",
-      "noLists": "لا توجد قوائم مفاتيح API مُعدة.",
-      "keysCount": "{{count}} مفاتيح"
+      "none": "لا توجد قوائم مفاتيح API مُعدة."
     },
     "profiles": {
       "title": "الملفات السلوكية",
-      "noProfiles": "لم يتم تعلم أي ملفات بعد.",
       "learned": "تم التعلم",
       "learning": "جارٍ التعلم",
-      "samples": "{{count}} عينات",
-      "dimensions": "الأبعاد: {{dims}}"
+      "none": "لم يتم تعلم أي ملفات بعد."
     },
     "anomalies": {
-      "title": "الحالات الشاذة المكتشفة",
-      "clearAll": "مسح الكل",
-      "noAnomalies": "لم يتم اكتشاف حالات شاذة.",
-      "observed": "الملاحظ:",
-      "ip": "IP:"
+      "title": "الحالات الشاذة",
+      "none": "لم يتم اكتشاف حالات شاذة.",
+      "clear": "مسح الكل"
+    },
+    "presets": {
+      "title": "قواعد أمان مسبقة"
+    },
+    "settings": {
+      "title": "الإعدادات",
+      "enabled": "تفعيل درع API",
+      "maxBody": "أقصى بايت للنص",
+      "scope": "النطاق",
+      "patterns": "أنماط Regex للمسار",
+      "learning": "جارٍ التعلم",
+      "schemas": "تفعيل تعلم المخطط من حركة المرور",
+      "profiles": "تفعيل تعلم الملف السلوكي",
+      "profileRetention": "احتفاظ الملف (أيام)"
     }
   },
   "businessLogic": {

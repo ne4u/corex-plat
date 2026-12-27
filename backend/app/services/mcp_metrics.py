@@ -4,7 +4,6 @@ Mirrors the WAF metrics sampler pattern: file offset tracking, periodic sampling
 time-bucketed aggregation with breakdown support.
 """
 
-import json
 import logging
 import os
 import threading
@@ -19,7 +18,8 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import cache
 from ..models.mcp import McpEvent
-from . import agent_events, tail_state
+from . import agent_events
+from .log_tail import drain_pair, parse_object
 
 logger = logging.getLogger(__name__)
 
@@ -32,125 +32,52 @@ def _offset_path() -> str:
     return os.path.join(base, ".mcp_metrics_offset")
 
 
-def _rotated_path() -> str:
-    return settings.MCP_EVENTS_LOG_PATH + ".1"
-
-
-def _read_offsets() -> dict:
-    return tail_state.read_offsets(_offset_path())
-
-
-def _write_offsets(state: dict) -> None:
-    tail_state.write_offsets(_offset_path(), state)
-
-
-def _parse_event_line(line: str) -> dict[str, Any] | None:
-    """Parse a single NDJSON event line."""
-    line = line.strip()
-    if not line:
-        return None
+def _event(parsed: dict[str, Any]) -> McpEvent:
     try:
-        data = json.loads(line)
-        if not isinstance(data, dict):
-            return None
-        return data
-    except json.JSONDecodeError:
-        return None
+        captured_at = datetime.fromisoformat(parsed.get("ts")).replace(tzinfo=None)
+    except Exception:
+        captured_at = datetime.now(UTC).replace(tzinfo=None)
+    return McpEvent(
+        captured_at=captured_at,
+        request_id=parsed.get("request_id"),
+        session_id=parsed.get("session_id"),
+        identity_id=parsed.get("identity_id"),
+        identity_name=parsed.get("identity_name"),
+        team_id=parsed.get("team_id"),
+        team_name=parsed.get("team_name"),
+        server_id=parsed.get("server_id"),
+        server_name=parsed.get("server_name"),
+        jsonrpc_method=parsed.get("method"),
+        tool=parsed.get("tool"),
+        resource_uri=parsed.get("resource_uri"),
+        prompt=parsed.get("prompt"),
+        action=parsed.get("action"),
+        status=parsed.get("status"),
+        latency_ms=parsed.get("latency_ms"),
+        error=parsed.get("error"),
+        bytes_in=parsed.get("bytes_in"),
+        bytes_out=parsed.get("bytes_out"),
+        dlp_hits=parsed.get("dlp_hits"),
+        guardrail_hits=parsed.get("guardrail_hits"),
+    )
 
 
-def _ingest_file(path: str, offset: int, db: Session) -> tuple[int, int]:
-    """Ingest new NDJSON lines from ``path`` at ``offset``; return (rows, new_offset)."""
-    new_records = 0
-    current_size = os.path.getsize(path)
-    if current_size < offset:
-        logger.warning("MCP events file %s shrank below sampler offset %d; resuming at 0", path, offset)
-        offset = 0
-    governed: bool | None = None
-    with open(path, encoding="utf-8", errors="replace") as f:
-        f.seek(offset)
-        for line in f:
-            parsed = _parse_event_line(line)
-            if not parsed:
-                continue
-            if parsed.get("decision"):
-                if governed is None:
-                    governed = agent_events.governance_enabled(db)
-                gov = agent_events.from_mcp_event(parsed) if governed else None
-                if gov is not None:
-                    db.add(gov)
-
-            ts_str = parsed.get("ts")
-            try:
-                captured_at = datetime.fromisoformat(ts_str).replace(tzinfo=None)
-            except Exception:
-                captured_at = datetime.now(UTC).replace(tzinfo=None)
-
-            event = McpEvent(
-                captured_at=captured_at,
-                request_id=parsed.get("request_id"),
-                session_id=parsed.get("session_id"),
-                identity_id=parsed.get("identity_id"),
-                identity_name=parsed.get("identity_name"),
-                team_id=parsed.get("team_id"),
-                team_name=parsed.get("team_name"),
-                server_id=parsed.get("server_id"),
-                server_name=parsed.get("server_name"),
-                jsonrpc_method=parsed.get("method"),
-                tool=parsed.get("tool"),
-                resource_uri=parsed.get("resource_uri"),
-                prompt=parsed.get("prompt"),
-                action=parsed.get("action"),
-                status=parsed.get("status"),
-                latency_ms=parsed.get("latency_ms"),
-                error=parsed.get("error"),
-                bytes_in=parsed.get("bytes_in"),
-                bytes_out=parsed.get("bytes_out"),
-                dlp_hits=parsed.get("dlp_hits"),
-                guardrail_hits=parsed.get("guardrail_hits"),
-            )
-            db.add(event)
-            new_records += 1
-        new_offset = f.tell()
-    if new_records:
-        logger.info("Stored %d MCP events from %s", new_records, path)
-    return new_records, new_offset
+def _save_events(entries: list[dict[str, Any]]) -> None:
+    with SessionLocal() as db:
+        db.add_all(_event(entry) for entry in entries)
+        decisions = [entry for entry in entries if entry.get("decision")]
+        if decisions and agent_events.governance_enabled(db):
+            db.add_all(event for entry in decisions if (event := agent_events.from_mcp_event(entry)) is not None)
+        db.commit()
+    logger.info("Stored %d MCP events", len(entries))
 
 
 def sample_mcp_metrics() -> None:
     """Read new lines from the events log and store them as McpEvent rows."""
-    live = settings.MCP_EVENTS_LOG_PATH
-    rotated = _rotated_path()
-    if not os.path.exists(live) and not os.path.exists(rotated):
-        return
-
-    db = None
-    state: dict | None = None
     try:
-        # reconcile detects rotations the gateway performed since the last
-        # run (by inode) and carries the live offset into .1 so the unsampled
-        # tail is drained instead of lost.
-        state = tail_state.reconcile(_read_offsets(), live, rotated)
-
-        db = SessionLocal()
-
-        # Drain the rotated file first, then the live file.
-        for path, key in ((rotated, "rotated"), (live, "live")):
-            if not os.path.exists(path):
-                state[key] = 0
-                continue
-            _, new_offset = _ingest_file(path, int(state.get(key, 0)), db)
-            state[key] = new_offset
-        db.commit()
+        drain_pair(settings.MCP_EVENTS_LOG_PATH, _offset_path(), parse_object, _save_events)
     except Exception as exc:
         logger.exception("Failed to sample MCP metrics: %s", exc)
-    finally:
-        if state is not None:
-            _write_offsets(state)
-        if db:
-            try:
-                db.close()
-            except Exception:
-                pass
 
 
 def prune_mcp_metrics(db: Session) -> int:
@@ -169,9 +96,8 @@ def _mcp_sampler_loop() -> None:
             leader.pause_while_lost()
             sample_mcp_metrics()
             try:
-                db = SessionLocal()
-                prune_mcp_metrics(db)
-                db.close()
+                with SessionLocal() as db:
+                    prune_mcp_metrics(db)
             except Exception:
                 pass
         except Exception as exc:

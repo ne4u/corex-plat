@@ -7,7 +7,6 @@ from ..schemas.rate_limits import RateLimitCreate, RateLimitUpdate
 from .haproxy_expr import haproxy_acl_to_ast
 from .security_rules import (
     _ast_references_field,
-    _ast_references_list,
     parse_expression,
     to_dnf,
     translate,
@@ -109,12 +108,6 @@ def reads_fields(limit: RateLimit, fields: tuple[str, ...]) -> bool:
     """Whether the expression of a rate limit uses any of ``fields``."""
     ast = _advanced_ast(limit)
     return any(_ast_references_field(ast, field) for field in fields)
-
-
-def rate_limits_referencing_list(db: Session, list_type: str, list_name: str) -> list[RateLimit]:
-    return [
-        limit for limit in list_rate_limits(db) if _ast_references_list(_advanced_ast(limit), list_type, list_name)
-    ]
 
 
 # -- CRUD ---------------------------------------------------------------------

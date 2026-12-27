@@ -2059,25 +2059,16 @@
       "catalog": "피드 카탈로그"
     },
     "addList": "목록 추가",
-    "addEntry": "항목 추가",
     "addFeed": "피드 추가",
     "tableHeaders": {
       "name": "이름",
-      "description": "설명",
       "entries": "항목",
       "lastUpdated": "최종 업데이트",
       "note": "메모",
-      "type": "유형",
-      "url": "URL",
-      "intervalHours": "간격 (시간)",
-      "enabled": "활성화",
-      "error": "오류"
+      "enabled": "활성화"
     },
-    "selectList": "목록 선택",
-    "selectListToView": "항목을 보려면 목록을 선택하세요.",
     "noListsYet": "아직 목록이 없습니다.",
     "noEntriesYet": "아직 항목이 없습니다.",
-    "loading": "로딩 중...",
     "valueLabels": {
       "network": "IP / CIDR",
       "asn": "ASN",
@@ -2089,18 +2080,13 @@
       "editTitle": "목록 편집",
       "addTitle": "목록 추가",
       "name": "이름",
-      "description": "설명",
-      "save": "저장"
+      "description": "설명"
     },
     "entryModal": {
-      "editTitle": "항목 편집",
-      "addTitle": "항목 추가",
       "searchCountry": "국가 검색...",
-      "note": "메모",
-      "save": "저장"
+      "note": "메모"
     },
     "confirmDeleteList": "목록 \"{{name}}\"을(를) 삭제하시겠습니까? 이 작업은 모든 항목도 삭제합니다.",
-    "confirmDeleteEntry": "항목 \"{{value}}\"을(를) 삭제하시겠습니까?",
     "feeds": {
       "title": "동적 피드",
       "editTitle": "피드 편집",
@@ -2117,16 +2103,10 @@
       "description": "설명",
       "enabled": "활성화",
       "autoApply": "자동 적용",
-      "save": "저장",
-      "noFeedsYet": "아직 동적 피드가 없습니다.",
-      "noEntriesInList": "이 목록에 항목이 없습니다.",
-      "entriesTitle": "항목: {{name}}",
-      "entriesTitleDefault": "항목",
-      "confirmDeleteFeed": "피드 \"{{name}}\"을(를) 삭제하시겠습니까?\n\n대상 목록과 해당 항목도 삭제하려면 확인을 클릭하거나, 목록을 유지하려면 취소를 클릭하세요."
+      "noFeedsYet": "아직 동적 피드가 없습니다."
     },
     "catalog": {
       "managed": "관리됨",
-      "lastAttempt": "마지막 시도",
       "nextAttempt": "다음 시도",
       "failures": "연속 {{n}}회 실패",
       "readOnlySource": "소스는 피드 카탈로그에서 관리됩니다. 사용자 지정하려면 이 피드를 삭제하고 직접 만드세요.",
@@ -2175,98 +2155,63 @@
   },
   "apiArmor": {
     "title": "API Armor",
-    "description": "GraphQL 쿼리 파싱, JSON 스키마 검증, JWT/API 키 인증 검증, 다차원 행동 프로파일링 및 엔드포인트별 속도 제한.",
+    "noFingerprints": "API Armor를 사용하려면 HTTP Request Fingerprinting을 활성화해야 합니다. 먼저 전역 옵션에서 활성화하세요.",
     "tabs": {
-      "settings": "설정",
-      "presets": "사전 설정 규칙",
-      "specs": "OpenAPI 스펙",
       "schemas": "스키마",
       "auth": "인증 정책",
-      "keys": "API 키 목록",
-      "profiles": "프로필",
-      "anomalies": "이상"
-    },
-    "settings": {
-      "enableApiArmor": "API Armor 활성화",
-      "enableSchemaLearning": "트래픽으로부터 스키마 학습 활성화",
-      "enableProfileLearning": "행동 프로필 학습 활성화",
-      "maxBodyBytes": "최대 본문 바이트",
-      "profileRetentionDays": "프로필 보존 (일)",
-      "saveSettings": "설정 저장",
-      "saving": "저장 중...",
-      "settingsSaved": "설정이 저장되었습니다.",
-      "failedToLoadSettings": "설정 로딩 실패",
-      "failedToSaveSettings": "설정 저장 실패.",
-      "requiresReqFp": "API Armor를 사용하려면 HTTP Request Fingerprinting을 활성화해야 합니다. 먼저 전역 옵션에서 활성화하세요.",
-      "scope": "범위",
-      "scopeListener": "리스너별 (리스너별 옵션)",
-      "scopeBackend": "백엔드별 (선택한 백엔드로의 모든 트래픽)",
-      "scopePath": "백엔드 + 경로별 (선택한 백엔드, 선택적 경로 패턴)",
-      "backendIds": "보호된 백엔드",
-      "pathPatterns": "경로 정규식 패턴",
-      "pathPatternsPlaceholder": "^/api/v1/.*\n^/graphql$"
-    },
-    "presets": {
-      "title": "사전 설정 보안 규칙",
-      "applyAllPresets": "모든 사전 설정 적용",
-      "appliedRules": "{{count}}개 규칙이 적용되었습니다.",
-      "failedToLoadPresets": "사전 설정 로딩 실패",
-      "failedToApplyPresets": "사전 설정 적용 실패."
+      "behavior": "프로필",
+      "rules": "사전 설정 규칙",
+      "settings": "설정"
     },
     "specs": {
       "title": "OpenAPI 스펙",
-      "importSpec": "스펙 가져오기",
-      "specName": "스펙 이름",
-      "pasteSpec": "OpenAPI JSON/YAML을 여기에 붙여넣기...",
-      "import": "가져오기",
-      "delete": "삭제",
-      "noSpecs": "아직 업로드된 스펙이 없습니다.",
-      "specImported": "스펙이 성공적으로 가져와졌습니다.",
-      "failedToLoadSpecs": "스펙 로딩 실패",
-      "failedToImportSpec": "스펙 가져오기 실패.",
-      "schemasCount": "v{{version}} • {{count}} 스키마"
+      "import": "스펙 가져오기",
+      "none": "아직 업로드된 스펙이 없습니다.",
+      "paste": "OpenAPI JSON/YAML을 여기에 붙여넣기..."
     },
     "schemas": {
       "title": "API 스키마",
-      "noSchemas": "정의된 스키마가 없습니다.",
-      "schemaJson": "스키마 JSON",
-      "samples": "{{count}} 샘플",
-      "delete": "삭제",
-      "deleteAll": "학습된 항목 삭제",
-      "confirmDelete": "{{method}} {{path}}을(를) 삭제할까요? 다음 Apply에서 생성된 번들에서 제거됩니다. 일치하는 트래픽이 다시 학습합니다.",
-      "confirmDeleteAll": "학습된 스키마 {{count}}개를 모두 삭제할까요? OpenAPI 스키마는 유지됩니다. 다음 Apply에서 생성된 번들에서 제거됩니다. 일치하는 트래픽이 다시 학습합니다.",
-      "deleted": "학습된 스키마 {{count}}개를 삭제했습니다.",
-      "failedToDelete": "스키마를 삭제하지 못했습니다."
+      "learned": "학습됨",
+      "json": "스키마 JSON",
+      "deleteAll": "학습된 항목 삭제"
     },
     "auth": {
       "title": "인증 정책",
-      "noPolicies": "구성된 인증 정책이 없습니다.",
-      "type": "유형",
-      "algorithm": "알고리즘",
+      "none": "구성된 인증 정책이 없습니다.",
       "onFailure": "실패 시",
       "issuer": "발급자",
-      "jwtCookie": "토큰이 들어 있을 수 있는 쿠키(선택 사항)",
-      "jwtCookieHint": "JWT를 쿠키에 보관하는 웹 앱용입니다. Authorization 헤더도 계속 허용되며, 둘 다 전송되었는데 서로 다르면 인증에 실패합니다."
+      "algorithm": "알고리즘",
+      "cookie": "토큰이 들어 있을 수 있는 쿠키(선택 사항)",
+      "cookieHint": "JWT를 쿠키에 보관하는 웹 앱용입니다. Authorization 헤더도 계속 허용되며, 둘 다 전송되었는데 서로 다르면 인증에 실패합니다."
     },
     "keys": {
       "title": "API 키 목록",
-      "noLists": "구성된 API 키 목록이 없습니다.",
-      "keysCount": "{{count}} 키"
+      "none": "구성된 API 키 목록이 없습니다."
     },
     "profiles": {
       "title": "행동 프로필",
-      "noProfiles": "아직 학습된 프로필이 없습니다.",
       "learned": "학습됨",
       "learning": "학습 중",
-      "samples": "{{count}} 샘플",
-      "dimensions": "차원: {{dims}}"
+      "none": "아직 학습된 프로필이 없습니다."
     },
     "anomalies": {
-      "title": "감지된 이상",
-      "clearAll": "전체 지우기",
-      "noAnomalies": "감지된 이상이 없습니다.",
-      "observed": "관찰됨:",
-      "ip": "IP:"
+      "title": "이상",
+      "none": "감지된 이상이 없습니다.",
+      "clear": "전체 지우기"
+    },
+    "presets": {
+      "title": "사전 설정 보안 규칙"
+    },
+    "settings": {
+      "title": "설정",
+      "enabled": "API Armor 활성화",
+      "maxBody": "최대 본문 바이트",
+      "scope": "범위",
+      "patterns": "경로 정규식 패턴",
+      "learning": "학습 중",
+      "schemas": "트래픽으로부터 스키마 학습 활성화",
+      "profiles": "행동 프로필 학습 활성화",
+      "profileRetention": "프로필 보존 (일)"
     }
   },
   "businessLogic": {

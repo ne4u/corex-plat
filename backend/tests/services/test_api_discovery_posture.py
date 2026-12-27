@@ -1,6 +1,7 @@
 """API discovery: ingest merge, spec diff, posture findings, retention."""
 
 import json
+import time
 from datetime import timedelta
 
 from app.models.api_armor import ApiEndpoint, ApiFinding, AuthPolicy, OpenApiSpec
@@ -11,7 +12,7 @@ from app.services.policy_agent import _api_armor
 
 
 def _ts(delta_days: float = 0) -> int:
-    return int((utcnow() - timedelta(days=delta_days)).timestamp())
+    return int(time.time() - delta_days * 86400)
 
 
 def _entry(path, method="GET", count=1, status=None, auth=None, auth_status=None, **extra):

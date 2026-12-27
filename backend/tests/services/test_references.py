@@ -1,6 +1,7 @@
 import pytest
 from app.core.database import Base
 from app.models.models import (
+    ApiAnomaly,
     Backend,
     BackendRule,
     CustomErrorPage,
@@ -123,6 +124,14 @@ def test_a_free_listener_goes_with_its_routing_rules(client, db):
     assert client.delete(f"/api/v1/listeners/{edge.id}").status_code == 200
     assert db.query(BackendRule).count() == 0
     assert db.query(Listener).count() == 0
+
+
+def test_anomalies_do_not_hold_on_to_their_listener(client, db):
+    edge = make_listener(db, name="edge", bind_port=443)
+    db.add(ApiAnomaly(listener_id=edge.id, method="GET", path="/a", dimension="content_type"))
+    db.commit()
+    assert client.delete(f"/api/v1/listeners/{edge.id}").status_code == 200
+    assert db.query(ApiAnomaly).count() == 1
 
 
 def test_every_use_of_a_certificate_is_known():

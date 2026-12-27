@@ -203,17 +203,6 @@ def _fields(ast: Any) -> set[str]:
     return {node["field"] for node in _nodes(ast) if isinstance(node.get("field"), str)}
 
 
-def rules_exempting_list(db: Session, list_type: str, list_name: str) -> list[LogicRule]:
-    """Rules whose exemption reads a security list (blocks its deletion)."""
-    from .security_rules import _ast_references_list
-
-    return [
-        r
-        for r in db.query(LogicRule).all()
-        if isinstance(r.exempt_ast, dict) and _ast_references_list(r.exempt_ast, list_type, list_name)
-    ]
-
-
 def _hash_key() -> str:
     """Key for the agents' hashes of users and addresses in Valkey. Without it
     a copy of Valkey could be searched for known names."""

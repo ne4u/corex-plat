@@ -2059,25 +2059,16 @@
       "catalog": "Feed-Katalog"
     },
     "addList": "Liste hinzufügen",
-    "addEntry": "Eintrag hinzufügen",
     "addFeed": "Feed hinzufügen",
     "tableHeaders": {
       "name": "Name",
-      "description": "Beschreibung",
       "entries": "Einträge",
       "lastUpdated": "Zuletzt aktualisiert",
       "note": "Notiz",
-      "type": "Typ",
-      "url": "URL",
-      "intervalHours": "Intervall (h)",
-      "enabled": "Aktiviert",
-      "error": "Fehler"
+      "enabled": "Aktiviert"
     },
-    "selectList": "Liste auswählen",
-    "selectListToView": "Wählen Sie eine Liste aus, um deren Einträge anzuzeigen.",
     "noListsYet": "Noch keine Listen vorhanden.",
     "noEntriesYet": "Noch keine Einträge vorhanden.",
-    "loading": "Wird geladen...",
     "valueLabels": {
       "network": "IP / CIDR",
       "asn": "ASN",
@@ -2089,18 +2080,13 @@
       "editTitle": "Liste bearbeiten",
       "addTitle": "Liste hinzufügen",
       "name": "Name",
-      "description": "Beschreibung",
-      "save": "Speichern"
+      "description": "Beschreibung"
     },
     "entryModal": {
-      "editTitle": "Eintrag bearbeiten",
-      "addTitle": "Eintrag hinzufügen",
       "searchCountry": "Land suchen...",
-      "note": "Notiz",
-      "save": "Speichern"
+      "note": "Notiz"
     },
     "confirmDeleteList": "Liste \"{{name}}\" löschen? Dies löscht auch alle ihre Einträge.",
-    "confirmDeleteEntry": "Eintrag \"{{value}}\" löschen?",
     "feeds": {
       "title": "Dynamische Feeds",
       "editTitle": "Feed bearbeiten",
@@ -2117,16 +2103,10 @@
       "description": "Beschreibung",
       "enabled": "Aktiviert",
       "autoApply": "Automatisch anwenden",
-      "save": "Speichern",
-      "noFeedsYet": "Noch keine dynamischen Feeds vorhanden.",
-      "noEntriesInList": "Keine Einträge in dieser Liste.",
-      "entriesTitle": "Einträge: {{name}}",
-      "entriesTitleDefault": "Einträge",
-      "confirmDeleteFeed": "Feed \"{{name}}\" löschen?\n\nKlicken Sie OK, um auch die Zielliste und deren Einträge zu löschen, oder Abbrechen, um die Liste zu behalten."
+      "noFeedsYet": "Noch keine dynamischen Feeds vorhanden."
     },
     "catalog": {
       "managed": "Verwaltet",
-      "lastAttempt": "Letzter Versuch",
       "nextAttempt": "Nächster Versuch",
       "failures": "{{n}} aufeinanderfolgende Fehler",
       "readOnlySource": "Die Quelle wird vom Feed-Katalog gepflegt. Löschen Sie den Feed und erstellen Sie einen eigenen, um ihn anzupassen.",
@@ -2175,98 +2155,63 @@
   },
   "apiArmor": {
     "title": "API Armor",
-    "description": "GraphQL-Abfrage-Analyse, JSON-Schema-Validierung, JWT/API-Key-Authentifizierungs-Validierung, mehrdimensionale Verhaltensprofilierung und pro-Endpunkt-Ratenbegrenzung.",
+    "noFingerprints": "API Armor erfordert HTTP-Request-Fingerprinting. Aktivieren Sie es zuerst in den globalen Optionen.",
     "tabs": {
-      "settings": "Einstellungen",
-      "presets": "Vordefinierte Regeln",
-      "specs": "OpenAPI-Spezifikationen",
       "schemas": "Schemata",
       "auth": "Auth-Richtlinien",
-      "keys": "API-Key-Listen",
-      "profiles": "Profile",
-      "anomalies": "Anomalien"
-    },
-    "settings": {
-      "enableApiArmor": "API Armor aktivieren",
-      "enableSchemaLearning": "Schema-Lernen aus Traffic aktivieren",
-      "enableProfileLearning": "Verhaltensprofil-Lernen aktivieren",
-      "maxBodyBytes": "Maximale Body-Bytes",
-      "profileRetentionDays": "Profil-Aufbewahrung (Tage)",
-      "saveSettings": "Einstellungen speichern",
-      "saving": "Wird gespeichert...",
-      "settingsSaved": "Einstellungen gespeichert.",
-      "failedToLoadSettings": "Einstellungen konnten nicht geladen werden",
-      "failedToSaveSettings": "Einstellungen konnten nicht gespeichert werden.",
-      "requiresReqFp": "API Armor erfordert HTTP-Request-Fingerprinting. Aktivieren Sie es zuerst in den globalen Optionen.",
-      "scope": "Bereich",
-      "scopeListener": "Nach Listener (pro Listener)",
-      "scopeBackend": "Nach Backend (gesamter Traffic zu ausgewählten Backends)",
-      "scopePath": "Nach Backend + Pfad (ausgewählte Backends, optionale Pfadmuster)",
-      "backendIds": "Geschützte Backends",
-      "pathPatterns": "Pfad-Regex-Muster",
-      "pathPatternsPlaceholder": "^/api/v1/.*\n^/graphql$"
-    },
-    "presets": {
-      "title": "Vordefinierte Sicherheitsregeln",
-      "applyAllPresets": "Alle Voreinstellungen anwenden",
-      "appliedRules": "{{count}} Regeln angewendet.",
-      "failedToLoadPresets": "Voreinstellungen konnten nicht geladen werden",
-      "failedToApplyPresets": "Voreinstellungen konnten nicht angewendet werden."
+      "behavior": "Profile",
+      "rules": "Vordefinierte Regeln",
+      "settings": "Einstellungen"
     },
     "specs": {
       "title": "OpenAPI-Spezifikationen",
-      "importSpec": "Spezifikation importieren",
-      "specName": "Spezifikationsname",
-      "pasteSpec": "OpenAPI JSON/YAML hier einfügen...",
-      "import": "Importieren",
-      "delete": "Löschen",
-      "noSpecs": "Noch keine Spezifikationen hochgeladen.",
-      "specImported": "Spezifikation erfolgreich importiert.",
-      "failedToLoadSpecs": "Spezifikationen konnten nicht geladen werden",
-      "failedToImportSpec": "Spezifikation konnte nicht importiert werden.",
-      "schemasCount": "v{{version}} • {{count}} Schemata"
+      "import": "Spezifikation importieren",
+      "none": "Noch keine Spezifikationen hochgeladen.",
+      "paste": "OpenAPI JSON/YAML hier einfügen..."
     },
     "schemas": {
       "title": "API-Schemata",
-      "noSchemas": "Keine Schemata definiert.",
-      "schemaJson": "Schema-JSON",
-      "samples": "{{count}} Beispiele",
-      "delete": "Löschen",
-      "deleteAll": "Gelernte löschen",
-      "confirmDelete": "{{method}} {{path}} löschen? Das nächste Apply entfernt es aus dem generierten Bundle. Passender Traffic lernt es erneut.",
-      "confirmDeleteAll": "Alle {{count}} gelernten Schemata löschen? OpenAPI-Schemata bleiben. Das nächste Apply entfernt sie aus dem generierten Bundle. Passender Traffic lernt sie erneut.",
-      "deleted": "{{count}} gelernte Schemata gelöscht.",
-      "failedToDelete": "Schema konnte nicht gelöscht werden."
+      "learned": "Gelernt",
+      "json": "Schema-JSON",
+      "deleteAll": "Gelernte löschen"
     },
     "auth": {
       "title": "Auth-Richtlinien",
-      "noPolicies": "Keine Auth-Richtlinien konfiguriert.",
-      "type": "Typ",
-      "algorithm": "Algorithmus",
+      "none": "Keine Auth-Richtlinien konfiguriert.",
       "onFailure": "Bei Fehlschlag",
       "issuer": "Aussteller",
-      "jwtCookie": "Cookie, das das Token enthalten kann (optional)",
-      "jwtCookieHint": "Für Web-Apps, die das JWT in einem Cookie speichern. Der Authorization-Header wird weiterhin akzeptiert; werden beide gesendet und unterscheiden sie sich, schlägt die Authentifizierung fehl."
+      "algorithm": "Algorithmus",
+      "cookie": "Cookie, das das Token enthalten kann (optional)",
+      "cookieHint": "Für Web-Apps, die das JWT in einem Cookie speichern. Der Authorization-Header wird weiterhin akzeptiert; werden beide gesendet und unterscheiden sie sich, schlägt die Authentifizierung fehl."
     },
     "keys": {
       "title": "API-Key-Listen",
-      "noLists": "Keine API-Key-Listen konfiguriert.",
-      "keysCount": "{{count}} Schlüssel"
+      "none": "Keine API-Key-Listen konfiguriert."
     },
     "profiles": {
       "title": "Verhaltensprofile",
-      "noProfiles": "Noch keine Profile gelernt.",
       "learned": "Gelernt",
       "learning": "Lernen",
-      "samples": "{{count}} Beispiele",
-      "dimensions": "Dimensionen: {{dims}}"
+      "none": "Noch keine Profile gelernt."
     },
     "anomalies": {
-      "title": "Erkannte Anomalien",
-      "clearAll": "Alle löschen",
-      "noAnomalies": "Keine Anomalien erkannt.",
-      "observed": "Beobachtet:",
-      "ip": "IP:"
+      "title": "Anomalien",
+      "none": "Keine Anomalien erkannt.",
+      "clear": "Alle löschen"
+    },
+    "presets": {
+      "title": "Vordefinierte Sicherheitsregeln"
+    },
+    "settings": {
+      "title": "Einstellungen",
+      "enabled": "API Armor aktivieren",
+      "maxBody": "Maximale Body-Bytes",
+      "scope": "Bereich",
+      "patterns": "Pfad-Regex-Muster",
+      "learning": "Lernen",
+      "schemas": "Schema-Lernen aus Traffic aktivieren",
+      "profiles": "Verhaltensprofil-Lernen aktivieren",
+      "profileRetention": "Profil-Aufbewahrung (Tage)"
     }
   },
   "businessLogic": {

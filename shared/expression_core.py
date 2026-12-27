@@ -146,6 +146,19 @@ def _tokenize(text: str) -> list[Token]:
     return tokens
 
 
+def rename_list(text: str, list_type: str, old: str, new: str) -> str:
+    """The expression, with its references to one security list changed to a new name.
+
+    The same characters inside a string or in a longer name stay as they are.
+    Raises ValueError for text that is not an expression.
+    """
+    length = len(f"${list_type}:{old}")
+    for tok in reversed(_tokenize(text)):
+        if tok.kind == "LISTREF" and tok.value == (list_type, old):
+            text = f"{text[:tok.pos]}${list_type}:{new}{text[tok.pos + length:]}"
+    return text
+
+
 # ---------------------------------------------------------------------------
 # AST node format (dicts for easy JSON serialization)
 # ---------------------------------------------------------------------------
