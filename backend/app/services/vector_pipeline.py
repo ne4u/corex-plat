@@ -723,8 +723,9 @@ if .module == "governance" {
 }
 """
 
-# Where the client is, for request logs and WAF events. An address that the
-# database does not know, such as a private one, gets neither field.
+# Where the client is, for request logs and WAF events: country code, and the
+# English names of the country and the city. An address that the database does
+# not know, such as a private one, gets none of them.
 _CLIENT_LOCATION = r"""
 # --- client location ---
 client_ip = to_string(.client_ip) ?? ""
@@ -732,6 +733,7 @@ if client_ip != "" {
   place, err = get_enrichment_table_record("client_location", {"ip": client_ip}, ["country", "city"])
   if err == null {
     if place.country.iso_code != null { .country = place.country.iso_code }
+    if place.country.names.en != null { .country_name = place.country.names.en }
     if place.city.names.en != null { .city = place.city.names.en }
   }
 }

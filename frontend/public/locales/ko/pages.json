@@ -803,17 +803,12 @@
       "legacyForceHttpsHint": "레거시 평문 force-HTTPS 리스너입니다. 기존 구성은 리디렉션 전용으로 유지되지만 새 리디렉션은 TLS 리스너에서 구성해야 합니다."
     },
     "rules": {
-      "title": "라우팅 규칙",
-      "addRule": "규칙 추가",
-      "updateRule": "규칙 업데이트",
       "tableHeaders": {
         "condition": "조건",
         "backend": "백엔드",
         "enabled": "활성화"
       },
-      "conditionType": "조건 유형",
       "operator": "연산자",
-      "conditionName": "조건 이름",
       "value": "값",
       "join": "결합",
       "type": "유형",
@@ -846,16 +841,6 @@
       "quic": "이 리스너에서 QUIC/HTTP3을 활성화합니다.",
       "proxyProtocol": "PROXY 프로토콜을 보내는 로드 밸런서 뒤의 리스너에 사용합니다. 그러면 모든 연결은 방문자 주소가 담긴 PROXY 프로토콜 헤더로 시작해야 합니다. 이 주소는 전역 옵션의 신뢰할 수 있는 네트워크 목록에서 온 경우에만, 목록이 없으면 사설 네트워크에서 온 경우에만 인정됩니다.",
       "forceHttps": "TLS 리스너에서 이 리스너의 HTTPS 포트로 리디렉션하는 평문 HTTP 컴패니언을 생성합니다. 기존 평문 행은 레거시 리디렉션 전용 동작을 위해 편집할 수 있습니다.",
-      "conditionType": "요청을 일치시키는 데 사용되는 샘플 페치 (path, host, header, cookie 등).",
-      "operator": "샘플을 값과 비교하는 방법 (`beg`, `eq`, `reg` 등).",
-      "conditionName": "해당할 때 헤더, 쿠키 또는 URL 매개변수의 이름입니다.",
-      "ruleValue": "일치시킬 값 또는 패턴입니다.",
-      "join": "여러 조건을 결합하는 논리 연산자 (`and` / `or`).",
-      "additionalConditionType": "추가 조건에 대한 샘플 페치입니다.",
-      "additionalConditionName": "추가 조건에 대한 헤더/쿠키/매개변수 이름입니다.",
-      "additionalValue": "추가 조건에 대한 일치 값입니다.",
-      "ruleBackend": "규칙이 일치할 때 라우팅할 백엔드입니다.",
-      "ruleEnabled": "이 규칙이 구성에서 활성 상태인지 여부입니다.",
       "forceHttpsSourcePort": "생성된 리디렉션 컴패니언이 사용하는 평문 포트입니다. 비워 두면 80입니다."
     },
     "routingRules": "라우팅 규칙",
@@ -1344,36 +1329,28 @@
   "certificates": {
     "title": "인증서",
     "addCertificate": "인증서 추가",
-    "addCustomCertificate": "사용자 정의 인증서 추가",
     "bulkRenewNow": "지금 일괄 갱신",
     "loading": "로딩 중...",
     "tableHeaders": {
       "name": "이름",
-      "kind": "종류",
-      "expiration": "만료",
       "cn": "CN",
       "sans": "SANs",
-      "provider": "제공자",
       "issueStatus": "발급 상태",
       "sslLabs": "SSL Labs"
     },
-    "sansCount": "SAN {{count}}개",
     "issueStatus": {
       "success": "성공",
       "failed": "실패",
       "running": "실행 중...",
       "pending": "대기 중...",
-      "cancelled": "취소됨",
-      "polling": "(폴링 중)"
+      "cancelled": "취소됨"
     },
     "bulkRenewDescription": "지금 일괄 갱신은 모든 ACME 인증서를 확인하고 만료 30일 이내인 인증서를 갱신합니다. API는 매일 자동 갱신도 실행합니다 (AUTO_RENEW_INTERVAL_SECONDS로 구성 가능). 자동 갱신은 새 인증서를 디스크에 기록하고 coreX를 다시 로드하므로 일반적으로 이 버튼을 클릭할 필요가 없습니다.",
-    "issueNote": "참고: 인증서 발급에는 몇 분이 걸릴 수 있습니다 (DNS 전파, ACME 챌린지, 인증서 서명). 발급 상태 열은 마지막 발급 시도를 표시하며 진행 중에 자동으로 업데이트됩니다.",
     "modal": {
       "editTitle": "인증서 편집",
       "addTitle": "인증서 추가",
       "addCustomTitle": "사용자 정의 인증서 추가",
       "name": "이름",
-      "kind": "종류",
       "kindServer": "서버 (프론트엔드 리스너)",
       "kindClient": "클라이언트 (백엔드 mTLS)",
       "kindCa": "CA / 트러스트 앵커",
@@ -1385,38 +1362,16 @@
       "emailAddress": "이메일 주소",
       "emailPlaceholder": "admin@example.com",
       "keyType": "키 유형",
-      "challenge": "챌린지",
-      "challengeHttp": "HTTP",
-      "challengeDns": "DNS",
-      "dnsProvider": "DNS 제공자",
       "dnsProviderSelect": "제공자 선택...",
-      "wildcard": "와일드카드",
-      "autoRenew": "자동 갱신",
-      "fullchainPem": "풀체인 PEM",
       "caCertificatePem": "CA 인증서 (PEM)",
       "privateKey": "개인 키",
-      "chainOptional": "체인 (선택 사항)",
-      "additionalCaChainOptional": "추가 CA 체인 (선택 사항)",
-      "fullchainHelp": "엔드 엔티티 인증서와 모든 중간 CA가 연결된 것입니다. coreX가 이 체인을 제공합니다.",
       "caCertificatesHelp": "하나 이상의 CA 인증서가 연결된 것입니다. 개인 키가 포함되지 않아야 합니다.",
-      "chainHelp": "선택적 별도의 중간 CA 파일입니다. 중간 CA가 이미 풀체인 PEM에 있는 경우 비워 두세요.",
-      "additionalCaChainHelp": "CA 번들에 추가할 선택적 추가 CA 인증서입니다.",
-      "save": "저장",
-      "dnsCredentialsLabel": "DNS 자격 증명 ({{status}} — 값은 쓰기 전용)",
-      "dnsCredentialsSet": "설정됨",
-      "dnsCredentialsNotSet": "설정되지 않음",
       "customCodeLabelAcmeSh": "acme.sh DNS API 코드",
       "customCodeLabelCertbot": "certbot DNS 플러그인 이름",
-      "customCodePlaceholderAcmeSh": "dns_example",
-      "customCodePlaceholderCertbot": "example",
       "envVarKeyName": "환경 변수 / 키 이름",
       "value": "값",
       "addCredential": "+ 자격 증명 추가",
       "selectEllipsis": "선택..."
-    },
-    "uploadModal": {
-      "title": "인증서 업로드",
-      "upload": "업로드"
     },
     "issueModal": {
       "reissueTitle": "인증서 재발급",
@@ -1434,39 +1389,12 @@
       "cancel": "취소",
       "renewNow": "지금 갱신"
     },
-    "sansModal": {
-      "title": "{{name}}에 대한 SANs",
-      "titleDefault": "SANs"
-    },
     "errors": {
       "bulkRenewFailed": "일괄 갱신 실패",
-      "failedToQueueIssueTask": "발급 작업 대기열 추가 실패",
-      "taskCancelled": "사용자가 작업을 취소했습니다.",
-      "queuedForBackgroundProcessing": "백그라운드 처리를 위해 대기열에 추가됨",
-      "timedOut": "작업 완료 대기 시간이 초과되었습니다. 작업이 백그라운드에서 계속 실행 중일 수 있습니다 — 확인하려면 페이지를 새로고침하세요."
+      "failedToQueueIssueTask": "발급 작업 대기열 추가 실패"
     },
     "tooltips": {
-      "name": "이 인증서 레코드의 표시 이름입니다.",
-      "kind": "인증서가 서버 인증서, 클라이언트 인증서 또는 CA 번들인지 여부입니다.",
-      "domain": "인증서를 요청할 기본 도메인입니다.",
-      "acmeCa": "발급에 사용되는 인증 기관 / ACME 디렉터리입니다.",
-      "acmeCaCustom": "사용자 정의 ACME 디렉터리 URL을 입력하세요.",
-      "email": "ACME 제공자에게 전달되는 연락처 이메일입니다.",
-      "keyType": "인증서의 암호화 키 유형 및 크기입니다.",
-      "challenge": "ACME 챌린지 유형: HTTP-01 또는 DNS-01.",
-      "dnsProvider": "DNS-01 검증에 사용되는 DNS 제공자입니다.",
-      "wildcard": "*.domain에 대한 와일드카드 인증서를 요청합니다.",
-      "autoRenew": "만료 전에 인증서를 자동으로 재발급합니다.",
-      "fullchain": "엔드 엔티티 인증서와 모든 중간 CA가 연결된 것입니다. Angie가 이 체인을 제공합니다.",
-      "privateKey": "인증서와 일치하는 개인 키입니다.",
-      "chain": "선택적 별도의 중간 CA 파일입니다. 중간 CA가 이미 풀체인 PEM에 있는 경우 비워 두세요.",
-      "caCertificates": "하나 이상의 CA 인증서가 연결된 것입니다. 개인 키가 포함되지 않아야 합니다.",
-      "additionalCaChain": "CA 번들에 추가할 선택적 추가 CA 인증서입니다.",
-      "dnsCredentials": "ACME DNS-01 챌린지를 자동화하는 데 사용되는 DNS 제공자 자격 증명입니다. 저장된 값은 쓰기 전용입니다.",
-      "dnsCredentialFallback": "선택한 DNS 제공자가 ACME DNS-01 검증에 필요로 하는 자격 증명입니다.",
-      "customCode": "ACME DNS-01 검증을 위한 acme.sh DNS API 코드(예: dns_cf) 또는 certbot DNS 플러그인 이름(예: certbot-dns-example)입니다.",
-      "customCredentialKey": "DNS 제공자가 요구하는 환경 변수 또는 자격 증명 키의 이름입니다.",
-      "customCredentialValue": "자격 증명의 값입니다. 보안상 기존 값은 편집 시 표시되지 않습니다."
+      "email": "ACME 제공자에게 전달되는 연락처 이메일입니다."
     }
   },
   "securityRules": {

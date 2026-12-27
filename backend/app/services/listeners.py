@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from ..models.proxy import BackendRule, CipherSuite, Listener
 from ..schemas.listeners import ListenerCreate, ListenerUpdate
 from .listener_validation import validate_prospective_listener
+from .references import raise_if_listener_used
 from .upstream_tls import normalize_alpn
 
 
@@ -131,6 +132,7 @@ def delete_listener(db: Session, lid: int):
     obj = get_listener(db, lid)
     if not obj:
         return False
+    raise_if_listener_used(db, obj)
     # Remove any routing rules that reference this listener so the delete
     # doesn't fail due to a foreign-key constraint.
     for rule in db.query(BackendRule).filter(BackendRule.listener_id == lid).all():

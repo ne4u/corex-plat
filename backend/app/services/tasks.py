@@ -7,6 +7,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
+
 from ..core import leader
 from ..core.config import get_settings
 from ..core.database import SessionLocal
@@ -205,6 +207,15 @@ def _renew_and_reload(db) -> dict[str, Any]:
         "renewed": [r["cert"] for r in renewed],
         "errors": [{"cert": r["cert"], "message": r["result"].get("message")} for r in errors],
         "skipped": [r["cert"] for r in skipped],
+        # For the status of each certificate, by its id.
+        "outcomes": {
+            str(r["cert_id"]): {
+                "status": "success" if r["result"]["status"] == "ok" else "failed",
+                "message": r["result"].get("message"),
+            }
+            for r in renewed + errors
+            if "cert_id" in r
+        },
     }
     if renewed:
         path_changed_entries = [r for r in renewed if r["result"].get("path_changed")]
@@ -286,6 +297,9 @@ def _run_task(task: Task, db) -> None:
     task.status = "running"
     db.commit()
 
+    # Deleting a certificate also deletes its task, also while that is running.
+    task_id, task_type = task.id, task.task_type
+
     try:
         result: dict[str, Any] = {}
         if task.task_type == "apply_config":
@@ -318,8 +332,26 @@ def _run_task(task: Task, db) -> None:
             cert = db.query(Certificate).filter(Certificate.id == cert_id).first()
             if cert:
                 had_files = certificates.certificate_files_exist(cert)
-                result = certificates.generate_certificate(cert, db)
-                if result.get("status") == "ok" and not _is_cancelled(task.id):
+                # Asked now: once the certificate is deleted, it cannot tell any more.
+                storage_names = certificates.certificate_storage_names(cert, db)
+                try:
+                    result = certificates.generate_certificate(cert, db, cancelled=lambda: _is_cancelled(task_id))
+                except (ObjectDeletedError, StaleDataError):
+                    db.rollback()  # Deleted while acme.sh was running.
+                    result = {"status": "error", "message": f"Certificate {cert_id} not found"}
+                if _is_cancelled(task_id):
+                    _clear_cancelled(task_id)
+                    db.rollback()  # A new transaction, to see what others did meanwhile.
+                    if not db.query(Certificate.id).filter(Certificate.id == cert_id).first():
+                        for storage_name in storage_names:
+                            certificates.delete_cert_files(storage_name)
+                        logger.info("Cert %s was deleted during issue; cleaned up orphaned files", cert_id)
+                        return
+                    # Cancelled by the user: the certificate and its files stay. When
+                    # the new one had already arrived, it is used like any other.
+                    if result.get("status") != "ok":
+                        return
+                if result.get("status") == "ok":
                     if result.get("path_changed"):
                         from .config import invalidate_config_status
 
@@ -337,14 +369,6 @@ def _run_task(task: Task, db) -> None:
                             result["message"] = (
                                 f"{result.get('message')}; Angie reload failed: {reload_result.get('message')}"
                             )
-                # Check if the cert was deleted while acme.sh was running
-                if _is_cancelled(task.id):
-                    _clear_cancelled(task.id)
-                    # Cert was deleted during issue — clean up only unshared directories
-                    for storage_name in certificates.certificate_storage_names(cert, db):
-                        certificates.delete_cert_files(storage_name)
-                    logger.info("Cert %s was deleted during issue; cleaned up orphaned files", cert_id)
-                    return
             else:
                 result = {"status": "error", "message": f"Certificate {cert_id} not found"}
         else:
@@ -358,13 +382,12 @@ def _run_task(task: Task, db) -> None:
         task.status = "success" if result.get("status") == "ok" else "failed"
         task.result = _json_safe(result)
     except Exception as e:
-        logger.error("Task %s failed: %s", task.task_type, e, exc_info=True)
+        logger.error("Task %s failed: %s", task_type, e, exc_info=True)
         # On PostgreSQL, a failed DB operation (e.g. FK violation) puts the
         # transaction in an aborted state — all subsequent commands fail with
         # "current transaction is aborted" until ROLLBACK is issued. Without
         # this rollback, the task.status update below would silently fail and
         # the task would be stuck in "running" forever.
-        task_id = task.id
         db.rollback()
         task = db.query(Task).filter(Task.id == task_id).first()
         if task:
@@ -378,7 +401,7 @@ def _run_task(task: Task, db) -> None:
         # The task record may have been deleted (e.g. cert was deleted while
         # issue was running). Roll back and move on — nothing to update.
         db.rollback()
-        logger.info("Task %s record no longer exists; skipping status update", task.id if task else "?")
+        logger.info("Task %s record no longer exists; skipping status update", task_id)
 
 
 def process_task(item: dict[str, Any]) -> None:
@@ -445,14 +468,12 @@ def cleanup_stale_tasks() -> None:
     """Reconcile tasks left in 'running' or 'pending' state after a restart.
 
     Running tasks were interrupted with the process and are marked failed
-    (or successful when certificate output is already present). Pending tasks
+    (or successful when they had already written the certificate). Pending tasks
     are different: their Valkey queue entries usually survive an API restart,
     so they remain pending and are consumed normally. If a pending row has no
     queue entry — the process died in the small window between DB commit and
     enqueue — reconstruct that entry so it cannot remain pending forever.
     """
-    import os as _os
-
     db = SessionLocal()
     try:
         stale = db.query(Task).filter(Task.status.in_(["running", "pending"])).order_by(Task.id).all()
@@ -484,9 +505,9 @@ def cleanup_stale_tasks() -> None:
             if task.task_type == "issue_certificate":
                 cert_id = (task.payload or {}).get("cert_id")
                 cert = db.query(Certificate).filter(Certificate.id == cert_id).first() if cert_id else None
-                if cert and cert.cert_path and _os.path.exists(cert.cert_path):
-                    # Cert files exist on disk — the issue succeeded before the
-                    # process died; the task just never got its status updated.
+                if cert and certificates.certificate_written_since(cert, task.created_at):
+                    # The issue succeeded before the process died; the task
+                    # just never got its status updated.
                     task.status = "success"
                     task.result = {
                         "status": "ok",

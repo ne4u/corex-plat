@@ -9,6 +9,7 @@ from ...services.listeners import (
     list_listeners,
     update_listener,
 )
+from ...services.references import InUseError
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
 router = APIRouter()
@@ -73,6 +74,10 @@ def delete_listener_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    if not delete_listener(db, lid):
+    try:
+        deleted = delete_listener(db, lid)
+    except InUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if not deleted:
         raise HTTPException(status_code=404, detail="Listener not found")
     return {"status": "ok"}

@@ -803,17 +803,12 @@
       "legacyForceHttpsHint": "Veralteter Force-HTTPS-Listener für Klartext. Bestehende Konfigurationen bleiben nur weiterleitend, neue Weiterleitungen sollten jedoch am TLS-Listener konfiguriert werden."
     },
     "rules": {
-      "title": "Routing-Regeln",
-      "addRule": "Regel hinzufügen",
-      "updateRule": "Regel aktualisieren",
       "tableHeaders": {
         "condition": "Bedingung",
         "backend": "Backend",
         "enabled": "Aktiviert"
       },
-      "conditionType": "Bedingungstyp",
       "operator": "Operator",
-      "conditionName": "Bedingungsname",
       "value": "Wert",
       "join": "Verknüpfung",
       "type": "Typ",
@@ -846,16 +841,6 @@
       "quic": "QUIC/HTTP3 auf diesem Listener aktivieren.",
       "proxyProtocol": "Für Listener hinter einem Load Balancer, der das PROXY-Protokoll sendet. Jede Verbindung muss dann mit dessen Header beginnen, der die Adresse des Besuchers enthält. Geglaubt wird die Adresse nur, wenn sie aus den vertrauenswürdigen Netzwerklisten in den globalen Optionen kommt, ohne Listen nur aus privaten Netzen.",
       "forceHttps": "Erzeugt auf einem TLS-Listener einen Klartext-HTTP-Begleitserver, der zum HTTPS-Port dieses Listeners weiterleitet. Vorhandene Klartext-Zeilen bleiben für das alte Nur-Weiterleitungsverhalten bearbeitbar.",
-      "conditionType": "Sample-Fetch, das zum Abgleich der Anfrage verwendet wird (Pfad, Host, Header, Cookie usw.).",
-      "operator": "Wie der Sample mit dem Wert verglichen wird (`beg`, `eq`, `reg` usw.).",
-      "conditionName": "Name des Headers, Cookies oder URL-Parameters, falls zutreffend.",
-      "ruleValue": "Wert oder Muster für den Abgleich.",
-      "join": "Logischer Operator zur Verknüpfung mehrerer Bedingungen (`and` / `or`).",
-      "additionalConditionType": "Sample-Fetch für eine zusätzliche Bedingung.",
-      "additionalConditionName": "Header-/Cookie-/Parametername für eine zusätzliche Bedingung.",
-      "additionalValue": "Abgleichswert für eine zusätzliche Bedingung.",
-      "ruleBackend": "Backend, an das weitergeleitet wird, wenn die Regel zutrifft.",
-      "ruleEnabled": "Ob diese Regel in der Konfiguration aktiv ist.",
       "forceHttpsSourcePort": "Klartext-Port des erzeugten Weiterleitungs-Begleitservers. Leer lassen für 80."
     },
     "routingRules": "Routing-Regeln",
@@ -1344,36 +1329,28 @@
   "certificates": {
     "title": "Zertifikate",
     "addCertificate": "Zertifikat hinzufügen",
-    "addCustomCertificate": "Benutzerdefiniertes Zertifikat hinzufügen",
     "bulkRenewNow": "Alle jetzt erneuern",
     "loading": "Wird geladen...",
     "tableHeaders": {
       "name": "Name",
-      "kind": "Art",
-      "expiration": "Ablauf",
       "cn": "CN",
       "sans": "SANs",
-      "provider": "Anbieter",
       "issueStatus": "Ausstellungsstatus",
       "sslLabs": "SSL Labs"
     },
-    "sansCount": "{{count}} SAN(s)",
     "issueStatus": {
       "success": "Erfolg",
       "failed": "Fehlgeschlagen",
       "running": "Wird ausgeführt...",
       "pending": "Ausstehend...",
-      "cancelled": "Abgebrochen",
-      "polling": "(wird abgefragt)"
+      "cancelled": "Abgebrochen"
     },
     "bulkRenewDescription": "\"Alle jetzt erneuern\" prüft jedes ACME-Zertifikat und erneuert alle, die innerhalb von 30 Tagen ablaufen. Die API führt außerdem täglich eine automatische Erneuerung durch (konfigurierbar mit AUTO_RENEW_INTERVAL_SECONDS). Die Auto-Erneuerung schreibt die neuen Zertifikate auf die Festplatte und lädt coreX neu, sodass Sie diesen Button normalerweise nicht klicken müssen.",
-    "issueNote": "Hinweis: Die Ausstellung eines Zertifikats kann mehrere Minuten dauern (DNS-Propagation, ACME-Challenge, Zertifikatssignierung). Die Spalte \"Ausstellungsstatus\" zeigt den letzten Ausstellungsversuch und aktualisiert sich automatisch während des Vorgangs.",
     "modal": {
       "editTitle": "Zertifikat bearbeiten",
       "addTitle": "Zertifikat hinzufügen",
       "addCustomTitle": "Benutzerdefiniertes Zertifikat hinzufügen",
       "name": "Name",
-      "kind": "Art",
       "kindServer": "Server (Frontend-Listener)",
       "kindClient": "Client (Backend-mTLS)",
       "kindCa": "CA / Trust-Anchor",
@@ -1385,38 +1362,16 @@
       "emailAddress": "E-Mail-Adresse",
       "emailPlaceholder": "admin@example.com",
       "keyType": "Schlüsseltyp",
-      "challenge": "Herausforderung",
-      "challengeHttp": "HTTP",
-      "challengeDns": "DNS",
-      "dnsProvider": "DNS-Anbieter",
       "dnsProviderSelect": "Anbieter auswählen...",
-      "wildcard": "Wildcard",
-      "autoRenew": "Auto-Erneuerung",
-      "fullchainPem": "Fullchain PEM",
       "caCertificatePem": "CA-Zertifikat(e) (PEM)",
       "privateKey": "Privater Schlüssel",
-      "chainOptional": "Chain (optional)",
-      "additionalCaChainOptional": "Zusätzliche CA-Chain (optional)",
-      "fullchainHelp": "End-Entity-Zertifikat plus alle Intermediate-CAs, verkettet. coreX bedient diese Chain.",
       "caCertificatesHelp": "Ein oder mehrere CA-Zertifikate, verkettet. Es sollte kein privater Schlüssel enthalten sein.",
-      "chainHelp": "Optionale separate Intermediate-CA-Datei. Leer lassen, wenn die Intermediates bereits im Fullchain PEM enthalten sind.",
-      "additionalCaChainHelp": "Optionale zusätzliche CA-Zertifikate, die an das CA-Bundle angehängt werden.",
-      "save": "Speichern",
-      "dnsCredentialsLabel": "DNS-Anmeldedaten ({{status}} — Wert ist nur schreibend)",
-      "dnsCredentialsSet": "gesetzt",
-      "dnsCredentialsNotSet": "nicht gesetzt",
       "customCodeLabelAcmeSh": "acme.sh DNS-API-Code",
       "customCodeLabelCertbot": "certbot DNS-Plugin-Name",
-      "customCodePlaceholderAcmeSh": "dns_example",
-      "customCodePlaceholderCertbot": "example",
       "envVarKeyName": "Env-Var / Schlüsselname",
       "value": "Wert",
       "addCredential": "+ Anmeldedaten hinzufügen",
       "selectEllipsis": "Auswählen..."
-    },
-    "uploadModal": {
-      "title": "Zertifikat hochladen",
-      "upload": "Hochladen"
     },
     "issueModal": {
       "reissueTitle": "Zertifikat neu ausstellen",
@@ -1434,39 +1389,12 @@
       "cancel": "Abbrechen",
       "renewNow": "Jetzt erneuern"
     },
-    "sansModal": {
-      "title": "SANs für {{name}}",
-      "titleDefault": "SANs"
-    },
     "errors": {
       "bulkRenewFailed": "Massenerneuerung fehlgeschlagen",
-      "failedToQueueIssueTask": "Ausstellungsaufgabe konnte nicht in Warteschlange gestellt werden",
-      "taskCancelled": "Aufgabe vom Benutzer abgebrochen.",
-      "queuedForBackgroundProcessing": "Zur Hintergrundverarbeitung in Warteschlange gestellt",
-      "timedOut": "Zeitüberschreitung beim Warten auf Aufgabsabschluss. Die Aufgabe läuft möglicherweise noch im Hintergrund — laden Sie die Seite neu, um zu prüfen."
+      "failedToQueueIssueTask": "Ausstellungsaufgabe konnte nicht in Warteschlange gestellt werden"
     },
     "tooltips": {
-      "name": "Anzeigename für diesen Zertifikatsdatensatz.",
-      "kind": "Ob das Zertifikat ein Server-Zertifikat, Client-Zertifikat oder CA-Bundle ist.",
-      "domain": "Primäre Domain, für die das Zertifikat angefordert wird.",
-      "acmeCa": "Certificate Authority / ACME-Directory, die für die Ausstellung verwendet wird.",
-      "acmeCaCustom": "Geben Sie eine benutzerdefinierte ACME-Directory-URL ein.",
-      "email": "Kontakt-E-Mail, die an den ACME-Anbieter übergeben wird.",
-      "keyType": "Kryptografischer Schlüsseltyp und -größe für das Zertifikat.",
-      "challenge": "ACME-Challenge-Typ: HTTP-01 oder DNS-01.",
-      "dnsProvider": "DNS-Anbieter, der für die DNS-01-Validierung verwendet wird.",
-      "wildcard": "Ein Wildcard-Zertifikat für *.domain anfordern.",
-      "autoRenew": "Zertifikat automatisch vor Ablauf neu ausstellen.",
-      "fullchain": "End-Entity-Zertifikat plus alle Intermediate-CAs, verkettet. Angie bedient diese Chain.",
-      "privateKey": "Der passende private Schlüssel für das Zertifikat.",
-      "chain": "Optionale separate Intermediate-CA-Datei. Leer lassen, wenn die Intermediates bereits im Fullchain PEM enthalten sind.",
-      "caCertificates": "Ein oder mehrere CA-Zertifikate, verkettet. Es sollte kein privater Schlüssel enthalten sein.",
-      "additionalCaChain": "Optionale zusätzliche CA-Zertifikate, die an das CA-Bundle angehängt werden.",
-      "dnsCredentials": "DNS-Anbieter-Anmeldedaten, die zur Automatisierung der ACME DNS-01-Challenge verwendet werden. Gespeicherte Werte sind nur schreibend.",
-      "dnsCredentialFallback": "Anmeldedaten, die vom ausgewählten DNS-Anbieter für die ACME DNS-01-Validierung benötigt werden.",
-      "customCode": "acme.sh DNS-API-Code (z.B. dns_cf) oder certbot DNS-Plugin-Name (z.B. certbot-dns-example) für die ACME DNS-01-Validierung.",
-      "customCredentialKey": "Name der Umgebungsvariable oder des Anmeldedaten-Schlüssels, der vom DNS-Anbieter benötigt wird.",
-      "customCredentialValue": "Wert für die Anmeldedaten. Vorhandene Werte werden beim Bearbeiten aus Sicherheitsgründen nicht angezeigt."
+      "email": "Kontakt-E-Mail, die an den ACME-Anbieter übergeben wird."
     }
   },
   "securityRules": {

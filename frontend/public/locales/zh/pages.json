@@ -803,17 +803,12 @@
       "legacyForceHttpsHint": "旧式明文 force-HTTPS 监听器。现有配置仍仅执行重定向，但新的重定向应在 TLS 监听器上配置。"
     },
     "rules": {
-      "title": "路由规则",
-      "addRule": "添加规则",
-      "updateRule": "更新规则",
       "tableHeaders": {
         "condition": "条件",
         "backend": "后端",
         "enabled": "已启用"
       },
-      "conditionType": "条件类型",
       "operator": "运算符",
-      "conditionName": "条件名称",
       "value": "值",
       "join": "连接",
       "type": "类型",
@@ -846,16 +841,6 @@
       "quic": "在此监听器上启用 QUIC/HTTP3。",
       "proxyProtocol": "用于位于发送 PROXY 协议的负载均衡器之后的监听器。此时每个连接都必须以该协议头开始，其中包含访客的地址。只有来自全局选项中可信网络列表的地址才会被采信；没有列表时，只采信来自私有网络的地址。",
       "forceHttps": "在 TLS 监听器上生成一个明文 HTTP 伴随服务器，重定向到此监听器的 HTTPS 端口。现有明文行仍可编辑，以保留旧式仅重定向行为。",
-      "conditionType": "用于匹配请求的采样获取方式（路径、主机、头、cookie 等）。",
-      "operator": "如何将采样与值进行比较（`beg`、`eq`、`reg` 等）。",
-      "conditionName": "适用时的头、cookie 或 URL 参数名称。",
-      "ruleValue": "要匹配的值或模式。",
-      "join": "组合多个条件的逻辑运算符（`and` / `or`）。",
-      "additionalConditionType": "附加条件的采样获取方式。",
-      "additionalConditionName": "附加条件的头/cookie/参数名称。",
-      "additionalValue": "附加条件的匹配值。",
-      "ruleBackend": "规则匹配时路由到的后端。",
-      "ruleEnabled": "此规则是否在配置中处于活动状态。",
       "forceHttpsSourcePort": "生成的重定向伴随服务器使用的明文端口。留空表示 80。"
     },
     "routingRules": "路由规则",
@@ -1344,36 +1329,28 @@
   "certificates": {
     "title": "证书",
     "addCertificate": "添加证书",
-    "addCustomCertificate": "添加自定义证书",
     "bulkRenewNow": "立即批量续订",
     "loading": "加载中...",
     "tableHeaders": {
       "name": "名称",
-      "kind": "类型",
-      "expiration": "过期时间",
       "cn": "CN",
       "sans": "SAN",
-      "provider": "提供商",
       "issueStatus": "签发状态",
       "sslLabs": "SSL Labs"
     },
-    "sansCount": "{{count}} 个 SAN",
     "issueStatus": {
       "success": "成功",
       "failed": "失败",
       "running": "进行中...",
       "pending": "待处理...",
-      "cancelled": "已取消",
-      "polling": "（轮询中）"
+      "cancelled": "已取消"
     },
     "bulkRenewDescription": "立即批量续订会检查每个 ACME 证书并续订任何在 30 天内到期的证书。API 每天也会运行自动续订（可通过 AUTO_RENEW_INTERVAL_SECONDS 配置）。自动续订会将新证书写入磁盘并重载 coreX，因此通常不需要点击此按钮。",
-    "issueNote": "注意：签发证书可能需要几分钟（DNS 传播、ACME 挑战、证书签名）。签发状态列显示上次签发尝试，并在进行中时自动更新。",
     "modal": {
       "editTitle": "编辑证书",
       "addTitle": "添加证书",
       "addCustomTitle": "添加自定义证书",
       "name": "名称",
-      "kind": "类型",
       "kindServer": "服务器（前端监听器）",
       "kindClient": "客户端（后端 mTLS）",
       "kindCa": "CA / 信任锚",
@@ -1385,38 +1362,16 @@
       "emailAddress": "电子邮箱地址",
       "emailPlaceholder": "admin@example.com",
       "keyType": "密钥类型",
-      "challenge": "挑战",
-      "challengeHttp": "HTTP",
-      "challengeDns": "DNS",
-      "dnsProvider": "DNS 提供商",
       "dnsProviderSelect": "选择提供商...",
-      "wildcard": "通配符",
-      "autoRenew": "自动续订",
-      "fullchainPem": "完整链 PEM",
       "caCertificatePem": "CA 证书（PEM）",
       "privateKey": "私钥",
-      "chainOptional": "链（可选）",
-      "additionalCaChainOptional": "附加 CA 链（可选）",
-      "fullchainHelp": "终端实体证书加上所有中间 CA，拼接在一起。coreX 提供此链。",
       "caCertificatesHelp": "一个或多个 CA 证书，拼接在一起。不应包含私钥。",
-      "chainHelp": "可选的单独中间 CA 文件。如果中间证书已在完整链 PEM 中则留空。",
-      "additionalCaChainHelp": "可选的附加 CA 证书，追加到 CA 捆绑包中。",
-      "save": "保存",
-      "dnsCredentialsLabel": "DNS 凭据（{{status}} — 值为只写）",
-      "dnsCredentialsSet": "已设置",
-      "dnsCredentialsNotSet": "未设置",
       "customCodeLabelAcmeSh": "acme.sh DNS API 代码",
       "customCodeLabelCertbot": "certbot DNS 插件名称",
-      "customCodePlaceholderAcmeSh": "dns_example",
-      "customCodePlaceholderCertbot": "example",
       "envVarKeyName": "环境变量 / 键名",
       "value": "值",
       "addCredential": "+ 添加凭据",
       "selectEllipsis": "选择..."
-    },
-    "uploadModal": {
-      "title": "上传证书",
-      "upload": "上传"
     },
     "issueModal": {
       "reissueTitle": "重新签发证书",
@@ -1434,39 +1389,12 @@
       "cancel": "取消",
       "renewNow": "立即续订"
     },
-    "sansModal": {
-      "title": "{{name}} 的 SAN",
-      "titleDefault": "SAN"
-    },
     "errors": {
       "bulkRenewFailed": "批量续订失败",
-      "failedToQueueIssueTask": "排队签发任务失败",
-      "taskCancelled": "任务已被用户取消。",
-      "queuedForBackgroundProcessing": "已排队等待后台处理",
-      "timedOut": "等待任务完成超时。任务可能仍在后台运行 — 刷新页面以检查。"
+      "failedToQueueIssueTask": "排队签发任务失败"
     },
     "tooltips": {
-      "name": "此证书记录的显示名称。",
-      "kind": "证书是服务器证书、客户端证书还是 CA 捆绑包。",
-      "domain": "请求证书的主域名。",
-      "acmeCa": "用于签发的证书颁发机构 / ACME 目录。",
-      "acmeCaCustom": "输入自定义 ACME 目录 URL。",
-      "email": "传递给 ACME 提供商的联系邮箱。",
-      "keyType": "证书的加密密钥类型和大小。",
-      "challenge": "ACME 挑战类型：HTTP-01 或 DNS-01。",
-      "dnsProvider": "用于 DNS-01 验证的 DNS 提供商。",
-      "wildcard": "请求 *.domain 的通配符证书。",
-      "autoRenew": "在证书过期前自动重新签发。",
-      "fullchain": "终端实体证书加上所有中间 CA，拼接在一起。Angie 提供此链。",
-      "privateKey": "证书的匹配私钥。",
-      "chain": "可选的单独中间 CA 文件。如果中间证书已在完整链 PEM 中则留空。",
-      "caCertificates": "一个或多个 CA 证书，拼接在一起。不应包含私钥。",
-      "additionalCaChain": "可选的附加 CA 证书，追加到 CA 捆绑包中。",
-      "dnsCredentials": "用于自动化 ACME DNS-01 挑战的 DNS 提供商凭据。存储的值为只写。",
-      "dnsCredentialFallback": "所选 DNS 提供商进行 ACME DNS-01 验证所需的凭据。",
-      "customCode": "用于 ACME DNS-01 验证的 acme.sh DNS API 代码（例如 dns_cf）或 certbot DNS 插件名称（例如 certbot-dns-example）。",
-      "customCredentialKey": "DNS 提供商所需的环境变量或凭据键名称。",
-      "customCredentialValue": "凭据的值。出于安全考虑，编辑时不显示现有值。"
+      "email": "传递给 ACME 提供商的联系邮箱。"
     }
   },
   "securityRules": {

@@ -195,6 +195,8 @@ def test_requests_and_waf_events_get_the_client_location(db, location_dbs):
     located = {name for name, t in config["transforms"].items() if lookup in t.get("source", "")}
     # MCP Gateway events have no client address.
     assert located == {"corex_finalize", "waf_parse_json"}
+    for field in (".country =", ".country_name =", ".city ="):
+        assert all(field in config["transforms"][name]["source"] for name in located)
     # Old WAF lines only have a client_ip once their "match" is flattened.
     waf = config["transforms"]["waf_parse_json"]["source"]
     assert waf.index(".client_ip = m.client") < waf.index(lookup)

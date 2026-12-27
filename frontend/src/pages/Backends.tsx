@@ -4,6 +4,7 @@ import { Pencil, Trash2, PcCase } from 'lucide-react'
 import InfoTooltip from '../components/InfoTooltip'
 import { backends, certificates, fcgiApps, getErrorDetail, cache } from '../services/api'
 import useApiList from '../hooks/useApiList'
+import useConfirmedDelete from '../hooks/useConfirmedDelete'
 import Modal from '../components/Modal'
 import { IconButton } from '../components/ui'
 import LabelWithTooltip from '../components/LabelWithTooltip'
@@ -36,6 +37,7 @@ function reconcileCompressionOptions(options: any): any {
 
 export default function Backends() {
   const { t } = useTranslation(['pages', 'common'])
+  const confirmDelete = useConfirmedDelete()
   const { items, reload, loading } = useApiList(backends.list)
   const { items: fcgiAppList } = useApiList(fcgiApps.list)
   const { items: certList, loading: certsLoading } = useApiList(certificates.list)
@@ -57,7 +59,10 @@ export default function Backends() {
   const cookieNameRequired = form.sticky_sessions && stickyMode === 'cookie'
   const setBackendOption = (key: string, value: any) => setForm({ ...form, options: { ...(form.options || {}), [key]: value } })
   const optionText = (key: string) => Array.isArray(form.options?.[key]) ? form.options[key].join('\n') : (form.options?.[key] || '')
-  const serverPool = activeBackend || items.find((b: any) => b.id === serverPoolId) || items.find((b: any) => b.id === serverForm.backend_id)
+  // A server that exists says itself which pool it is in; `activeBackend` can be the one looked at before.
+  const serverPool = serverEditing
+    ? items.find((b: any) => b.id === serverForm.backend_id)
+    : activeBackend || items.find((b: any) => b.id === serverPoolId)
   const serverPoolIsTcp = (serverPool?.protocol || serverPool?.mode) === 'tcp'
 
 
@@ -200,7 +205,7 @@ export default function Backends() {
       alert(getErrorDetail(err, t('common:errors.saveFailed')))
     }
   }
-  const deleteServer = (s: any) => backends.removeServer(s.id).then(reload)
+  const deleteServer = (s: any) => confirmDelete(t('pages:backends.confirmDeleteServer', { name: s.name || s.address }), () => backends.removeServer(s.id), reload)
 
   return (
     <div className="space-y-6">
@@ -235,7 +240,7 @@ export default function Backends() {
                     <div className="flex gap-1">
                       <IconButton icon={Pencil} aria-label="Edit" onClick={() => openEdit(b)} />
                       <IconButton icon={PcCase} aria-label="Manage servers" onClick={() => openServerManager(b)} />
-                      <IconButton icon={Trash2} variant="danger" aria-label="Delete" onClick={() => backends.remove(b.id).then(reload)} />
+                      <IconButton icon={Trash2} variant="danger" aria-label="Delete" onClick={() => confirmDelete(t('pages:backends.confirmDelete', { name: b.name }), () => backends.remove(b.id), reload)} />
                     </div>
                   </td>
                 </tr>

@@ -1,8 +1,9 @@
 import { KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { LucideIcon, MoreHorizontal } from 'lucide-react'
+import { ChevronDown, LucideIcon, MoreHorizontal } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { computePopoverPosition, PopoverPosition } from '../../lib/popover'
+import { Button } from './Button'
 import { IconButton } from './IconButton'
 
 export interface MenuItem {
@@ -18,14 +19,16 @@ export interface MenuItem {
 export interface MenuProps {
   items: MenuItem[]
   'aria-label': string
+  /** Text on the button, for a menu that is a main action of the page. */
+  label?: string
   className?: string
 }
 
 /**
- * A "..." button that opens a list of labelled actions. The list is rendered into the body, so a
+ * A "..." button, or one with a label, that opens a list of labelled actions. The list is rendered into the body, so a
  * scrolling table does not cut it off.
  */
-export function Menu({ items, 'aria-label': ariaLabel, className }: MenuProps) {
+export function Menu({ items, 'aria-label': ariaLabel, label, className }: MenuProps) {
   const [open, setOpen] = useState(false)
   const [position, setPosition] = useState<PopoverPosition | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -96,19 +99,22 @@ export function Menu({ items, 'aria-label': ariaLabel, className }: MenuProps) {
     enabled[next].focus()
   }
 
+  const trigger = {
+    ref: triggerRef,
+    'aria-label': ariaLabel,
+    'aria-haspopup': 'menu',
+    'aria-expanded': open,
+    'aria-controls': open ? menuId : undefined,
+    onClick: () => (open ? close(false) : setOpen(true)),
+  } as const
+
   return (
     <>
-      <IconButton
-        ref={triggerRef}
-        icon={MoreHorizontal}
-        size="md"
-        aria-label={ariaLabel}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        onClick={() => (open ? close(false) : setOpen(true))}
-        className={cn(open && 'bg-muted text-foreground', className)}
-      />
+      {label ? (
+        <Button type="button" icon={ChevronDown} iconPosition="right" className={className} {...trigger}>{label}</Button>
+      ) : (
+        <IconButton icon={MoreHorizontal} size="md" className={cn(open && 'bg-muted text-foreground', className)} {...trigger} />
+      )}
       {open && createPortal(
         <div
           ref={menuRef}

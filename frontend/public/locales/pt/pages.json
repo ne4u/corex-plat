@@ -803,17 +803,12 @@
       "legacyForceHttpsHint": "Listener force-HTTPS legado em texto simples. Configurações existentes continuam apenas como redirecionamento, mas novos redirecionamentos devem ser configurados no listener TLS."
     },
     "rules": {
-      "title": "Regras de Roteamento",
-      "addRule": "Adicionar Regra",
-      "updateRule": "Atualizar Regra",
       "tableHeaders": {
         "condition": "Condição",
         "backend": "Backend",
         "enabled": "Ativado"
       },
-      "conditionType": "Tipo de Condição",
       "operator": "Operador",
-      "conditionName": "Nome da Condição",
       "value": "Valor",
       "join": "Junção",
       "type": "Tipo",
@@ -846,16 +841,6 @@
       "quic": "Ativar QUIC/HTTP3 neste listener.",
       "proxyProtocol": "Para listeners atrás de um balanceador de carga que envia o PROXY protocol. Cada conexão precisa então começar com o header dele, que contém o endereço do visitante. O endereço só é aceito das listas de redes confiáveis nas Opções Globais ou, sem listas, de redes privadas.",
       "forceHttps": "Em um listener TLS, gera um companheiro HTTP em texto simples que redireciona para a porta HTTPS deste listener. Linhas em texto simples existentes continuam editáveis para o comportamento legado de apenas redirecionamento.",
-      "conditionType": "Sample fetch usado para corresponder a requisição (path, host, header, cookie, etc.).",
-      "operator": "Como comparar o sample com o valor (`beg`, `eq`, `reg`, etc.).",
-      "conditionName": "Nome do header, cookie ou parâmetro de URL quando aplicável.",
-      "ruleValue": "Valor ou padrão para corresponder.",
-      "join": "Operador lógico que combina múltiplas condições (`and` / `or`).",
-      "additionalConditionType": "Sample fetch para uma condição adicional.",
-      "additionalConditionName": "Nome de header/cookie/parâmetro para uma condição adicional.",
-      "additionalValue": "Valor de correspondência para uma condição adicional.",
-      "ruleBackend": "Backend para o qual rotear quando a regra corresponder.",
-      "ruleEnabled": "Se esta regra está ativa na configuração.",
       "forceHttpsSourcePort": "Porta em texto simples usada pelo companheiro de redirecionamento gerado. Deixe em branco para 80."
     },
     "routingRules": "Regras de Roteamento",
@@ -1344,36 +1329,28 @@
   "certificates": {
     "title": "Certificados",
     "addCertificate": "Adicionar Certificado",
-    "addCustomCertificate": "Adicionar Certificado Personalizado",
     "bulkRenewNow": "Renovar Todos Agora",
     "loading": "Carregando...",
     "tableHeaders": {
       "name": "Nome",
-      "kind": "Tipo",
-      "expiration": "Expiração",
       "cn": "CN",
       "sans": "SANs",
-      "provider": "Provedor",
       "issueStatus": "Status de Emissão",
       "sslLabs": "SSL Labs"
     },
-    "sansCount": "{{count}} SAN(s)",
     "issueStatus": {
       "success": "Sucesso",
       "failed": "Falhou",
       "running": "Executando...",
       "pending": "Pendente...",
-      "cancelled": "Cancelado",
-      "polling": "(verificando)"
+      "cancelled": "Cancelado"
     },
     "bulkRenewDescription": "Renovar Todos Agora verifica cada certificado ACME e renova qualquer um que esteja dentro de 30 dias da expiração. A API também executa uma renovação automática diariamente (configurável com AUTO_RENEW_INTERVAL_SECONDS). A renovação automática grava os novos certificados no disco e recarrega o coreX, então normalmente você não precisa clicar neste botão.",
-    "issueNote": "Nota: Emitir um certificado pode levar vários minutos (propagação de DNS, desafio ACME, assinatura do certificado). A coluna Status de Emissão mostra a última tentativa de emissão e atualiza automaticamente enquanto em andamento.",
     "modal": {
       "editTitle": "Editar Certificado",
       "addTitle": "Adicionar Certificado",
       "addCustomTitle": "Adicionar Certificado Personalizado",
       "name": "Nome",
-      "kind": "Tipo",
       "kindServer": "Servidor (listener de frontend)",
       "kindClient": "Cliente (mTLS de backend)",
       "kindCa": "CA / Âncora de confiança",
@@ -1385,38 +1362,16 @@
       "emailAddress": "Endereço de email",
       "emailPlaceholder": "admin@example.com",
       "keyType": "Tipo de Chave",
-      "challenge": "Desafio",
-      "challengeHttp": "HTTP",
-      "challengeDns": "DNS",
-      "dnsProvider": "Provedor de DNS",
       "dnsProviderSelect": "Selecione o provedor...",
-      "wildcard": "Wildcard",
-      "autoRenew": "Renovação Automática",
-      "fullchainPem": "Fullchain PEM",
       "caCertificatePem": "Certificado(s) CA (PEM)",
       "privateKey": "Chave Privada",
-      "chainOptional": "Cadeia (opcional)",
-      "additionalCaChainOptional": "Cadeia CA Adicional (opcional)",
-      "fullchainHelp": "Certificado de entidade final mais todas as CAs intermediárias, concatenadas. O coreX serve esta cadeia.",
       "caCertificatesHelp": "Um ou mais certificados CA, concatenados. Nenhuma chave privada deve ser incluída.",
-      "chainHelp": "Arquivo de CA intermediária separado opcional. Deixe em branco se as intermediárias já estão no Fullchain PEM.",
-      "additionalCaChainHelp": "Certificados CA adicionais opcionais para anexar ao pacote CA.",
-      "save": "Salvar",
-      "dnsCredentialsLabel": "Credenciais de DNS ({{status}} — valor é somente escrita)",
-      "dnsCredentialsSet": "definido",
-      "dnsCredentialsNotSet": "não definido",
       "customCodeLabelAcmeSh": "código da API DNS do acme.sh",
       "customCodeLabelCertbot": "nome do plugin DNS do certbot",
-      "customCodePlaceholderAcmeSh": "dns_example",
-      "customCodePlaceholderCertbot": "example",
       "envVarKeyName": "Nome da variável de env / chave",
       "value": "Valor",
       "addCredential": "+ Adicionar credencial",
       "selectEllipsis": "Selecionar..."
-    },
-    "uploadModal": {
-      "title": "Enviar Certificado",
-      "upload": "Enviar"
     },
     "issueModal": {
       "reissueTitle": "Reemitir Certificado",
@@ -1434,39 +1389,12 @@
       "cancel": "Cancelar",
       "renewNow": "Renovar Agora"
     },
-    "sansModal": {
-      "title": "SANs para {{name}}",
-      "titleDefault": "SANs"
-    },
     "errors": {
       "bulkRenewFailed": "Falha na renovação em lote",
-      "failedToQueueIssueTask": "Falha ao enfileirar tarefa de emissão",
-      "taskCancelled": "Tarefa cancelada pelo usuário.",
-      "queuedForBackgroundProcessing": "Enfileirada para processamento em segundo plano",
-      "timedOut": "Tempo esgotado aguardando a conclusão da tarefa. A tarefa ainda pode estar em execução em segundo plano — recarregue a página para verificar."
+      "failedToQueueIssueTask": "Falha ao enfileirar tarefa de emissão"
     },
     "tooltips": {
-      "name": "Nome de exibição para este registro de certificado.",
-      "kind": "Se o certificado é um certificado de servidor, certificado de cliente ou pacote CA.",
-      "domain": "Domínio principal para o qual solicitar o certificado.",
-      "acmeCa": "Autoridade Certificadora / diretório ACME usado para emissão.",
-      "acmeCaCustom": "Insira uma URL de diretório ACME personalizada.",
-      "email": "Email de contato passado ao provedor ACME.",
-      "keyType": "Tipo e tamanho da chave criptográfica para o certificado.",
-      "challenge": "Tipo de desafio ACME: HTTP-01 ou DNS-01.",
-      "dnsProvider": "Provedor de DNS usado para validação DNS-01.",
-      "wildcard": "Solicitar um certificado wildcard para *.domínio.",
-      "autoRenew": "Reemitir automaticamente o certificado antes de expirar.",
-      "fullchain": "Certificado de entidade final mais todas as CAs intermediárias, concatenadas. O Angie serve esta cadeia.",
-      "privateKey": "A chave privada correspondente ao certificado.",
-      "chain": "Arquivo de CA intermediária separado opcional. Deixe em branco se as intermediárias já estão no Fullchain PEM.",
-      "caCertificates": "Um ou mais certificados CA, concatenados. Nenhuma chave privada deve ser incluída.",
-      "additionalCaChain": "Certificados CA adicionais opcionais para anexar ao pacote CA.",
-      "dnsCredentials": "Credenciais do provedor de DNS usadas para automatizar o desafio ACME DNS-01. Os valores armazenados são somente escrita.",
-      "dnsCredentialFallback": "Credencial exigida pelo provedor de DNS selecionado para validação ACME DNS-01.",
-      "customCode": "Código da API DNS do acme.sh (ex. dns_cf) ou nome do plugin DNS do certbot (ex. certbot-dns-example) para validação ACME DNS-01.",
-      "customCredentialKey": "Nome da variável de ambiente ou chave de credencial exigida pelo provedor de DNS.",
-      "customCredentialValue": "Valor para a credencial. Valores existentes não são exibidos na edição por segurança."
+      "email": "Email de contato passado ao provedor ACME."
     }
   },
   "securityRules": {
