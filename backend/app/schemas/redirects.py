@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, computed_field
+from pydantic import BaseModel, ConfigDict, computed_field, model_validator
 
 from ..services.haproxy_expr import target_error
 from ._base import _optional_update
@@ -19,7 +19,12 @@ class RedirectBase(BaseModel):
 
 
 class RedirectCreate(RedirectBase):
-    pass
+    @model_validator(mode="after")
+    def _temporary_without_a_code(self):
+        # Browsers never forget a 301. The gateway only looks at the code.
+        if self.type == "temporary" and "code" not in self.model_fields_set:
+            self.code = 302
+        return self
 
 
 RedirectUpdate = _optional_update(RedirectBase)
@@ -34,6 +39,10 @@ class RedirectResponse(RedirectBase):
         return None if self.error_page_id else target_error(self.target)
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class RedirectReorder(BaseModel):
+    ordered_ids: list[int]
 
 
 class RewriteBase(BaseModel):
@@ -65,13 +74,19 @@ class RewriteResponse(RewriteBase):
     model_config = ConfigDict(from_attributes=True)
 
 
+class RewriteReorder(BaseModel):
+    ordered_ids: list[int]
+
+
 __all__ = [
     "RedirectBase",
     "RedirectCreate",
+    "RedirectReorder",
     "RedirectResponse",
     "RedirectUpdate",
     "RewriteBase",
     "RewriteCreate",
+    "RewriteReorder",
     "RewriteResponse",
     "RewriteUpdate",
 ]

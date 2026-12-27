@@ -82,6 +82,8 @@ class ResponseHeader(Base):
     __tablename__ = "response_headers"
 
     id = Column(Integer, primary_key=True, index=True)
+    backend_ids = Column(JSON, default=list, nullable=True)  # [] = all
+    # From before the rules were for backends: only what comes through these.
     listener_id = Column(Integer, ForeignKey("listeners.id"), nullable=True)
     listener_ids = Column(JSON, default=list, nullable=True)
     name = Column(String, nullable=False)
@@ -127,10 +129,10 @@ class ResponseTransform(Base):
     # mask mode
     mask_mode = Column(String, nullable=True)  # regex | detector
     detector = Column(String, nullable=True)  # email | phone | ssn | credit_card | ip
-    token_mode = Column(String, nullable=True)  # tokenize | encrypt
+    token_mode = Column(String, nullable=True)  # hide | partial | tokenize | encrypt
     token_prefix = Column(String, nullable=True)  # e.g. TOK_ / ENC_
     token_ttl = Column(Integer, nullable=True)  # seconds; tokenize mode
-    encrypt_key_env = Column(String, nullable=True)  # env var name holding AES key; encrypt mode
+    encrypt_key_env = Column(String, nullable=True)  # env var of the agent with another AES key than the default
     detokenize_query = Column(Boolean, default=False, nullable=False)  # mask: also detokenize query string on request
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)

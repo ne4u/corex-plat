@@ -59,6 +59,7 @@ _SPECIAL_CASES = [
     (r"^/config/revert$", "POST", "revert_config", "config", None),
     (r"^/config/snapshots/max$", "PUT", "update_max_snapshots", "setting", None),
     (r"^/config/snapshots/(\d+)/rollback$", "POST", "rollback_snapshot", "config_snapshot", 1),
+    (r"^/response-headers/hsts$", "PUT", "update_hsts", "backend", None),
     # Certificate actions
     (r"^/certificates/(\d+)/issue$", "POST", "issue_certificate", "certificate", 1),
     (r"^/certificates/(\d+)/upload$", "POST", "upload_certificate", "certificate", 1),
@@ -87,9 +88,13 @@ _SPECIAL_CASES = [
     (r"^/risk-rules/seed-baseline$", "POST", "seed_baseline_risk_rules", "risk_rule", None),
     (r"^/verified-bots/test$", "POST", "test_verified_bot", None, None),
     # Risk rulesets
+    # Redirects and rewrites
+    (r"^/redirects/reorder$", "PUT", "reorder_redirects", "redirect", None),
+    (r"^/rewrites/reorder$", "PUT", "reorder_rewrites", "rewrite", None),
     # Response transforms
     (r"^/resp-transforms/reorder$", "PUT", "reorder_response_transforms", "response_transform", None),
     (r"^/resp-transforms/validate$", "POST", "validate_response_transform", None, None),
+    (r"^/resp-transforms/preview$", "POST", "preview_response_transform", None, None),
     # Settings
     (r"^/settings/geoip/download$", "POST", "download_geoip", "setting", None),
     (r"^/settings/maxmind/license-key$", "PUT", "set_maxmind_license_key", "setting", None),
@@ -184,6 +189,7 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/risk-rules/validate$"),
     ("POST", r"^/verified-bots/test$"),
     ("POST", r"^/resp-transforms/validate$"),
+    ("POST", r"^/resp-transforms/preview$"),
     ("POST", r"^/mcp/policies/validate$"),
     ("POST", r"^/mcp/validate-regex$"),
     # --- Cache flush (operational, no config change) ---

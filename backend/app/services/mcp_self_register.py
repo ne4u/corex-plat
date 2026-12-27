@@ -212,7 +212,8 @@ families:
 - URL/host behavior: `list_redirects`/`create_redirect`/`update_redirect`/`delete_redirect`,
   `list_rewrites`/`create_rewrite`/`update_rewrite`/`delete_rewrite`.
 - Headers: `list_request_headers`/`create_request_header`/`update_request_header`/`delete_request_header`,
-  `list_response_headers`/`create_response_header`/`update_response_header`/`delete_response_header`.
+  `list_response_headers`/`create_response_header`/`update_response_header`/`delete_response_header`,
+  `set_hsts` (Strict-Transport-Security of several backends).
 - Custom error pages: `list_error_pages`, `create_error_page`, `update_error_page`,
   `delete_error_page`, `preview_error_page`.
 - FastCGI apps: `list_fcgi_apps`, `create_fcgi_app`, `get_fcgi_app`, `update_fcgi_app`,
@@ -294,7 +295,8 @@ families:
 - Cache clearing: `clear_backend_cache`, `clear_all_caches` (confirm first).
 - Response transforms: `list_resp_transforms`, `create_resp_transform`,
   `update_resp_transform`, `delete_resp_transform`, `reorder_resp_transforms`,
-  `validate_resp_transform`.
+  `validate_resp_transform`, `preview_resp_transform` (what a rule makes of
+  a sample text).
 
 ### API Armor
 

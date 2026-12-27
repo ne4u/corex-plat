@@ -325,20 +325,29 @@ def _cache_visitors(zone: dict[str, Any], counter: str) -> tuple[int, int]:
 
 @cache(ttl=5, key_prefix="angie")
 def get_cache_zone_stats() -> dict[str, dict[str, int]]:
-    """Counters of each cache zone since Angie started, by the zone's name.
+    """Counters of each cache zone since Angie started, and how full it is now, by the zone's name.
 
-    `bytes_saved` is what visitors got from the cache.
+    `bytes_saved` is what visitors got from the cache. `memory_*` is the index
+    in shared memory, `disk_*` the stored responses, in bytes. A size of 0 is
+    not known.
     """
     out: dict[str, dict[str, int]] = {}
+    slabs = _fetch_status("slabs")
     for name, zone in _fetch_status("http/caches").items():
         if not isinstance(zone, dict):
             continue
         hits, misses = _cache_visitors(zone, "responses")
+        pages = (slabs.get(name) or {}).get("pages") or {}
+        pages_used = _to_int(pages.get("used"))
         out[name] = {
             "hits": hits,
             "misses": misses,
             "refreshes": _cache_total(zone, _CACHE_REFRESHED, "responses"),
             "bytes_saved": _cache_visitors(zone, "bytes")[0],
+            "memory_used": pages_used * _ANGIE_PAGE_SIZE,
+            "memory_size": (pages_used + _to_int(pages.get("free"))) * _ANGIE_PAGE_SIZE,
+            "disk_used": _to_int(zone.get("size")),
+            "disk_size": _to_int(zone.get("max_size")),
         }
     return out
 

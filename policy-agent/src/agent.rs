@@ -1677,11 +1677,12 @@ impl PolicyAgent {
             if !v.body_stream
                 && !req.body.is_empty()
                 && !req.body_truncated
-                && rt.transforms.has_mask_rules()
+                && rt.transforms.has_token_rules()
                 && !rt.page_protect.matches_intercept(req)
             {
+                let ct = req.header("content-type").unwrap_or_default();
                 v.req_body =
-                    Box::pin(rt.transforms.detokenize_request(transforms::backend_id(req), &req.body)).await;
+                    Box::pin(rt.transforms.detokenize_request(transforms::backend_id(req), ct, &req.body)).await;
             }
             // detokenize_query — the rebuilt args ride `req-args`
             // (HAProxy `http-request set-query %[var(txn.detok_query)]`
@@ -4913,7 +4914,7 @@ mod tests {
             "page_protect": {"enabled": true, "report_path": "/_csp-report"},
             "resp_transform": {"enabled": true, "rules": [{
                 "name": "mask", "enabled": true, "transform_type": "mask",
-                "token_mode": "encrypt", "encrypt_key_env": KEY, "max_body_size": 1 << 20,
+                "mask_mode": "detector", "detector": "email", "token_mode": "encrypt", "encrypt_key_env": KEY, "max_body_size": 1 << 20,
             }]},
         }))
         .unwrap();
@@ -4953,7 +4954,7 @@ mod tests {
                 "api_armor": {"enabled": armor},
                 "resp_transform": {"enabled": true, "rules": [{
                     "name": "mask", "enabled": true, "transform_type": "mask",
-                    "token_mode": "encrypt", "encrypt_key_env": KEY, "max_body_size": 1 << 20,
+                    "mask_mode": "detector", "detector": "email", "token_mode": "encrypt", "encrypt_key_env": KEY, "max_body_size": 1 << 20,
                 }]},
             }))
             .unwrap();

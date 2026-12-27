@@ -225,6 +225,7 @@ def test_clear_backend_cache_memory_purge_failure(db, monkeypatch):
     result = cache_service.clear_backend_cache(db, backend.id)
     assert result["memory_cleared"] is False
     assert "failed" in result["message"].lower()
+    assert result["failed"] == [backend.name]
 
 
 def test_clear_backend_cache_only_disk(db, monkeypatch):
@@ -256,6 +257,18 @@ def test_clear_all_caches(client, db, monkeypatch):
     assert r.status_code == 200
     data = r.json()
     assert "message" in data
+
+
+def test_clear_all_names_the_backends_that_failed(client, db, monkeypatch):
+    """One that worked must not hide it."""
+    from app.services import cache as cache_service
+    monkeypatch.setattr(cache_service, "_purge_zone", lambda zone: zone == "cache_good")
+    for name in ("good", "worse", "bad"):
+        make_cache_config(db, make_backend(db, name=name).id, haproxy_enabled=True)
+
+    data = client.post("/api/v1/cache/clear-all").json()
+    assert data["memory_cleared"] is True
+    assert data["failed"] == ["bad", "worse"]
 
 
 def test_cache_metrics_empty(client, db):
@@ -324,6 +337,52 @@ def test_cache_metrics_when_a_backend_changes_the_tier(client, db):
     summary = _metrics(client)["summary"]
     assert (summary["total_haproxy_hits"], summary["total_haproxy_miss"]) == (20, 1)
     assert (summary["total_disk_hits"], summary["total_disk_miss"]) == (5, 2)
+
+
+def test_cache_metrics_count_a_cache_once(client, db):
+    """Also one that is in memory and on disk: its hits are not missing because they count for the disk cache."""
+    both, memory = make_backend(db, name="both_be"), make_backend(db, name="memory_be")
+    _samples(db, both, (10, _counters(0, 0)), (5, _counters(30, 10, 300)), tier="disk_cache_stats")
+    _samples(db, memory, (10, _counters(0, 0)), (5, _counters(50, 10, 500)))
+
+    data = _metrics(client)
+    summary = data["summary"]
+    assert (summary["total_hits"], summary["total_misses"], summary["hit_rate"]) == (80, 20, 80.0)
+    assert summary["total_cache_bytes_saved"] == summary["total_bandwidth_saved"] == 800
+    assert sum(s["cache_hit"] for s in data["snapshots"]) == 80
+    assert sum(s["cache_bytes_saved"] for s in data["snapshots"]) == 800
+    assert [(b["backend_id"], b["hits"], b["misses"], b["hit_rate"]) for b in data["backends"]] == [
+        (both.id, 30, 10, 75.0), (memory.id, 50, 10, 83.33)]
+
+
+def _filled(memory_used, disk_used):
+    return {**_counters(0, 0), "memory_used": memory_used, "memory_size": 1000, "disk_used": disk_used, "disk_size": 5000}
+
+
+def test_cache_metrics_show_how_full_the_caches_are(client, db):
+    """The last sample counts, not the sum of the samples, and all backends together."""
+    one, two = make_backend(db, name="full_be1"), make_backend(db, name="full_be2")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    start = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0) - timedelta(minutes=15)
+    for minutes, sizes in [(0, (100, 10)), (1, (200, 20)), (5, (300, 30))]:
+        make_cache_metric_snapshot(db, one.id, start + timedelta(minutes=minutes), disk_cache_stats=_filled(*sizes))
+        make_cache_metric_snapshot(db, two.id, start + timedelta(minutes=minutes), haproxy_stats=_filled(5, 1))
+    db.commit()
+
+    data = _metrics(client)
+    assert [(s["memory_used"], s["disk_used"]) for s in data["snapshots"]] == [(205, 21), (305, 31)]
+    keys = ("memory_used", "memory_size", "disk_used", "disk_size")
+    assert [data["summary"][k] for k in keys] == [305, 2000, 31, 10000]
+    assert [[b[k] for k in keys] for b in data["backends"]] == [[300, 1000, 30, 5000], [5, 1000, 1, 5000]]
+
+
+def test_cache_metrics_of_older_samples_have_no_usage(client, db):
+    """They were taken before it was measured. 0 would mean that the cache was empty."""
+    _samples(db, make_backend(db, name="before_be"), (10, _counters(1, 1)), (5, _counters(2, 1)))
+
+    data = _metrics(client)
+    for part in (data["summary"], *data["snapshots"], *data["backends"]):
+        assert part["memory_used"] is None and part["disk_size"] is None
 
 
 def test_cache_metrics_after_an_update(client, db):

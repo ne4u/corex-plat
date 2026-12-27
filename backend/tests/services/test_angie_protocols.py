@@ -72,7 +72,7 @@ def test_php_gets_the_headers_that_other_backends_get(db):
     server, body = _site(db, listener)
 
     assert not [line for line in body if line.startswith("proxy_")]
-    assert "fastcgi_hide_header  X-Powered-By;" in server
+    assert "more_clear_headers  X-Powered-By;" in server
     # Without if_not_empty, PHP would see a header that a condition leaves out.
     params = dict(re.findall(r"(?m)^fastcgi_param  HTTP_(\w+)  (.*) if_not_empty;$", "\n".join(body)))
     assert params == {

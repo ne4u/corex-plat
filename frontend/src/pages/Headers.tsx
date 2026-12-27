@@ -1,140 +1,249 @@
-import React, { useState } from 'react'
+import { ReactNode, useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlignJustify, ArrowDownToLine, Pencil, Shield, Trash2 } from 'lucide-react'
-import { responseHeaders, requestHeaders, listeners, backends } from '../services/api'
-import useApiList from '../hooks/useApiList'
-import Modal from '../components/Modal'
-import { IconButton } from '../components/ui'
+import { AlignJustify, Copy, Pencil, Plus, Trash2 } from 'lucide-react'
+import { backendRules, backends, getErrorDetail, listeners, requestHeaders, responseHeaders } from '../services/api'
+import { ConditionWords } from '../components/headers/ConditionField'
+import HeaderDialog, { HeaderData } from '../components/headers/HeaderDialog'
+import HstsDialog from '../components/headers/HstsDialog'
+import { EmptyRow, Problem, SecondLine, TabHeader, TableCard, Th } from '../components/pageProtect/layout'
+import { ListenerOption } from '../components/redirects/ListenerField'
+import { Button, IconButton } from '../components/ui'
+import useConfirmedDelete from '../hooks/useConfirmedDelete'
+import { notifyConfigChanged } from '../lib/configStatus'
+import {
+  ageName, backendIds, HeaderBackend, HeaderKind, HeaderRule, HSTS, HstsGroup, hstsGroups, hstsValue, isHsts, isHttp, isReplaced, listenerIds,
+  readCondition,
+} from '../lib/headers'
 
-const initialHsts = { hsts_enabled: true, hsts_max_age: 31536000, hsts_include_subdomains: true, hsts_preload: false }
+interface Data {
+  response: HeaderRule[]
+  request: HeaderRule[]
+  backends: HeaderBackend[]
+  listeners: (ListenerOption & { default_backend_id?: number | null })[]
+  routes: { listener_id: number; backend_id: number }[]
+}
+
+type Dialog = { kind: HeaderKind; rule?: HeaderRule; isNew: boolean } | { kind: 'hsts'; group?: HstsGroup }
+
+interface Row {
+  key: string
+  header: string
+  cells: ReactNode[]
+  onEdit: () => void
+  onCopy?: () => void
+  onDelete?: () => void
+}
+
+// More names than this make a row too high.
+const NAMES = 3
+
+const Code = ({ children }: { children: string }) => <span className="font-mono text-xs [overflow-wrap:anywhere]">{children}</span>
 
 export default function Headers() {
-  const { t } = useTranslation(['pages', 'common'])
-  const { items: headers, reload: rh } = useApiList(responseHeaders.list)
-  const { items: reqHeaders, reload: rrh } = useApiList(requestHeaders.list)
-  const { items: listenerList } = useApiList(listeners.list)
-  const { items: backendList, reload: rb } = useApiList(backends.list)
-  const [open, setOpen] = useState(false)
-  const [editing, setEditing] = useState<number | null>(null)
-  const initialForm = { listener_ids: [] as number[], header: '', value: '', action: 'override', condition: '' }
-  const [form, setForm] = useState<any>(initialForm)
+  const { t } = useTranslation(['pages', 'common', 'nav'])
+  const confirmDelete = useConfirmedDelete()
+  const [data, setData] = useState<Data | null>(null)
+  const [loadError, setLoadError] = useState('')
+  const [dialog, setDialog] = useState<Dialog | null>(null)
 
-  const [ropen, setRopen] = useState(false)
-  const [rEditing, setREditing] = useState<number | null>(null)
-  const initialRform = { backend_ids: [] as number[], header: '', value: '', action: 'override', condition: '' }
-  const [rform, setRform] = useState<any>(initialRform)
+  const load = useCallback(async () => {
+    try {
+      const [response, request, pools, edges, routes] = await Promise.all([
+        responseHeaders.list(), requestHeaders.list(), backends.list(), listeners.list(), backendRules.list(),
+      ])
+      const byName = [...(pools.data as HeaderBackend[])].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+      setData({ response: response.data, request: request.data, backends: byName, listeners: edges.data, routes: routes.data })
+      setLoadError('')
+    } catch (err) {
+      setLoadError(getErrorDetail(err, t('common:errors.loadFailed')))
+    }
+  }, [t])
 
-  const [hstsOpen, setHstsOpen] = useState(false)
-  const [hstsSite, setHstsSite] = useState<any>(null)
-  const [hstsForm, setHstsForm] = useState<any>(initialHsts)
+  useEffect(() => { void load() }, [load])
 
-  const openAdd = () => { setEditing(null); setForm(initialForm); setOpen(true) }
-  const openEdit = (h: any) => { setEditing(h.id); setForm({ ...h, action: h.action === 'set' ? 'override' : h.action, listener_ids: h.listener_ids || (h.listener_id ? [h.listener_id] : []) }); setOpen(true) }
-
-  const openRAdd = () => { setREditing(null); setRform(initialRform); setRopen(true) }
-  const openREdit = (h: any) => { setREditing(h.id); setRform({ ...h, action: h.action === 'set' ? 'override' : h.action, backend_ids: h.backend_ids || (h.backend_id ? [h.backend_id] : []) }); setRopen(true) }
-
-  const openHstsEdit = (site: any) => {
-    setHstsSite(site)
-    setHstsForm({
-      hsts_enabled: site.hsts_enabled ?? true,
-      hsts_max_age: site.hsts_max_age ?? 31536000,
-      hsts_include_subdomains: site.hsts_include_subdomains ?? true,
-      hsts_preload: site.hsts_preload ?? false,
-    })
-    setHstsOpen(true)
+  const changed = async () => {
+    await load()
+    void notifyConfigChanged()
   }
 
-  const submit = async (e: React.FormEvent) => { e.preventDefault(); const payload = { ...form }; if (editing) await responseHeaders.update(editing, payload); else await responseHeaders.create(payload); setEditing(null); setForm(initialForm); setOpen(false); rh() }
-  const rsubmit = async (e: React.FormEvent) => { e.preventDefault(); const payload = { ...rform }; if (rEditing) await requestHeaders.update(rEditing, payload); else await requestHeaders.create(payload); setREditing(null); setRform(initialRform); setRopen(false); rrh() }
-  const hstsSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!hstsSite) return
-    await backends.update(hstsSite.id, {
-      hsts_enabled: Boolean(hstsForm.hsts_enabled),
-      hsts_max_age: Number(hstsForm.hsts_max_age),
-      hsts_include_subdomains: Boolean(hstsForm.hsts_include_subdomains),
-      hsts_preload: Boolean(hstsForm.hsts_preload),
-    })
-    setHstsOpen(false)
-    setHstsSite(null)
-    rb()
+  const save = async (kind: HeaderKind, id: number | undefined, fields: HeaderData) => {
+    const api = kind === 'response' ? responseHeaders : requestHeaders
+    await (id === undefined ? api.create(fields) : api.update(id, fields))
+    await changed()
   }
 
-  const renderListener = (h: any) => h.listener_ids?.length ? h.listener_ids.map((id: number) => listenerList.find((l: any) => l.id === id)?.name).filter(Boolean).join(', ') : (h.listener_id ? listenerList.find((l: any) => l.id === h.listener_id)?.name : t('pages:headers.all'))
-  const renderBackend = (h: any) => h.backend_ids?.length ? h.backend_ids.map((id: number) => backendList.find((b: any) => b.id === id)?.name).filter(Boolean).join(', ') : (h.backend_id ? backendList.find((b: any) => b.id === h.backend_id)?.name : t('pages:headers.all'))
-  const sites = backendList.filter((b: any) => (b.protocol || b.mode) !== 'tcp')
+  const saveHsts = async (policy: HeaderData) => {
+    await responseHeaders.setHsts(policy)
+    await changed()
+  }
+
+  const sites = data?.backends.filter(isHttp) ?? []
+  const groups = hstsGroups(data?.backends ?? [])
+  const listenerNames = (ids: number[]) => ids.map((id) => data?.listeners.find((l) => l.id === id)?.name ?? `#${id}`).join(', ')
+  const behind = (ids: number[]) => [...new Set([
+    ...(data?.listeners ?? []).filter((l) => ids.includes(l.id)).map((l) => l.default_backend_id),
+    ...(data?.routes ?? []).filter((route) => ids.includes(route.listener_id)).map((route) => route.backend_id),
+  ])].filter((id): id is number => sites.some((site) => site.id === id))
+
+  const shorten = (names: string[]) => {
+    const more = names.length - NAMES
+    // "and 1 more" is as long as the name.
+    return more > 1 ? t('pages:headers.andMore', { names: names.slice(0, NAMES).join(', '), count: more }) : names.join(', ')
+  }
+  const backendNames = (names: string[] | null) => names
+    ? <span title={names.join(', ')}>{shorten(names)}</span>
+    : <span className="text-muted-foreground">{t('common:scope.all')}</span>
+
+  const sends = (action: string, value: string) => (
+    <>
+      <div className="text-xs text-muted-foreground">{t(`pages:headers.does.${action === 'add' || action === 'del' ? action : 'override'}`)}</div>
+      {action !== 'del' && <Code>{value}</Code>}
+    </>
+  )
+
+  const when = (rule: HeaderRule) => {
+    const text = rule.condition_text ?? rule.condition?.trim()
+    if (!text) return <span className="text-muted-foreground">{t('pages:headers.always')}</span>
+    const condition = readCondition(text)
+    return condition ? <ConditionWords condition={condition} code={(value) => <Code>{value}</Code>} /> : <Code>{text}</Code>
+  }
+
+  const ruleRow = (kind: HeaderKind, rule: HeaderRule): Row => {
+    const ids = backendIds(rule)
+    const limit = listenerIds(rule)
+    const api = kind === 'response' ? responseHeaders : requestHeaders
+    return {
+      key: String(rule.id),
+      header: rule.header,
+      cells: [
+        <>
+          {sends(rule.action, rule.value)}
+          {rule.problem && <Problem>{rule.problem}</Problem>}
+          {!rule.problem && isReplaced(rule, data?.[kind] ?? []) && <Problem>{t('pages:headers.replaced')}</Problem>}
+          {kind === 'response' && isHsts(rule.header) && !rule.problem && <SecondLine className="whitespace-normal">{t('pages:headers.hsts.byRule')}</SecondLine>}
+        </>,
+        when(rule),
+        <>
+          {backendNames(ids.length === 0 ? null : ids.map((id) => data?.backends.find((b) => b.id === id)?.name ?? `#${id}`).sort())}
+          {limit.length > 0 && <SecondLine className="whitespace-normal">{t('pages:headers.limit.only', { names: listenerNames(limit) })}</SecondLine>}
+        </>,
+      ],
+      onEdit: () => setDialog({ kind, rule, isNew: false }),
+      onCopy: () => setDialog({ kind, rule, isNew: true }),
+      onDelete: () => void confirmDelete(t('pages:headers.confirmDelete', { header: rule.header }), () => api.remove(rule.id), changed),
+    }
+  }
+
+  const hstsRow = (group: HstsGroup): Row => {
+    const { policy } = group
+    const names = group.backends.length === sites.length ? null : group.backends.map((backend) => backend.name)
+    const age = policy && ageName(policy.max_age)
+    return {
+      key: `hsts-${policy ? hstsValue(policy) : 'off'}`,
+      header: HSTS,
+      cells: policy ? [
+        <>
+          {sends('override', hstsValue(policy))}
+          <SecondLine className="whitespace-normal">
+            {t(policy.max_age === 0 ? 'pages:headers.hsts.forget' : 'pages:headers.hsts.words', {
+              age: age ? t(`pages:headers.hsts.ages.${age}`) : t('pages:headers.hsts.inSeconds', { count: policy.max_age }),
+            })}
+          </SecondLine>
+        </>,
+        t('pages:headers.hsts.when'),
+        backendNames(names),
+      ] : [
+        <span className="text-muted-foreground">{t('pages:headers.hsts.off')}</span>,
+        <span className="text-muted-foreground">–</span>,
+        backendNames(names),
+      ],
+      onEdit: () => setDialog({ kind: 'hsts', group }),
+      onDelete: policy ? () => void confirmDelete(
+        t('pages:headers.hsts.confirmOff', { names: shorten(group.backends.map((b) => b.name)) }),
+        () => responseHeaders.setHsts({ backend_ids: [], off_backend_ids: group.backends.map((b) => b.id) }),
+        changed,
+      ) : undefined,
+    }
+  }
+
+  const table = (rows: Row[], empty: string) => (
+    <TableCard className={rows.length > 0 ? 'min-w-[56rem] table-fixed' : undefined}>
+      <thead className="border-b border-border text-muted-foreground">
+        <tr>
+          <Th className="w-56 ps-4">{t('pages:headers.tableHeaders.header')}</Th>
+          <Th className="w-[28%]">{t('pages:headers.tableHeaders.value')}</Th>
+          <Th>{t('pages:headers.when')}</Th>
+          <Th className="w-[17%]">{t('pages:headers.backends')}</Th>
+          <Th className="w-32 text-end">{t('common:table.actions')}</Th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.length === 0 && <EmptyRow colSpan={5}>{empty}</EmptyRow>}
+        {rows.map((row) => (
+          <tr key={row.key} className="border-b border-border align-top last:border-0">
+            <td className="py-3 pe-4 ps-4 font-mono text-xs font-medium leading-5 [overflow-wrap:anywhere]">{row.header}</td>
+            {row.cells.map((cell, i) => <td key={i} className="py-3 pe-4 [overflow-wrap:anywhere]">{cell}</td>)}
+            <td className="py-3 pe-4">
+              {/* Each button has its column, also where another one is missing. */}
+              <div className="grid grid-cols-[repeat(3,1.375rem)] items-center justify-end gap-1">
+                <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={row.onEdit} />
+                {row.onCopy ? <IconButton icon={Copy} aria-label={t('common:actions.duplicate')} onClick={row.onCopy} /> : <span />}
+                {row.onDelete ? <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={row.onDelete} /> : <span />}
+              </div>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </TableCard>
+  )
+
+  // The rules for one header stay in the order of the gateway.
+  const byHeader = (rows: Row[]) => rows.sort((a, b) => a.header.toLowerCase().localeCompare(b.header.toLowerCase()))
+  const response = byHeader([...groups.map(hstsRow), ...(data?.response ?? []).map((rule) => ruleRow('response', rule))])
+  const request = byHeader((data?.request ?? []).map((rule) => ruleRow('request', rule)))
+  const close = () => setDialog(null)
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between"><h2 className="text-2xl font-bold flex items-center gap-2"><Shield className="h-5 w-5 text-primary" /> {t('pages:headers.hsts')}</h2></div>
-      <p className="text-sm text-muted-foreground">{t('pages:headers.hstsHint')}</p>
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
-        <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:headers.tableHeaders.site')}</th><th>{t('pages:headers.tableHeaders.enabled')}</th><th>{t('pages:headers.tableHeaders.maxAge')}</th><th>{t('pages:headers.tableHeaders.includeSubdomains')}</th><th>{t('pages:headers.tableHeaders.preload')}</th><th></th></tr></thead>
-          <tbody>{sites.map((site: any) => (<tr key={site.id} className="border-b border-border last:border-0"><td className="py-2">{site.name}</td><td>{site.hsts_enabled ? t('common:actions.yes') : t('common:actions.no')}</td><td>{site.hsts_max_age ?? 31536000}</td><td>{site.hsts_include_subdomains ? t('common:actions.yes') : t('common:actions.no')}</td><td>{site.hsts_preload ? t('common:actions.yes') : t('common:actions.no')}</td>
-            <td>
-              <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openHstsEdit(site)} />
-            </td></tr>))}</tbody>
-        </table>
-      </div>
-      <div className="flex items-center justify-between"><h2 className="text-2xl font-bold flex items-center gap-2"><AlignJustify className="h-5 w-5 text-primary" /> {t('pages:headers.responseHeaders')}</h2><button onClick={openAdd} className="btn-primary">{t('pages:headers.addHeader')}</button></div>
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
-        <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:headers.tableHeaders.header')}</th><th>{t('pages:headers.tableHeaders.listener')}</th><th>{t('pages:headers.tableHeaders.value')}</th><th>{t('pages:headers.tableHeaders.action')}</th><th></th></tr></thead>
-          <tbody>{headers.map((h: any) => (<tr key={h.id} className="border-b border-border last:border-0"><td className="py-2">{h.header}</td><td>{renderListener(h)}</td><td>{h.value}</td><td>{h.action === 'set' || h.action === 'override' ? t('pages:headers.actionOverride') : h.action}</td>
-            <td>
-              <div className="flex gap-1">
-                <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(h)} />
-                <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => responseHeaders.remove(h.id).then(rh)} />
-              </div>
-            </td></tr>))}</tbody>
-        </table>
-      </div>
-      <div className="flex items-center justify-between"><h2 className="text-2xl font-bold flex items-center gap-2"><ArrowDownToLine className="h-5 w-5 text-primary" /> {t('pages:headers.requestHeaders')}</h2><button onClick={openRAdd} className="btn-primary">{t('pages:headers.addHeader')}</button></div>
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
-        <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:headers.tableHeaders.header')}</th><th>{t('pages:headers.tableHeaders.backend')}</th><th>{t('pages:headers.tableHeaders.value')}</th><th>{t('pages:headers.tableHeaders.action')}</th><th></th></tr></thead>
-          <tbody>{reqHeaders.map((h: any) => (<tr key={h.id} className="border-b border-border last:border-0"><td className="py-2">{h.header}</td><td>{renderBackend(h)}</td><td>{h.value}</td><td>{h.action === 'set' || h.action === 'override' ? t('pages:headers.actionOverride') : h.action}</td>
-            <td>
-              <div className="flex gap-1">
-                <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openREdit(h)} />
-                <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => requestHeaders.remove(h.id).then(rrh)} />
-              </div>
-            </td></tr>))}</tbody>
-        </table>
-      </div>
-      <Modal open={hstsOpen} onClose={() => setHstsOpen(false)} title={t('pages:headers.hstsModal.editTitle')}>
-        <form onSubmit={hstsSubmit} className="space-y-3">
-          <p className="text-sm text-muted-foreground">{hstsSite?.name}</p>
-          <div><label className="label">{t('pages:headers.hstsModal.maxAge')}</label><input type="number" className="input" value={hstsForm.hsts_max_age} onChange={e => setHstsForm({ ...hstsForm, hsts_max_age: Number(e.target.value) })} /></div>
-          <div className="flex flex-col gap-2">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={Boolean(hstsForm.hsts_enabled)} onChange={e => setHstsForm({ ...hstsForm, hsts_enabled: e.target.checked })} /> {t('pages:headers.hstsModal.enabled')}</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={Boolean(hstsForm.hsts_include_subdomains)} onChange={e => setHstsForm({ ...hstsForm, hsts_include_subdomains: e.target.checked })} /> {t('pages:headers.hstsModal.includeSubdomains')}</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={Boolean(hstsForm.hsts_preload)} onChange={e => setHstsForm({ ...hstsForm, hsts_preload: e.target.checked })} /> {t('pages:headers.hstsModal.preload')}</label>
-          </div>
-          <button className="btn-primary w-full">{t('pages:headers.hstsModal.save')}</button>
-        </form>
-      </Modal>
-      <Modal open={open} onClose={() => setOpen(false)} title={editing ? t('pages:headers.modal.editResponseTitle') : t('pages:headers.modal.addResponseTitle')}>
-        <form onSubmit={submit} className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">{t('pages:headers.modal.listenersNoneAll')}</label><div className="input h-auto max-h-32 overflow-y-auto p-2 space-y-1 text-sm text-secondary-foreground">{listenerList.map((l: any) => (<label key={l.id} className="flex items-center gap-2"><input type="checkbox" className="rounded border-subtle bg-muted text-primary" checked={form.listener_ids.includes(l.id)} onChange={(e: any) => setForm({ ...form, listener_ids: e.target.checked ? [...form.listener_ids, l.id] : form.listener_ids.filter((id: number) => id !== l.id) })} /> {l.name}</label>))}</div></div>
-            <div><label className="label">{t('pages:headers.modal.action')}</label><select className="input" value={form.action} onChange={e => setForm({ ...form, action: e.target.value })}><option value="override">{t('pages:headers.actionOverride')}</option><option value="add">{t('pages:headers.actionAdd')}</option><option value="del">{t('pages:headers.actionDelete')}</option></select></div>
-          </div>
-          <div className="grid grid-cols-2 gap-3"><div><label className="label">{t('pages:headers.modal.header')}</label><input className="input" value={form.header} onChange={e => setForm({ ...form, header: e.target.value })} /></div><div><label className="label">{t('pages:headers.modal.value')}</label><input className="input" value={form.value} onChange={e => setForm({ ...form, value: e.target.value })} /></div></div>
-          <div><label className="label">{t('pages:headers.modal.conditionOptional')}</label><input className="input" value={form.condition} onChange={e => setForm({ ...form, condition: e.target.value })} /></div>
-          <button className="btn-primary w-full">{t('pages:headers.modal.save')}</button>
-        </form>
-      </Modal>
-      <Modal open={ropen} onClose={() => setRopen(false)} title={rEditing ? t('pages:headers.modal.editRequestTitle') : t('pages:headers.modal.addRequestTitle')}>
-        <form onSubmit={rsubmit} className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">{t('pages:headers.modal.backendsNoneAll')}</label><div className="input h-auto max-h-32 overflow-y-auto p-2 space-y-1 text-sm text-secondary-foreground">{backendList.map((b: any) => (<label key={b.id} className="flex items-center gap-2"><input type="checkbox" className="rounded border-subtle bg-muted text-primary" checked={rform.backend_ids.includes(b.id)} onChange={(e: any) => setRform({ ...rform, backend_ids: e.target.checked ? [...rform.backend_ids, b.id] : rform.backend_ids.filter((id: number) => id !== b.id) })} /> {b.name}</label>))}</div></div>
-            <div><label className="label">{t('pages:headers.modal.action')}</label><select className="input" value={rform.action} onChange={e => setRform({ ...rform, action: e.target.value })}><option value="override">{t('pages:headers.actionOverride')}</option><option value="add">{t('pages:headers.actionAdd')}</option><option value="del">{t('pages:headers.actionDelete')}</option></select></div>
-          </div>
-          <div className="grid grid-cols-2 gap-3"><div><label className="label">{t('pages:headers.modal.header')}</label><input className="input" value={rform.header} onChange={e => setRform({ ...rform, header: e.target.value })} /></div><div><label className="label">{t('pages:headers.modal.value')}</label><input className="input" value={rform.value} onChange={e => setRform({ ...rform, value: e.target.value })} /></div></div>
-          <div><label className="label">{t('pages:headers.modal.conditionOptional')}</label><input className="input" value={rform.condition} onChange={e => setRform({ ...rform, condition: e.target.value })} /></div>
-          <button className="btn-primary w-full">{t('pages:headers.modal.save')}</button>
-        </form>
-      </Modal>
+    <div className="space-y-8">
+      <h2 className="flex items-center gap-2 text-2xl font-bold"><AlignJustify className="h-5 w-5 text-primary" /> {t('nav:items.headers')}</h2>
+
+      {loadError && <p role="alert" className="text-sm text-red-400">{loadError}</p>}
+      {!data && !loadError && <p className="text-sm text-muted-foreground">{t('common:actions.loading')}</p>}
+
+      {data && (
+        <>
+          <section className="space-y-3">
+            <TabHeader title={t('pages:headers.responseHeaders')} count={String(response.length)} description={t('pages:headers.responseHelp')}>
+              <Button icon={Plus} onClick={() => setDialog({ kind: 'response', isNew: true })}>{t('pages:headers.addResponse')}</Button>
+            </TabHeader>
+            {table(response, t('pages:headers.noResponse'))}
+          </section>
+
+          <section className="space-y-3">
+            <TabHeader title={t('pages:headers.requestHeaders')} count={String(request.length)} description={t('pages:headers.requestHelp')}>
+              <Button icon={Plus} onClick={() => setDialog({ kind: 'request', isNew: true })}>{t('pages:headers.addRequest')}</Button>
+            </TabHeader>
+            {table(request, t('pages:headers.noRequest'))}
+          </section>
+        </>
+      )}
+
+      {data && dialog?.kind === 'hsts' && (
+        <HstsDialog group={dialog.group} backends={data.backends} onSave={saveHsts} onClose={close} />
+      )}
+      {data && dialog && dialog.kind !== 'hsts' && (
+        <HeaderDialog
+          kind={dialog.kind}
+          rule={dialog.rule}
+          isNew={dialog.isNew}
+          backends={data.backends}
+          behind={behind}
+          listenerNames={listenerNames}
+          onSave={(fields) => save(dialog.kind, dialog.isNew ? undefined : dialog.rule?.id, fields)}
+          onHsts={() => setDialog({ kind: 'hsts', group: groups.length === 1 ? groups[0] : undefined })}
+          onClose={close}
+        />
+      )}
     </div>
   )
 }

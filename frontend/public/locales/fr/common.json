@@ -126,5 +126,8 @@
     "kilobytes": "Ko",
     "megabytes": "Mo",
     "gigabytes": "Go"
+  },
+  "scope": {
+    "all": "Tous"
   }
 }

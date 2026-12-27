@@ -23,14 +23,21 @@ def _zone(**states):
     return zone
 
 
+def _row(hits, misses, refreshes, bytes_saved, **memory):
+    """What is stored for a `_zone`. Without `slabs`, the memory is not known."""
+    return {"hits": hits, "misses": misses, "refreshes": refreshes, "bytes_saved": bytes_saved,
+            "memory_used": 0, "memory_size": 0, "disk_used": 4096, "disk_size": 104857600, **memory}
+
+
 @pytest.fixture
 def sample(db, monkeypatch):
     """Take a sample of what Angie reports, and return the rows for it."""
     monkeypatch.setattr(cache_metrics, "SessionLocal", lambda: db)
     monkeypatch.setattr(db, "close", lambda: None)
 
-    def take(tree):
-        monkeypatch.setattr(stats, "_fetch_status", lambda path="": tree if path == "http/caches" else {})
+    def take(tree, slabs=None):
+        answers = {"http/caches": tree, "slabs": slabs or {}}
+        monkeypatch.setattr(stats, "_fetch_status", lambda path="": answers.get(path, {}))
         monkeypatch.setattr(stats, "get_cache_zone_stats", stats.get_cache_zone_stats.__wrapped__)
         db.query(CacheMetricSnapshot).delete()
         cache_metrics.sample_cache_metrics()
@@ -55,8 +62,8 @@ def test_a_backend_gets_the_counters_of_its_zone(db, sample):
     rows = sample({zones[0]: _zone(hit=(5, 500), miss=(3, 300)), zones[1]: _zone(hit=(1, 10)), "other": _zone(hit=(9, 9))})
 
     assert [(row.backend_id, row.haproxy_stats, row.disk_cache_stats) for row in rows] == [
-        (backends[0].id, {"hits": 5, "misses": 3, "refreshes": 0, "bytes_saved": 500}, {}),
-        (backends[1].id, {"hits": 1, "misses": 0, "refreshes": 0, "bytes_saved": 10}, {}),
+        (backends[0].id, _row(5, 3, 0, 500), {}),
+        (backends[1].id, _row(1, 0, 0, 10), {}),
     ]
 
 
@@ -69,7 +76,7 @@ def test_what_counts_as_a_hit(db, sample):
         hit=(1, 10), stale=(40, 400), updating=(4, 40), revalidated=(8, 80),
         miss=(16, 1000), expired=(32, 320), bypass=(64, 1000))})
 
-    assert row.haproxy_stats == {"hits": 45, "misses": 16, "refreshes": 40, "bytes_saved": 450}
+    assert row.haproxy_stats == _row(45, 16, 40, 450)
 
 
 @pytest.mark.parametrize("memory, disk, globally, column", [
@@ -86,9 +93,21 @@ def test_the_tier_a_zone_counts_for(db, sample, memory, disk, globally, column):
 
     rows = sample({"0cx_cache_web": _zone(hit=(1, 10))})
 
-    counters = {"hits": 1, "misses": 0, "refreshes": 0, "bytes_saved": 10}
+    counters = _row(1, 0, 0, 10)
     assert [(row.haproxy_stats, row.disk_cache_stats) for row in rows] == (
         [] if column is None else [(counters, {}) if column == "haproxy_stats" else ({}, counters)])
+
+
+def test_the_memory_of_a_cache_is_measured(db, sample):
+    """Pages of 4 KB in the zone's shared memory, as Angie reports them under /status/slabs."""
+    set_setting(db, "disk_cache_enabled", "true")
+    _cached(db, "web", haproxy_enabled=True, disk_cache_enabled=True)
+
+    [row] = sample({"0cx_cache_web": _zone(hit=(1, 10))}, slabs={
+        "0cx_cache_web": {"pages": {"used": 12, "free": 25438}, "slots": {}},
+        "web": {"pages": {"used": 1, "free": 1}, "slots": {}}})
+
+    assert row.disk_cache_stats == _row(1, 0, 0, 10, memory_used=12 * 4096, memory_size=25450 * 4096)
 
 
 def test_no_answer_is_not_a_reading_of_zero(db, sample):

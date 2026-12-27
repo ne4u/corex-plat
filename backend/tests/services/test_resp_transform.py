@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 """Tests for the response transform service layer."""
@@ -15,23 +17,9 @@ from app.services.resp_transform import (
     list_response_transforms,
     reorder_response_transforms,
     update_response_transform,
-    validate_regex,
     validate_response_transform,
 )
 from tests.factories import make_backend, make_response_transform, make_server
-
-
-def test_validate_regex_valid():
-    assert validate_regex("<title>(.*?)</title>") is True
-
-
-def test_validate_regex_empty():
-    assert validate_regex("") is True
-    assert validate_regex(None) is True
-
-
-def test_validate_regex_invalid():
-    assert validate_regex("[unclosed") is False
 
 
 def test_create_and_get(db):
@@ -687,3 +675,168 @@ def test_generate_resp_transform_file_contents_includes_query_detokenize(db, tmp
     parsed = json.loads(generated["query_detokenize.json"])
     assert len(parsed["rules"]) == 1
     assert parsed["rules"][0]["token_prefix"] == "SSN_"
+
+
+# ---------------------------------------------------------------------------
+# Masks
+# ---------------------------------------------------------------------------
+
+_MASK = {"transform_type": "mask", "mask_mode": "detector", "detector": "email"}
+
+
+@pytest.mark.parametrize("mode", ["hide", "partial", "tokenize", "encrypt"])
+def test_a_mask_needs_nothing_but_its_mode(mode):
+    assert validate_response_transform(ResponseTransformValidateRequest(**_MASK, token_mode=mode)) == (True, None)
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"token_mode": "blur"}, "token_mode must be one of"),
+        ({"token_mode": "tokenize", "token_ttl": 0}, "token_ttl must be more than 0"),
+        ({"token_mode": "tokenize", "token_prefix": "a b"}, "token_prefix needs"),
+        ({"token_mode": "hide", "mask_mode": "regex"}, "requires find_regex"),
+        # Python knows these, the agent does not.
+        ({"token_mode": "hide", "mask_mode": "regex", "find_regex": "(?=x)y"}, "lookahead"),
+        ({"token_mode": "hide", "mask_mode": "regex", "find_regex": r"(a)\1"}, "backreferences"),
+    ],
+)
+def test_what_is_wrong_with_a_mask(change, problem):
+    valid, error = validate_response_transform(ResponseTransformValidateRequest(**{**_MASK, **change}))
+    assert not valid
+    assert problem in error
+    assert not error.startswith("Value error")
+
+
+def test_an_update_is_checked_together_with_the_rest(db):
+    rt = make_response_transform(db, name="m", find_regex="(?=x)y", replace_string="z")
+    # Its pattern never worked, and still it can be switched off.
+    assert update_response_transform(db, rt.id, ResponseTransformUpdate(enabled=False)).enabled is False
+    with pytest.raises(ValueError, match="lookahead"):
+        update_response_transform(db, rt.id, ResponseTransformUpdate(replace_string="a"))
+    with pytest.raises(ValueError, match="inject_string"):
+        update_response_transform(db, rt.id, ResponseTransformUpdate(transform_type="inject", find_regex="y"))
+    assert update_response_transform(db, rt.id, ResponseTransformUpdate(find_regex="y")).find_regex == "y"
+
+
+@pytest.mark.parametrize("size", [-1, 0, 16 * 1024 * 1024 + 1])
+def test_a_size_that_the_gateway_cannot_keep_is_refused(db, size):
+    rule = {"name": "a", "transform_type": "replace", "find_regex": "a", "replace_string": "b"}
+    with pytest.raises(ValueError, match="max_body_size must be from 1 to 16777216 bytes"):
+        ResponseTransformCreate(**rule, max_body_size=size)
+    with pytest.raises(ValueError, match="max_body_size must be"):
+        ResponseTransformUpdate(max_body_size=size)
+    assert ResponseTransformCreate(**rule, max_body_size=16 * 1024 * 1024).max_body_size == 16 * 1024 * 1024
+
+
+@pytest.mark.parametrize(("size", "sent"), [(-1, 1048576), (0, 1048576), (50 * 1024 * 1024, 16 * 1024 * 1024)])
+def test_the_agent_gets_a_size_that_it_can_read(db, size, sent):
+    """From a rule that was saved before sizes were checked."""
+    make_response_transform(db, name="old", find_regex="a", replace_string="b", max_body_size=size)
+    assert _bundle(db)["rules"][0]["max_body_size"] == sent
+    assert "max_body_size" in rt_svc.list_response_transforms(db)[0].problem
+
+
+def test_names_are_unique_and_not_blank(db):
+    make_response_transform(db, name="one", find_regex="a", replace_string="b")
+    two = make_response_transform(db, name="two", find_regex="a", replace_string="b")
+    new = {"transform_type": "replace", "find_regex": "a", "replace_string": "b"}
+    for name, problem in ((" one ", "already exists"), ("  ", "required")):
+        with pytest.raises(ValueError, match=problem):
+            create_response_transform(db, ResponseTransformCreate(name=name, **new))
+        with pytest.raises(ValueError, match=problem):
+            update_response_transform(db, two.id, ResponseTransformUpdate(name=name))
+    assert update_response_transform(db, two.id, ResponseTransformUpdate(name=" two ")).name == "two"
+
+
+def _bundle(db):
+    from app.services.policy_agent import generate_bundle
+
+    return json.loads(generate_bundle(db))["resp_transform"]
+
+
+def test_the_agent_gets_a_key_when_a_rule_needs_one(db):
+    from app.services.policy_agent import redact_bundle_text
+
+    rt = make_response_transform(db, name="mails", transform_type="mask", token_mode="partial", detector="email")
+    section = _bundle(db)
+    assert "mask_key" not in section
+    assert section["rules"][0]["name"] == "mails"
+    rt.token_mode = "encrypt"
+    db.flush()
+    section = _bundle(db)
+    assert len(section["mask_key"].encode()) == 32
+    assert section["mask_key"] == _bundle(db)["mask_key"]
+    assert section["mask_key"] not in redact_bundle_text(json.dumps(section))
+    rt.enabled = False
+    db.flush()
+    assert "mask_key" not in _bundle(db)
+
+
+def _config(db, backend, **transform):
+    from app.services import angie
+    from app.services.settings import set_setting
+    from tests.factories import make_listener
+
+    set_setting(db, "resp_transform_enabled", "true")
+    make_listener(db, name="l", backend=backend, bind_port=8080)
+    make_response_transform(db, **transform)
+    return angie.generate_config(db)
+
+
+@pytest.mark.parametrize(
+    ("size", "limit"),
+    [(1048576, "1m"), (1000, "1m"), (5_000_000, "5000000"), (10**9, str(16 * 1024 * 1024))],
+)
+def test_the_gateway_holds_as_much_as_the_largest_rule_needs(db, size, limit):
+    backend = make_backend(db, name="web")
+    make_server(db, backend.id)
+    cfg = _config(db, backend, name="r", find_regex="a", replace_string="b", max_body_size=size)
+    assert f"xngin_res_body_max  {limit};" in cfg
+
+
+def test_a_rule_of_another_backend_does_not_raise_the_limit(db):
+    backend = make_backend(db, name="web")
+    make_server(db, backend.id)
+    make_response_transform(db, name="small", find_regex="a", replace_string="b", backend_ids=[backend.id])
+    other = make_backend(db, name="other")
+    cfg = _config(db, backend, name="r", find_regex="a", replace_string="b", max_body_size=5_000_000, backend_ids=[other.id])
+    assert "xngin_res_body_max  1m;" in cfg
+
+
+@pytest.mark.parametrize(("mode", "reads"), [("hide", False), ("partial", False), ("encrypt", True), (None, True)])
+def test_only_tokens_need_the_request_body(db, mode, reads):
+    backend = make_backend(db, name="web")
+    make_server(db, backend.id)
+    cfg = _config(db, backend, name="m", transform_type="mask", mask_mode="detector", detector="ip", token_mode=mode)
+    assert "xngin_response  on;" in cfg
+    assert ("xngin_body_inspect  on;" in cfg) is reads
+
+
+def test_preview_asks_the_agent(monkeypatch):
+    import httpx
+    from app.schemas.resp_transform import ResponseTransformPreviewRequest
+
+    sent = {}
+
+    def post(url, json, headers, timeout):
+        sent.update(json, url=url)
+        return httpx.Response(200, json={"status": "ok", "text": "j***@example.com"}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(rt_svc, "debug_auth_headers", dict)
+    monkeypatch.setattr(rt_svc.httpx, "post", post)
+    req = ResponseTransformPreviewRequest(**_MASK, token_mode="partial", text="jane@example.com", content_type="text/html")
+    assert rt_svc.preview_response_transform(req).text == "j***@example.com"
+    assert sent["url"].endswith("/debug/transforms/preview")
+    assert (sent["text"], sent["content_type"]) == ("jane@example.com", "text/html")
+    assert sent["rule"]["token_mode"] == "partial"
+    assert sent["rule"]["max_body_size"] > 0
+
+    # An agent from before has no such address.
+    monkeypatch.setattr(
+        rt_svc.httpx, "post", lambda url, **_: httpx.Response(404, json={}, request=httpx.Request("POST", url))
+    )
+    assert rt_svc.preview_response_transform(req).available is False
+    # What is wrong is known without the agent.
+    bad = ResponseTransformPreviewRequest(transform_type="replace", find_regex="(", replace_string="", text="a")
+    assert "Invalid regex" in rt_svc.preview_response_transform(bad).error

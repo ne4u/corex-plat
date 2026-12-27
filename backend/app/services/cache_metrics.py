@@ -8,6 +8,7 @@ for each backend, and prunes old data.
 import logging
 import threading
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -38,8 +39,9 @@ def sample_cache_metrics() -> None:
 
         disk_globally_enabled = _disk_cache_globally_enabled(db)
 
-        # A backend has one cache zone, whichever tiers are on. It counts for
-        # the disk cache if that is on, as the zone then goes by its settings.
+        # A backend has one cache zone, whichever tiers are on. Its row is one
+        # of the disk cache if that is on, as the zone then goes by its
+        # settings. In both columns, everything would count twice.
         zones = stats.get_cache_zone_stats()
 
         # Get Lua module stats once (global counters from Rust modules).
@@ -118,6 +120,21 @@ def _auto_step(start: datetime, end: datetime) -> int:
     return 86400
 
 
+def _hit_rate(hits: int, misses: int) -> float | None:
+    """None if there was no request: 0 % would mean that all missed."""
+    total = hits + misses
+    return round(hits / total * 100, 2) if total > 0 else None
+
+
+_USAGE = ("memory_used", "memory_size", "disk_used", "disk_size")
+
+
+def _usage(samples: Iterable[dict[str, int]]) -> dict[str, int | None]:
+    """How full these caches are together. None if Angie did not say."""
+    known = [s for s in samples if s.get("memory_size")]
+    return {key: sum(s.get(key, 0) for s in known) if known else None for key in _USAGE}
+
+
 def _counter_delta(cur: int, prev: int) -> int:
     """Delta between two cumulative counter readings, handling resets.
 
@@ -142,12 +159,17 @@ def get_cache_metrics(
     Summing the counters themselves would multiply them by the number of samples
     in the bucket and produce a staircase that only ever rises.
 
-    ``haproxy_*`` and ``memory_cache_*`` are the memory cache, ``disk_*`` the
-    disk cache. Angie's status has neither the number of objects in a cache nor
-    what compression saves: ``disk_cache_objects`` and
+    A backend has one cache, whichever tiers are on: the index is in memory, the
+    responses are files. So a hit is not one of memory or of disk, and
+    ``cache_*`` counts it once. ``haproxy_*`` and ``memory_cache_*`` are only the
+    backends without disk cache, ``disk_*`` the others. What the memory of a
+    cache does is ``memory_used`` of ``memory_size``.
+
+    Angie's status has neither the number of objects in a cache nor what
+    compression saves: ``disk_cache_objects`` and
     ``native_compression_bytes_saved`` are always 0.
 
-    Returns {"snapshots": [...], "summary": {...}}.
+    Returns {"snapshots": [...], "summary": {...}, "backends": [...]}.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
     if to_ts is None:
@@ -199,6 +221,10 @@ def get_cache_metrics(
     # One for both tiers: a backend that changes from one to the other keeps
     # its zone, and with it the counters.
     prev: dict[int, dict[str, int]] = {}
+    # The last sample of each backend: in each bucket, and of all.
+    fill: dict[datetime, dict[int, dict[str, int]]] = {}
+    latest: dict[int, dict[str, int]] = {}
+    per_backend: dict[int, dict[str, int]] = {}
     for snap in snapshots:
         for tier, saved, counters in (
             ("haproxy", "memory_cache_bytes_saved", snap.haproxy_stats),
@@ -212,12 +238,17 @@ def get_cache_metrics(
             prev[snap.backend_id] = counters
             if snap.created_at < from_ts:
                 continue
-            bucket = _ensure_bucket(_bucket(snap.created_at, step))
+            bucket_time = _bucket(snap.created_at, step)
+            bucket = _ensure_bucket(bucket_time)
+            fill.setdefault(bucket_time, {})[snap.backend_id] = counters
+            latest[snap.backend_id] = counters
+            totals = per_backend.setdefault(snap.backend_id, {"hits": 0, "misses": 0, "bytes_saved": 0})
             if last is None:
                 continue
-            bucket[f"{tier}_hit"] += _counter_delta(counters["hits"], last["hits"])
-            bucket[f"{tier}_miss"] += _counter_delta(counters["misses"], last["misses"])
-            bucket[saved] += _counter_delta(counters["bytes_saved"], last["bytes_saved"])
+            for key, name in (("hits", f"{tier}_hit"), ("misses", f"{tier}_miss"), ("bytes_saved", saved)):
+                rise = _counter_delta(counters[key], last[key])
+                bucket[name] += rise
+                totals[key] += rise
 
     # --- Lua module stats: GLOBAL cumulative counters (brotli/zstd + WebP) ---
     # The sampler stores the same global counters on every per-backend row.
@@ -279,21 +310,23 @@ def get_cache_metrics(
         total_brotli_zstd_bytes_saved += br_zstd_bytes
         total_webp_bytes_saved += webp_bytes
 
-        h_total = h_hit + h_miss
-        d_total = d_hit + d_miss
         total_bandwidth_saved = mem_bytes + disk_bytes + br_zstd_bytes + webp_bytes
 
         result_snapshots.append(
             {
                 "timestamp": bucket_time.isoformat(),
+                "cache_hit": h_hit + d_hit,
+                "cache_miss": h_miss + d_miss,
+                "hit_rate": _hit_rate(h_hit + d_hit, h_miss + d_miss),
+                "cache_bytes_saved": mem_bytes + disk_bytes,
+                **_usage(fill.get(bucket_time, {}).values()),
                 "haproxy_cache_hit": h_hit,
                 "haproxy_cache_miss": h_miss,
                 "disk_cache_hit": d_hit,
                 "disk_cache_miss": d_miss,
                 "disk_cache_objects": 0,
-                # None if there was no request: 0 % would mean that all missed.
-                "haproxy_hit_rate": round(h_hit / h_total * 100, 2) if h_total > 0 else None,
-                "disk_hit_rate": round(d_hit / d_total * 100, 2) if d_total > 0 else None,
+                "haproxy_hit_rate": _hit_rate(h_hit, h_miss),
+                "disk_hit_rate": _hit_rate(d_hit, d_miss),
                 # Bandwidth-saved fields (bytes per interval):
                 "memory_cache_bytes_saved": mem_bytes,
                 "native_compression_bytes_saved": 0,
@@ -304,8 +337,8 @@ def get_cache_metrics(
             }
         )
 
-    haproxy_total = total_haproxy_hits + total_haproxy_miss
-    disk_total = total_disk_hits + total_disk_miss
+    total_hits = total_haproxy_hits + total_disk_hits
+    total_misses = total_haproxy_miss + total_disk_miss
     total_bandwidth = (
         total_memory_cache_bytes_saved
         + total_disk_cache_bytes_saved
@@ -314,8 +347,14 @@ def get_cache_metrics(
     )
 
     summary = {
-        "haproxy_hit_rate": round(total_haproxy_hits / haproxy_total * 100, 2) if haproxy_total > 0 else None,
-        "disk_hit_rate": round(total_disk_hits / disk_total * 100, 2) if disk_total > 0 else None,
+        "hit_rate": _hit_rate(total_hits, total_misses),
+        "total_hits": total_hits,
+        "total_misses": total_misses,
+        "total_cache_bytes_saved": total_memory_cache_bytes_saved + total_disk_cache_bytes_saved,
+        # A backend that no longer has a cache is not in the last bucket.
+        **_usage(fill[max(fill)].values() if fill else ()),
+        "haproxy_hit_rate": _hit_rate(total_haproxy_hits, total_haproxy_miss),
+        "disk_hit_rate": _hit_rate(total_disk_hits, total_disk_miss),
         "total_haproxy_hits": total_haproxy_hits,
         "total_haproxy_miss": total_haproxy_miss,
         "total_disk_hits": total_disk_hits,
@@ -329,7 +368,17 @@ def get_cache_metrics(
         "total_bandwidth_saved": total_bandwidth,
     }
 
-    return {"snapshots": result_snapshots, "summary": summary}
+    per_backend_result = [
+        {
+            "backend_id": bid,
+            **totals,
+            "hit_rate": _hit_rate(totals["hits"], totals["misses"]),
+            **_usage([latest[bid]]),
+        }
+        for bid, totals in sorted(per_backend.items())
+    ]
+
+    return {"snapshots": result_snapshots, "summary": summary, "backends": per_backend_result}
 
 
 def _sampler_loop() -> None:

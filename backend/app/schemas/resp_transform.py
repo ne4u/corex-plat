@@ -1,18 +1,25 @@
-import re as _re
+import re
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ..services.mcp_regex import validate_rust_compatible_regex
 from ._base import _optional_update
 
 _VALID_TRANSFORM_TYPES = {"replace", "inject", "mask"}
 _VALID_INJECT_POSITIONS = {"before", "after", "replace"}
 _VALID_MASK_MODES = {"regex", "detector"}
 _VALID_DETECTORS = {"email", "phone", "ssn", "credit_card", "ip"}
-_VALID_TOKEN_MODES = {"tokenize", "encrypt"}
+# What visitors get instead: "***", stars with a hint, or a token that the
+# gateway turns back into the value when they send it.
+_VALID_TOKEN_MODES = {"hide", "partial", "tokenize", "encrypt"}
+# A prefix is looked for in pages, addresses and JSON as it is.
+_TOKEN_PREFIX = re.compile(r"[^\s\"'<>&%\\]{2,32}")
+# The gateway holds no more than this back for the agent.
+HELD_BODY_MAX = 16 * 1024 * 1024
 
 
-class ResponseTransformBase(BaseModel):
+class _Fields(BaseModel):
     backend_id: int | None = None
     backend_ids: list[int] | None = None
     priority: int = 0
@@ -36,15 +43,29 @@ class ResponseTransformBase(BaseModel):
     encrypt_key_env: str | None = None
     detokenize_query: bool = False
 
+
+class ResponseTransformBase(_Fields):
+    @field_validator("max_body_size")
+    @classmethod
+    def _validate_size(cls, v):
+        if v is not None and not 1 <= v <= HELD_BODY_MAX:
+            raise ValueError(f"max_body_size must be from 1 to {HELD_BODY_MAX} bytes (16 MB). The gateway passes larger responses on unchanged")
+        return v
+
     @field_validator("find_regex")
     @classmethod
     def _validate_regex(cls, v):
-        if v is None or v == "":
-            return v
-        try:
-            _re.compile(v)
-        except _re.error as e:
-            raise ValueError(f"Invalid regex: {e}")
+        if v:
+            error, _ = validate_rust_compatible_regex(v)
+            if error:
+                raise ValueError(error)
+        return v
+
+    @field_validator("token_prefix")
+    @classmethod
+    def _validate_token_prefix(cls, v):
+        if v and not _TOKEN_PREFIX.fullmatch(v):
+            raise ValueError("token_prefix needs 2 to 32 characters, without spaces, quotes, <, >, &, % and \\")
         return v
 
     @model_validator(mode="after")
@@ -79,16 +100,9 @@ class ResponseTransformBase(BaseModel):
                     raise ValueError(f"detector must be one of {sorted(_VALID_DETECTORS)}")
             if self.token_mode not in _VALID_TOKEN_MODES:
                 raise ValueError(f"token_mode must be one of {sorted(_VALID_TOKEN_MODES)}")
-            if self.token_mode == "tokenize":
-                if not self.token_prefix:
-                    raise ValueError("tokenize requires token_prefix")
-                if self.token_ttl is None or self.token_ttl <= 0:
-                    raise ValueError("tokenize requires token_ttl > 0")
-            else:  # encrypt
-                if not self.encrypt_key_env:
-                    raise ValueError("encrypt requires encrypt_key_env (env var name)")
-                if not self.token_prefix:
-                    raise ValueError("encrypt requires token_prefix")
+            # The agent has a default for all else that a token needs.
+            if self.token_ttl is not None and self.token_ttl <= 0:
+                raise ValueError("token_ttl must be more than 0 seconds")
         return self
 
 
@@ -99,8 +113,12 @@ class ResponseTransformCreate(ResponseTransformBase):
 ResponseTransformUpdate = _optional_update(ResponseTransformBase)
 
 
-class ResponseTransformResponse(ResponseTransformBase):
+class ResponseTransformResponse(_Fields):
+    """Not checked: a rule from before a check was added is listed, too."""
+
     id: int
+    # Why the rule does not work as it is set.
+    problem: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -128,6 +146,18 @@ class ResponseTransformValidateRequest(BaseModel):
     detokenize_query: bool | None = None
 
 
+class ResponseTransformPreviewRequest(ResponseTransformValidateRequest):
+    text: str = Field(max_length=5000)
+    content_type: str = "text/html"
+
+
+class ResponseTransformPreviewResponse(BaseModel):
+    # False: the policy agent, which runs the rules, could not be asked.
+    available: bool = True
+    text: str | None = None
+    error: str | None = None
+
+
 class ResponseTransformValidateResponse(BaseModel):
     valid: bool
     error: str | None = None
@@ -139,6 +169,8 @@ __all__ = [
     "ResponseTransformUpdate",
     "ResponseTransformResponse",
     "ResponseTransformReorder",
+    "ResponseTransformPreviewRequest",
+    "ResponseTransformPreviewResponse",
     "ResponseTransformValidateRequest",
     "ResponseTransformValidateResponse",
 ]

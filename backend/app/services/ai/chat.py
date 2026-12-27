@@ -38,7 +38,7 @@ META_TOOLS: list[dict[str, Any]] = [
     {
         "name": "search_tools",
         "description": "Search the coreX tool catalog by keywords (e.g. 'backends', 'waf rules', 'page protect scripts'). "
-        "Returns matching tool names, descriptions, and whether each is read-only.",
+        "Returns matching tool names, descriptions, arguments, and whether each is read-only.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -337,6 +337,35 @@ def _word_score(word: str, name_words: list[str], name: str, desc_words: set[str
     return 1 if word in desc_words else 0
 
 
+def _describe_arguments(tool: dict[str, Any]) -> str:
+    """One line with the arguments of a tool: 'fid (integer, required), limit (integer)'."""
+    schema = tool.get("inputSchema") or {}
+    required = schema.get("required") or []
+    out = []
+    for name, prop in (schema.get("properties") or {}).items():
+        notes = [str(prop["type"])] if (prop or {}).get("type") else []
+        if name in required:
+            notes.append("required")
+        out.append(f"{name} ({', '.join(notes)})" if notes else name)
+    return ", ".join(out) or "none"
+
+
+def _name_the_id(tool: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+    """Move a plain ``id`` to the ID argument that the tool has.
+
+    The API names them ``fid``, ``sid``, ``backend_id`` and so on, and a model
+    that did not look up the tool sends ``id``. This only acts when a single
+    required ID is missing, so there is just one that it can mean.
+    """
+    schema = tool.get("inputSchema") or {}
+    if args.get("id") is None or "id" in (schema.get("properties") or {}):
+        return args
+    missing = [k for k in schema.get("required") or [] if k.endswith("id") and args.get(k) is None]
+    if len(missing) != 1:
+        return args
+    return {missing[0] if k == "id" else k: v for k, v in args.items() if k != missing[0]}
+
+
 def _search(catalog: list[dict[str, Any]], query: str, limit: int) -> list[dict[str, Any]]:
     words = [w for w in dict.fromkeys(_search_words(query or "")) if w not in _SEARCH_NOISE]
     scored = []
@@ -354,7 +383,12 @@ def _search(catalog: list[dict[str, Any]], query: str, limit: int) -> list[dict[
     # Between equal matches, the shorter name is about less else.
     scored.sort(key=lambda x: (-x[0], x[1], x[2]["name"]))
     return [
-        {"name": t["name"], "description": (t.get("description") or "")[:200], "read_only": is_read_only(t)}
+        {
+            "name": t["name"],
+            "description": (t.get("description") or "")[:200],
+            "arguments": _describe_arguments(t),
+            "read_only": is_read_only(t),
+        }
         for _, _, t in scored[: max(1, min(limit or 15, 40))]
     ]
 
@@ -398,7 +432,8 @@ class ChatSession:
             )
         meta_rule = (
             "The tool catalog is large. Use search_tools to find tools, describe_tool to get the argument schema, "
-            "then call_tool to run one."
+            "then call_tool to run one. The guide below gives tool names only: look up the arguments of a tool "
+            "before you first call it, and do not guess them."
             if self.meta
             else "Call the coreX tools directly."
         )
@@ -463,6 +498,16 @@ class ChatSession:
                 msg = f"Tool {target} changes configuration and requires the operator or admin role."
             else:
                 msg = f"Unknown tool: {target}"
+            return {"kind": "result", "text": msg, "is_error": True, "tool": target}
+        # Before the approval, so that nobody approves a call that cannot run.
+        target_args = _name_the_id(tool, target_args)
+        required = (tool.get("inputSchema") or {}).get("required") or []
+        missing = [k for k in required if target_args.get(k) is None]
+        if missing:
+            msg = (
+                f"Not executed: missing required argument: {', '.join(missing)}. "
+                f"Arguments of {target}: {_describe_arguments(tool)}."
+            )
             return {"kind": "result", "text": msg, "is_error": True, "tool": target}
         if is_read_only(tool):
             return {"kind": "execute", "tool": target, "arguments": target_args}

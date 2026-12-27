@@ -414,6 +414,7 @@ export const redirects = {
   list: () => api.get('/redirects'),
   create: (data: Record<string, unknown>) => api.post('/redirects', data),
   update: (id: number, data: Record<string, unknown>) => api.put(`/redirects/${id}`, data),
+  reorder: (orderedIds: number[]) => api.put('/redirects/reorder', { ordered_ids: orderedIds }),
   remove: (id: number) => api.delete(`/redirects/${id}`),
 }
 
@@ -421,6 +422,7 @@ export const rewrites = {
   list: () => api.get('/rewrites'),
   create: (data: Record<string, unknown>) => api.post('/rewrites', data),
   update: (id: number, data: Record<string, unknown>) => api.put(`/rewrites/${id}`, data),
+  reorder: (orderedIds: number[]) => api.put('/rewrites/reorder', { ordered_ids: orderedIds }),
   remove: (id: number) => api.delete(`/rewrites/${id}`),
 }
 
@@ -430,7 +432,7 @@ export const responseTransforms = {
   update: (id: number, data: Record<string, unknown>) => api.put(`/resp-transforms/${id}`, data),
   remove: (id: number) => api.delete(`/resp-transforms/${id}`),
   reorder: (orderedIds: number[]) => api.put('/resp-transforms/reorder', { ordered_ids: orderedIds }),
-  validate: (data: Record<string, unknown>) => api.post('/resp-transforms/validate', data),
+  preview: (data: Record<string, unknown>) => api.post('/resp-transforms/preview', data),
 }
 
 export const responseHeaders = {
@@ -438,6 +440,8 @@ export const responseHeaders = {
   create: (data: Record<string, unknown>) => api.post('/response-headers', data),
   update: (id: number, data: Record<string, unknown>) => api.put(`/response-headers/${id}`, data),
   remove: (id: number) => api.delete(`/response-headers/${id}`),
+  /** The Strict-Transport-Security header of several backends at once. */
+  setHsts: (data: Record<string, unknown>) => api.put('/response-headers/hsts', data),
 }
 
 export const requestHeaders = {

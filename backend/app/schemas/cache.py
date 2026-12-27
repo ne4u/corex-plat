@@ -132,6 +132,8 @@ class CacheClearResponse(BaseModel):
     memory_cleared: bool = False
     disk_cleared: bool = False
     message: str = ""
+    # Backends whose cache could not be cleared.
+    failed: list[str] = Field(default_factory=list)
 
 
 class CacheStatusResponse(BaseModel):
@@ -141,6 +143,8 @@ class CacheStatusResponse(BaseModel):
 class CacheMetricsResponse(BaseModel):
     snapshots: list[dict[str, Any]] = Field(default_factory=list)
     summary: dict[str, Any] = Field(default_factory=dict)
+    # The totals and how full the cache is, for each backend with samples.
+    backends: list[dict[str, Any]] = Field(default_factory=list)
 
 
 __all__ = [

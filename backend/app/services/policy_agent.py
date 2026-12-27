@@ -756,7 +756,7 @@ def _resp_transform(db: Session) -> dict[str, Any]:
     """
     from app.models.routing import ResponseTransform
     from app.services.page_protect import beacon_js_for, build_beacon_rule, get_beacon_settings
-    from app.services.resp_transform import _rule_to_dict
+    from app.services.resp_transform import _rule_to_dict, makes_tokens, mask_key
 
     enabled = _truthy(
         _get_setting(db, "resp_transform_enabled", str(settings.RESP_TRANSFORM_ENABLED))
@@ -769,8 +769,9 @@ def _resp_transform(db: Session) -> dict[str, Any]:
         brule["backend_ids"] = beacon.get("backend_ids") or []
         rules.append(brule)
 
-    for t in db.query(ResponseTransform).order_by(ResponseTransform.priority).all():
-        d = _rule_to_dict(t)
+    transforms = db.query(ResponseTransform).order_by(ResponseTransform.priority).all()
+    for t in transforms:
+        d = _rule_to_dict(t) | {"name": t.name}
         if t.backend_ids:
             d["backend_ids"] = t.backend_ids
         elif t.backend_id:
@@ -786,7 +787,7 @@ def _resp_transform(db: Session) -> dict[str, Any]:
             settings, "RESP_TRANSFORM_FALLBACK_KEY_ENV", "RESP_TRANSFORM_KEY"
         ),
         "rules": rules,
-    }
+    } | ({"mask_key": mask_key()} if any(t.enabled and makes_tokens(t) for t in transforms) else {})
 
 
 # Bundle keys whose values are credentials. Preview/diff surfaces mask
@@ -801,6 +802,7 @@ BUNDLE_SECRET_KEYS = frozenset(
         "token",
         "signing_key",
         "hash_key",
+        "mask_key",
         "jwt_secret",
         "api_key",
         "cti_api_key",

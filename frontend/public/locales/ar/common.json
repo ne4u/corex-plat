@@ -126,5 +126,8 @@
     "kilobytes": "كيلوبايت",
     "megabytes": "ميجابايت",
     "gigabytes": "جيجابايت"
+  },
+  "scope": {
+    "all": "الكل"
   }
 }

@@ -1,9 +1,13 @@
+from contextlib import contextmanager
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ...core.config import get_settings
 from ...schemas.resp_transform import (
     ResponseTransformCreate,
+    ResponseTransformPreviewRequest,
+    ResponseTransformPreviewResponse,
     ResponseTransformReorder,
     ResponseTransformResponse,
     ResponseTransformUpdate,
@@ -11,9 +15,11 @@ from ...schemas.resp_transform import (
     ResponseTransformValidateResponse,
 )
 from ...services.resp_transform import (
+    NameTakenError,
     create_response_transform,
     delete_response_transform,
     list_response_transforms,
+    preview_response_transform,
     reorder_response_transforms,
     update_response_transform,
     validate_response_transform,
@@ -42,6 +48,16 @@ def _require_resp_transform_enabled(db: Session = Depends(get_db)):
         )
 
 
+@contextmanager
+def _bad_value_is_400():
+    try:
+        yield
+    except NameTakenError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/resp-transforms", response_model=list[ResponseTransformResponse])
 def list_resp_transforms_endpoint(
     db: Session = Depends(get_db),
@@ -60,6 +76,17 @@ def validate_resp_transform_endpoint(
 ):
     valid, error = validate_response_transform(req)
     return ResponseTransformValidateResponse(valid=valid, error=error)
+
+
+@router.post("/resp-transforms/preview", response_model=ResponseTransformPreviewResponse)
+def preview_resp_transform_endpoint(
+    req: ResponseTransformPreviewRequest,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Show what a transform makes of a sample text, without saving either."""
+    return preview_response_transform(req)
 
 
 @router.put("/resp-transforms/reorder")
@@ -82,7 +109,8 @@ def create_resp_transform_endpoint(
     _=Depends(rate_limit),
     __=Depends(_require_resp_transform_enabled),
 ):
-    return create_response_transform(db, t_in)
+    with _bad_value_is_400():
+        return create_response_transform(db, t_in)
 
 
 @router.put("/resp-transforms/{rid}", response_model=ResponseTransformResponse)
@@ -94,7 +122,8 @@ def update_resp_transform_endpoint(
     _=Depends(rate_limit),
     __=Depends(_require_resp_transform_enabled),
 ):
-    obj = update_response_transform(db, rid, t_in)
+    with _bad_value_is_400():
+        obj = update_response_transform(db, rid, t_in)
     if not obj:
         raise HTTPException(status_code=404, detail="Response transform not found")
     return obj

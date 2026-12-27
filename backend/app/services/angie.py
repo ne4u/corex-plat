@@ -37,6 +37,7 @@ import base64
 import fcntl
 import hashlib
 import hmac
+import html
 import ipaddress
 import itertools
 import json
@@ -48,11 +49,11 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
+from urllib.parse import parse_qsl
 
 from sqlalchemy.orm import Session, object_session
 
@@ -64,7 +65,16 @@ from app.services.cache_rules import active_rules
 from app.services.cipher_validation import validate_openssl_cipher_list
 from app.services.emit_helpers import _matches_listener, _safe_token, hostport
 from app.services.fcgi import path_info_regex
-from app.services.haproxy_expr import fill_redirect_target, fill_rewrite_target, haproxy_acl_to_ast
+from app.services.haproxy_expr import fill_redirect_target, fill_rewrite_target
+from app.services.header_rules import (
+    Check,
+    Group,
+    compile_condition,
+    cookie_problem,
+    header_variable,
+    in_order,
+    name_problem,
+)
 from app.services.listener_validation import (
     force_https_source_port,
     inferred_legacy_target_port,
@@ -1640,7 +1650,7 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session, role: str 
     two that `_webp_locations` adds."""
     convert = role == "convert"
     module = _proxy_module(backend)
-    lines = _hsts_location_set(backend, ctx) + _upstream_pass_body(backend, ctx, db, convert).splitlines()
+    lines = _site_location_lines(backend, ctx) + _upstream_pass_body(backend, ctx, db, convert).splitlines()
     if module == "proxy":
         lines += _emit_cache_location(backend, ctx, convert)
         lines += _emit_webp_location(backend, role)
@@ -1880,10 +1890,15 @@ class _GenCtx:
         # For the locations that do not restore it from a header; see
         # _emit_server_real_ip.
         self.location_real_ip: list[str] = []
-        # Mixed per-site HSTS on the listener being generated: each proxy
-        # location sets $cx_hsts so one HTTPS listener can serve sites with
-        # different Strict-Transport-Security policies.
-        self.cur_listener_hsts_mixed = False
+        # Whether the headers of the server block being generated depend on the
+        # backend: each proxy location then sets $cx_site.
+        self.cur_site_mixed = False
+        # Response headers that are taken away in the locations of a backend.
+        self.location_clears: dict[int, list[str]] = {}
+        # What `_map_var` has made: its content → the variable, and how often
+        # each name was wanted.
+        self.map_vars: dict[tuple[str, str, str], str] = {}
+        self.map_names: dict[str, int] = {}
         # Whether the listener being generated can rewrite URLs. Its caches
         # then need both the URL of the visitor and the rewritten one.
         self.cur_listener_rewrites = False
@@ -1924,6 +1939,9 @@ class _GenCtx:
         # Leak-watch scope: None when off, empty set for every listener.
         self._xngin_leak_ids: set[int] | None = None
         self._xngin_leak_max: int = 0
+        # backend id → the largest body a response transform changes there
+        self._xngin_transform_max: dict[int, int] = {}
+        self._xngin_backends: dict[int, set[int]] = {}
         self._xngin_gates = self._build_xngin_gates(db)
 
     def _build_xngin_gates(self, db: Session) -> tuple[set[int], set[int]]:
@@ -1932,7 +1950,7 @@ class _GenCtx:
         from app.models.routing import RateLimit, ResponseTransform
         from app.models.security import SecurityRule
         from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
-        from app.services.resp_transform import _matches_backend
+        from app.services.resp_transform import HELD_BODY_MAX, _matches_backend, makes_tokens
         from app.services.security_rules import expression_ast_checks_user, expression_ast_is_response
         from app.services.waf_directives import has_waf_for_listener
 
@@ -1940,7 +1958,7 @@ class _GenCtx:
         resp_ids: set[int] = set()
         tap_ids: set[int] = set()
 
-        listener_backends: dict[int, set[int]] = {}
+        listener_backends = self._xngin_backends
         for listener in db.query(Listener).filter(Listener.enabled.is_(True)).all():
             bids: set[int] = set()
             if listener.default_backend_id:
@@ -2010,7 +2028,9 @@ class _GenCtx:
                 for backend in backends:
                     if _matches_backend(t, backend):
                         resp_tx_backends.add(backend.id)
-                        if t.transform_type == "mask":
+                        size = min(t.max_body_size or 0, HELD_BODY_MAX)
+                        self._xngin_transform_max[backend.id] = max(size, self._xngin_transform_max.get(backend.id, 0))
+                        if makes_tokens(t):
                             mask_backends.add(backend.id)
                             if t.detokenize_query:
                                 query_detok = True
@@ -2166,12 +2186,14 @@ class _GenCtx:
         """Wire-byte cap for a held response (`xngin_response on`). A
         response whose declared length exceeds it never reaches the
         agent, so leak-watch listeners raise it to the decoded scan limit
-        (a coded body is no larger on the wire than decoded)."""
+        (a coded body is no larger on the wire than decoded), and response
+        transforms to the largest body that one of them changes."""
         base = 1024 * 1024
+        largest = max((self._xngin_transform_max.get(b, 0) for b in self._xngin_backends.get(listener.id, ())), default=0)
         ids = self._xngin_leak_ids
-        if ids is not None and (not ids or listener.id in ids) and self._xngin_leak_max > base:
-            return str(self._xngin_leak_max)
-        return "1m"
+        if ids is not None and (not ids or listener.id in ids):
+            largest = max(largest, self._xngin_leak_max)
+        return str(largest) if largest > base else "1m"
 
 
 # Every backend's http{} upstream has a shared memory zone called
@@ -2631,16 +2653,6 @@ def generate_webp_server(db: Session, ctx: _GenCtx) -> str:
 # Edge features — redirects / rewrites / headers / error pages
 # (parity with haproxy.py's per-frontend emit)
 # ------------------------------------------------------------------
-#
-# Condition translation: HAProxy conditions are free-text ACL
-# expressions. They compile through haproxy_acl_to_ast into the shared
-# AST, which this section lowers to `map` sources + one composite
-# regex per rule. Composite trick: source "$a|$b", pattern
-# "^(PA)[|](PB)$" — the [|] character class avoids backslash escaping
-# inside map regexes. Untranslatable conditions (int ranges, in_net,
-# unknown fetches) degrade to a comment — emitting the header
-# unconditionally would be wrong (e.g. an `if { status 503 }` header
-# stamped on every 200).
 
 def _safe_regex(value: str) -> str:
     """A user's regex, redirect target or parameter value as one line. All
@@ -2651,144 +2663,7 @@ def _safe_regex(value: str) -> str:
 
 # error_page codes emitted so far this generation, keyed
 # (listener_id, code) — duplicate `error_page N` would be a last-wins
-# conflict between a listener page and a redirect page.
-
-
-_COND_FIELD_VARS = {
-    "http.request.uri.path": "$uri",
-    "http.request.uri": "$request_uri",
-    "http.request.uri.query": "$args",
-    "http.request.method": "$request_method",
-    "ip.src": "$remote_addr",
-    "dst.ip": "$server_addr",
-    "http.response.status": "$status",
-    "http.request.tls.enabled": "$https",
-}
-
-_HDR_FIELD_RE = re.compile(
-    r'^(http\.request|http\.response)\.headers\["([^"]+)"\]$')
-_ARG_FIELD_RE = re.compile(r'^http\.request\.uri\.query\["([^"]+)"\]$')
-
-
-def _field_var(field: str) -> str | None:
-    """Shared-AST field → nginx variable, or None when unmappable."""
-    if field in _COND_FIELD_VARS:
-        return _COND_FIELD_VARS[field]
-    m = _HDR_FIELD_RE.match(field)
-    if m:
-        phase = "$sent_http_" if m.group(1) == "http.response" else "$http_"
-        return phase + m.group(2).lower().replace("-", "_")
-    m = _ARG_FIELD_RE.match(field)
-    if m:
-        return "$arg_" + m.group(1).lower().replace("-", "_")
-    return None
-
-
-def _node_regex(node: dict) -> str | None:
-    """AST leaf → regex fragment matching the WHOLE var value for a
-    positive condition (composite slots get [^|]* wildcards added by
-    the caller — these fragments anchor their own edges)."""
-    t = node.get("type")
-    if t == "exists":
-        pat = "[^|]+"
-        return f"(?!{pat})[^|]*" if node.get("negated") else pat
-    if t == "not":
-        sub = _node_regex(node.get("child") or {})
-        return f"(?!{sub})[^|]*" if sub is not None else None
-    if t == "or":
-        parts = [_node_regex(c) for c in node.get("children") or []]
-        if not parts or any(p is None for p in parts):
-            return None
-        return "(?:" + "|".join(parts) + ")"
-    if t == "and":
-        parts = [_node_regex(c) for c in node.get("children") or []]
-        if not parts or any(p is None for p in parts):
-            return None
-        # same-field ANDs share one slot — the caller concatenates
-        # field vars, so an `and` here must be same-field; the composite
-        # joiner handles the cross-field case.
-        return "(?=" + ")(?=".join(parts) + ")[^|]*"
-    if t != "compare":
-        return None
-    op = node.get("op")
-    v = node.get("value")
-    if op in ("=", "=="):
-        return re.escape(str(v))
-    if op == "!=":
-        return f"(?!{re.escape(str(v))}$)[^|]*"
-    if op == "~":
-        return f"(?:{v})"
-    if op == "!~":
-        return f"(?!{v})[^|]*"
-    if op == "starts_with":
-        return re.escape(str(v)) + "[^|]*"
-    if op == "ends_with":
-        return "[^|]*" + re.escape(str(v))
-    if op == "contains":
-        return "[^|]*" + re.escape(str(v)) + "[^|]*"
-    return None  # int ranges / in_net — no regex form
-
-
-def _cond_to_map(cond_ast: dict) -> tuple[str, str] | None:
-    """Compile a condition AST to (map_source, map_pattern).
-
-    Flat ANDs across different fields become a composite
-    "$a|$b" source with per-slot patterns; same-field groups share a
-    slot. Returns None when any leaf can't become a regex."""
-    children = cond_ast.get("children") or [cond_ast] if cond_ast.get("type") == "and" else [cond_ast]
-    fields: list[str] = []
-    pats: list[str] = []
-
-    def add(field: str, pat: str) -> None:
-        fields.append(field)
-        pats.append(pat)
-
-    for child in children:
-        if child.get("type") == "and":
-            # same-field group → one slot
-            subs = child.get("children") or []
-            flds = {s.get("field") for s in subs if s.get("field")}
-            inner = _node_regex(child)
-            if len(flds) != 1 or inner is None:
-                return None
-            add(flds.pop(), inner)
-            continue
-        field = child.get("field") if child.get("type") in ("compare", "exists") else None
-        if field is None and child.get("type") in ("not", "or"):
-            # inspect grandchildren for a single field
-            def _fields(n):
-                if "field" in n:
-                    yield n["field"]
-                for k in ("child", "children"):
-                    v = n.get(k)
-                    if isinstance(v, list):
-                        for s in v:
-                            yield from _fields(s)
-                    elif isinstance(v, dict):
-                        yield from _fields(v)
-            flds = set(_fields(child))
-            if len(flds) != 1:
-                return None
-            field = flds.pop()
-        if field is None:
-            return None
-        pat = _node_regex(child)
-        if pat is None:
-            return None
-        add(field, pat)
-
-    vars_ = [_field_var(f) for f in fields]
-    if any(v is None for v in vars_):
-        return None
-    source = "|".join(vars_)
-    if len(pats) == 1:
-        return source, f"^(?:{pats[0]})$"
-    # Multi-slot composite: a `^`/`$` inside a user regex anchors to the
-    # WHOLE "$a|$b" string, not the slot — strip edge anchors (slot
-    # boundaries already anchor via position).
-    pats = [re.sub(r"^\^+", "", p) for p in pats]
-    pats = [re.sub(r"\$+$", "(?=[|]|$)", p) for p in pats]
-    return source, "^" + "[|]".join(f"(?:{p})" for p in pats) + "$"
+# conflict between two pages of a listener.
 
 
 def _map_quote(s: str) -> str:
@@ -2807,14 +2682,51 @@ def _map_regex(pat: str) -> str:
     return _map_quote("~" + re.sub(r"[\r\n]", " ", pat))
 
 
-def _resp_header_value(value: str) -> str:
-    """HAProxy-era header values may embed ``lua.ja4_fp`` — the JA4
-    fingerprint module isn't in this build, so the reference degrades
-    to empty (documented gap; the agent computes JA4 server-side)."""
-    return value.replace("lua.ja4_fp", "")
+# -- Header rules --------------------------------------------------------------
+# Several rules for one header go one after the other (`in_order`), so that the
+# visitor or backend gets what the last one leaves, and not one line for each.
+
+# Angie or the browser takes only one of these, and Angie writes some of them itself.
+_SINGLE_RESPONSE_HEADERS = frozenset({"server", "content-type", "location", "date", "last-modified"})
 
 
-_ANGIE_BUILTIN_RESPONSE_HEADERS = frozenset({"server"})
+def _literal(value: str | None, ctx: _GenCtx) -> str:
+    """A header value where Angie would look for variables. `lua.ja4_fp` is from
+    HAProxy, and there is nothing in its place."""
+    value = re.sub(r"[\x00-\x1f\x7f]", "", (value or "").replace("lua.ja4_fp", ""))
+    if "$" in value:
+        ctx.http_maps.append(_block("geo $cx_dollar", 'default  "$";'))
+    return value.replace("$", "${cx_dollar}")
+
+
+def _map_var(ctx: _GenCtx, name: str, source: str, body: str, directive: str = "map") -> str:
+    """The variable of a `map` or `geo`. The same one again if nothing differs,
+    else with a number after its name."""
+    key = (directive, source, body)
+    if key not in ctx.map_vars:
+        ctx.map_names[name] = number = ctx.map_names.get(name, 0) + 1
+        ctx.map_vars[key] = var = name if number == 1 else f"{name}_v{number}"
+        ctx.http_maps.append(_block(f"{directive} {source} {var}", body))
+    return ctx.map_vars[key]
+
+
+def _condition_var(node: Check | Group, ctx: _GenCtx) -> str:
+    """A variable that is 1 if the condition of a header rule is met, else 0."""
+    yes, no = ("0", "1") if node.negated else ("1", "0")
+    if isinstance(node, Check):
+        keys = node.keys if node.networks else map(_map_quote, node.keys)
+        body = "\n".join([f"default {no};", *(f"{key} {yes};" for key in keys)])
+        source, directive = node.source, "geo" if node.networks else "map"
+    else:
+        bits = [_condition_var(part, ctx) for part in node.parts]
+        source, directive = f'"{"".join(bits)}"', "map"
+        met, other = ("0", yes) if node.any else ("1", no)
+        body = f"default {other};\n{met * len(bits)} {no if node.any else yes};"
+    return _map_var(ctx, f"$cx_if_{len(ctx.map_vars) + 1}", source, body, directive)
+
+
+def _header_rule_skipped(kind: str, rule, problem: str) -> str:
+    return f"# {kind}-header '{_safe_token(rule.name)}': " + re.sub(r"[\r\n]+", " ", problem) + " — header skipped"
 
 
 def _angie_server_header(listener: Listener, db: Session) -> str:
@@ -2827,86 +2739,82 @@ def _angie_server_header(listener: Listener, db: Session) -> str:
 
 
 def _emit_response_headers(
-    listener: Listener, db: Session, ctx: _GenCtx, modules: Iterable[str] = (),
+    rules: list, sites: set[int], listener: Listener, db: Session, ctx: _GenCtx,
 ) -> list[str]:
-    """ResponseHeader → proxy_hide_header + add_header over map vars.
+    """The ResponseHeader `rules` for one server block, at server level: they
+    are for every response, also redirects and errors.
 
-    Semantics per action (HAProxy http-response rules apply to every
-    response incl. errors → `always`):
-      set/override → hide upstream's value, add ours (cond-fail passes
-        upstream through via map default). Each of the `modules` that talk
-        to the listener's backends has a directive of its own for it.
-      add  → append alongside upstream's (cond-fail → no header).
-      del  → hide upstream's (cond → hide only when matched).
+    `sites` are the backends that the block can route to, 0 for none. A rule
+    for only some of them looks at $cx_site, see `_emit_site_routing`.
 
-    Angie writes its own Server header after the filters run whenever
-    the upstream's is hidden, so set/del of Server go through
-    headers_more, which replaces or clears that one too."""
-    from app.models.routing import ResponseHeader
-
+    What the backend sent is taken away by headers_more and what the rule sends
+    comes from add_header. In between is the policy agent, which replaces the
+    headers that it sets: a CSP of a rule has to stay next to the one of Page
+    Protect, and browsers then follow both."""
     out: list[str] = []
-    for h in db.query(ResponseHeader).all():
-        if not _matches_listener(h, listener):
-            continue
-        name = _safe_token(h.header)
-        if not name:
-            continue
-        value = _resp_header_value(_safe_token(h.value or ""))
-        hide = [f"{module}_hide_header  {name};" for module in sorted({"proxy", *modules})]
-        builtin = name.lower() in _ANGIE_BUILTIN_RESPONSE_HEADERS and h.action != "add"
-        cond_src = _format_condition_source(h.condition)
-        if cond_src:
-            ast = haproxy_acl_to_ast(cond_src)
-            mapped = _cond_to_map(ast) if ast else None
-            if mapped is None:
-                out.append(
-                    f"# response-header '{h.name}': condition not translated "
-                    f"({h.condition!r}) — header skipped")
+    names: dict[str, str] = {}
+    sent: dict[str, str] = {}
+    added: dict[str, list[str]] = {}
+    for h in rules:
+        only: Check | None = None
+        if h.backend_ids:
+            here = sites & set(h.backend_ids)
+            if not here:
                 continue
-            src, pat = mapped
-            var = f"$cx_rh_{h.id}"
-            if h.action == "del":
-                result, default = "", f"$sent_http_{name.lower().replace('-', '_')}"
-            elif h.action == "add":
-                result, default = value, ""
-            else:  # set / override
-                result = value
-                default = f"$sent_http_{name.lower().replace('-', '_')}"
-            if builtin:
-                # headers_more clears the header on an empty value, and
-                # $sent_http_server is empty whenever the upstream's Server
-                # is hidden (the proxy default) — so an unmatched response
-                # must fall back to the value Angie would write itself.
-                keep = f"{var}_keep"
-                ctx.http_maps.append(
-                    _block(f"map {default} {keep}",
-                           f'"" {_map_quote(_angie_server_header(listener, db))};\n'
-                           f"default {default};"))
-                default = keep
-            ctx.http_maps.append(
-                _block(f'map { _map_quote(src) } {var}',
-                       f'{_map_regex(pat)} {_map_quote(result)};\ndefault {_map_quote(default)};'))
-            if builtin:
-                # an empty map result (a matched del) clears the header
-                out.append(f"more_set_headers  {_map_quote(f'{name}: {var}')};")
-                continue
-            if h.action != "add":
-                out += hide
-            out.append(f"add_header  {name} {var} always;")
+            if here != sites:
+                only = Check("$cx_site", tuple(str(i) for i in sorted(here)))
+        name, key = h.header, (h.header or "").lower()
+        problem = name_problem(name, response=True) or cookie_problem(name, h.action, h.condition, response=True)
+        try:
+            condition = compile_condition(h.condition, response=True)
+        except ValueError as exc:
+            problem = problem or str(exc)
+        if problem:
+            out.append(_header_rule_skipped("response", h, problem))
             continue
-        # unconditional
-        if builtin:
-            if h.action == "del":
-                out.append(f"more_clear_headers  {name};")
+        if only and condition:
+            condition = Group((only, condition))
+        ctx.cur_site_mixed |= only is not None
+        test = _condition_var(condition or only, ctx) if condition or only else None
+        value = _literal(h.value, ctx)
+        names[key] = name
+        var = f"$cx_rh_{h.id}"
+        default = header_variable(name, response=True)
+
+        def result(met: str, otherwise: str, suffix: str = "") -> str:
+            if not test or met == otherwise:
+                return met
+            return _map_var(ctx, var + suffix, test, f"1 {_map_quote(met)};\ndefault {_map_quote(otherwise)};")
+
+        if key in _SINGLE_RESPONSE_HEADERS:
+            if key == "server":
+                # The proxy hides the one of the backend, and headers_more clears
+                # a header without a value: also the one that Angie would write.
+                default = _map_var(
+                    ctx, f"{var}_keep", default,
+                    f'"" {_map_quote(_angie_server_header(listener, db))};\ndefault {default};',
+                ) if test and key not in sent else default
+            sent[key] = result("" if h.action == "del" else value, sent.get(key, default))
+            continue
+        if h.action != "add":
+            if key == "set-cookie" and only:
+                # All cookies in one variable would be a single one for browsers.
+                for backend_id in here:
+                    ctx.location_clears.setdefault(backend_id, []).append(name)
             else:
-                out.append(f"more_set_headers  {_map_quote(f'{name}: {value}')};")
-        elif h.action == "del":
-            out += hide
-        elif h.action == "add":
-            out.append(f'add_header  {name} {_map_quote(value)} always;')
-        else:
-            out += hide
-            out.append(f'add_header  {name} {_map_quote(value)} always;')
+                sent[key] = result("", sent.get(key, default), "_keep")
+            added[key] = [
+                left for i, before in enumerate(added.get(key, [])) if (left := result("", before, f"_a{i}"))
+            ]
+        if h.action != "del":
+            added.setdefault(key, []).append(result(value, ""))
+    for key, name in names.items():
+        if key in sent:
+            out.append(
+                f"more_set_headers  {_map_quote(f'{name}: {sent[key]}')};" if sent[key]
+                else f"more_clear_headers  {name};"
+            )
+        out += [f"add_header  {name} {_map_quote(value)} always;" for value in added.get(key, []) if value]
     return out
 
 
@@ -2919,10 +2827,7 @@ def _with_request_header_rules(
     ``proxy_set_header X ""`` drops the header — the idiomatic nginx
     del. ``add`` appends via the HTTP comma-fold idiom
     (``$http_x, <v>``) since neither core nor headers-more can emit a
-    true duplicate field. Conditions only translate for request-phase
-    fetches — a res.*/status fetch can't be evaluated before proxying,
-    so those rules degrade to a comment (same as HAProxy, where a
-    response-phase condition in the request path never matched).
+    true duplicate field.
 
     Angie sends a header as often as it is set. So a rule takes the place of
     our own line for that header, or of an earlier rule's, and starts from the
@@ -2936,41 +2841,36 @@ def _with_request_header_rules(
             values[name.lower()] = _map_unquote(value)
     comments: list[str] = []
     changed: dict[str, str] = {}
-    for h in db.query(RequestHeader).all():
+    for h in in_order(db.query(RequestHeader).all()):
         if not _matches_backend(h, backend):
             continue
-        name = _safe_token(h.header)
-        if not name:
+        name, key = h.header, (h.header or "").lower()
+        problem = name_problem(name, response=False)
+        try:
+            condition = compile_condition(h.condition, response=False)
+        except ValueError as exc:
+            problem = problem or str(exc)
+        if problem:
+            comments.append(_header_rule_skipped("request", h, problem))
             continue
-        value = _resp_header_value(_safe_token(h.value or ""))
-        visitors = f"$http_{name.lower().replace('-', '_')}"
-        before = values.get(name.lower(), visitors)
-        after = {"del": "", "add": f"{before}, {value}" if before else value}.get(h.action, value)
-        cond_src = _format_condition_source(h.condition)
-        if cond_src:
-            if _RESP_ONLY_COND_RE.search(cond_src):
-                comments.append(
-                    f"# request-header '{h.name}': response-phase condition "
-                    f"({h.condition!r}) — skipped")
-                continue
-            ast = haproxy_acl_to_ast(cond_src)
-            mapped = _cond_to_map(ast) if ast else None
-            if mapped is None:
-                comments.append(
-                    f"# request-header '{h.name}': condition not translated "
-                    f"({h.condition!r}) — header skipped")
-                continue
-            src, pat = mapped
-            # Backends share a rule's map as long as it is the same for them.
-            var = f"$cx_rqh_{h.id}" + ("" if before == visitors else f"_{backend.id}")
-            ctx.http_maps.append(
-                _block(f'map {_map_quote(src)} {var}',
-                       f'{_map_regex(pat)} {_map_quote(after)};\ndefault {_map_quote(before)};'))
-            values[name.lower()] = var
-            changed[name.lower()] = f"proxy_set_header  {name}  {var};"
-            continue
-        values[name.lower()] = after
-        changed[name.lower()] = f"proxy_set_header  {name}  {_map_quote(after)};"
+        value = _literal(h.value, ctx)
+        visitors = header_variable(name, response=False)
+        before = values.get(key, visitors)
+        # Backends share a rule's map as long as it is the same for them.
+        var = f"$cx_rqh_{h.id}" + ("" if before == visitors else f"_{backend.id}")
+        if h.action == "del":
+            after = ""
+        elif h.action != "add" or not before:
+            after = value
+        elif before == visitors or before.startswith("$cx_rqh_"):
+            after = _map_var(ctx, f"{var}_add", before, f'"" {_map_quote(value)};\ndefault {_map_quote(f"{before}, {value}")};')
+        else:
+            after = f"{before}, {value}"
+        if condition:
+            test = _condition_var(condition, ctx)
+            after = _map_var(ctx, var, test, f"1 {_map_quote(after)};\ndefault {_map_quote(before)};")
+        values[key] = after
+        changed[key] = f"proxy_set_header  {name}  {after if condition else _map_quote(after)};"
     kept = [line for line in lines
             if _directive(line) != "proxy_set_header" or line.split()[1].lower() not in changed]
     return [*kept, *comments, *changed.values()]
@@ -3017,26 +2917,12 @@ def _emit_server_timing(listener: Listener, db: Session, ctx: _GenCtx) -> list[s
     return out
 
 
-_RESP_ONLY_COND_RE = re.compile(r"\bres\.|\bres_|\bstatus\b")
-
-
-def _format_condition_source(raw: str | None) -> str | None:
-    """Strip a leading 'if ' a user may have typed; None when empty."""
-    if not raw or not raw.strip():
-        return None
-    cond = raw.strip()
-    if cond.lower().startswith("if "):
-        cond = cond[3:].strip()
-    elif cond.lower() == "if":
-        return None
-    return cond or None
-
-
 # -- Redirects -----------------------------------------------------
 # HAProxy ran redirects in the request phase before use_backend —
 # server-level `if ($uri ~ ...) { return N ... }` reproduces that
 # ordering exactly (nginx `if` in server context allows return/set,
-# and `return` triggers error_page for error-page redirects).
+# and for a response page, `rewrite ... last` goes to a location of the
+# rule that returns its status with its own page).
 
 # Angie copies variables as they are. In a header or query string, a line break
 # from the decoded path would start a new line of the message.
@@ -3088,7 +2974,7 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     from app.models.routing import Redirect
 
     out: list[str] = []
-    for r in db.query(Redirect).order_by(Redirect.priority).all():
+    for r in db.query(Redirect).order_by(Redirect.priority, Redirect.id).all():
         if not _matches_listener(r, listener):
             continue
         src = _safe_regex(r.source)
@@ -3103,34 +2989,17 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
             ep = db.get(CustomErrorPage, r.error_page_id)
             if not ep:
                 continue
-            path = _write_error_page(listener, ep, ctx, prefix=f"r{r.id}_")
-            setargs = ""
-            if r.error_page_query:
-                q = _safe_token(str(r.error_page_query))
-                if q:
-                    setargs = f"set $args {_map_quote(q)}; "
-            uri = _ep_uri(listener, ep, prefix=f"r{r.id}_")
-            # `error_page` can't live inside `if` — emit it at server
-            # level; `return <code>` triggers it (same per-status
-            # semantics as HAProxy's http-error).
-            out.append(f'if ($uri ~ {_map_quote(pat)}) {{ {setargs}return {ep.code}; }}')
-            if (listener.id, ep.code) in ctx.err_codes:
-                out.append(
-                    f"# error_page {ep.code} already emitted — redirect '{r.name}' page not mapped")
-                continue
-            ctx.err_codes.add((listener.id, ep.code))
-            out.append(f"error_page  {ep.code}  {uri};")
+            prefix = f"r{r.id}_"
+            path = _write_error_page(listener, ep, ctx, prefix, _page_values(r.error_page_query))
+            uri = _ep_uri(listener, ep, prefix)
+            # An `error_page` for the whole server would show the page of this
+            # rule for every other response with that status, too.
+            gate = f"{_EP_PATH}{_safe_name(listener.name)}/r{r.id}"
+            out.append(f"if ($uri ~ {_map_quote(pat)}) {{ rewrite ^ {gate} last; }}")
             out.append(_block(
-                f"location = {uri}",
-                "\n".join([
-                    "internal;",
-                    "ssi  on;",
-                    f"alias  {path};",
-                    # empty types{} + default_type forces the stored
-                    # content_type over the .html mime lookup
-                    "types  { }",
-                    f'default_type  {_safe_token(ep.content_type) or "text/html"};',
-                ])))
+                f"location = {gate}",
+                f"internal;\nerror_page  {ep.code}  {uri};\nreturn  {ep.code};"))
+            out.append(_error_page_location(uri, path, ep))
             continue
         target, _ = fill_redirect_target(_safe_regex(r.target))
         if not target:
@@ -3156,7 +3025,7 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[tuple[
     from app.models.routing import Rewrite
 
     out: list[tuple[str, str]] = []
-    for rw in db.query(Rewrite).order_by(Rewrite.priority).all():
+    for rw in db.query(Rewrite).order_by(Rewrite.priority, Rewrite.id).all():
         if not _matches_listener(rw, listener):
             continue
         src = _safe_regex(rw.source_regex)
@@ -3237,17 +3106,33 @@ def _errorfiles_dir(listener: Listener) -> Path:
     return (_config_dir() / "errorfiles" / _safe_name(listener.name)).resolve()
 
 
+# Internal locations of the pages, and of the rules that show one.
+_EP_PATH = "/_cx_ep/"
+
+
 def _ep_uri(listener: Listener, ep, prefix: str = "") -> str:
-    return f"/_cx_ep/{_safe_name(listener.name)}/{prefix}{ep.code}-{ep.id}.html"
+    return f"{_EP_PATH}{_safe_name(listener.name)}/{prefix}{ep.code}-{ep.id}.html"
 
 
-def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "") -> str:
-    """Render `{{var}}` → SSI echo and write the page file."""
+def _page_values(query: str | None) -> dict[str, str]:
+    """What a rule fills into its response page: ``{{message}}`` for the
+    parameter ``message``, and ``{{query}}`` for all of them."""
+    query = str(query or "").strip().lstrip("?")
+    return {"query": query, **dict(parse_qsl(query, keep_blank_values=True))} if query else {}
+
+
+def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "",
+                      values: dict[str, str] | None = None) -> str:
+    """Render `{{var}}` → SSI echo, or its value if it is one of ``values``,
+    and write the page file."""
     content = (ep.content or "").replace("\r", "")
     lname = _safe_name(listener.name)
 
     def sub(m: re.Match) -> str:
         name = m.group(1)
+        if values and name in values:
+            # Escaped like the values that Angie fills in.
+            return html.escape(values[name])
         if name == "frontend_name":
             return lname
         var = _EP_SSI_VARS.get(name)
@@ -3259,6 +3144,18 @@ def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "") ->
     fname = f"{prefix}{ep.code}-{ep.id}.html"
     (d / fname).write_text(content)
     return str(d / fname)
+
+
+def _error_page_location(uri: str, path: str, ep) -> str:
+    # empty types{} + default_type forces the stored content_type over
+    # the .html mime lookup
+    return _block(f"location = {uri}", "\n".join([
+        "internal;",
+        "ssi  on;",
+        f"alias  {path};",
+        "types  { }",
+        f'default_type  {_safe_token(ep.content_type) or "text/html"};',
+    ]))
 
 
 def _emit_error_pages(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
@@ -3274,15 +3171,7 @@ def _emit_error_pages(listener: Listener, db: Session, ctx: _GenCtx) -> list[str
         path = _write_error_page(listener, ep, ctx)
         uri = _ep_uri(listener, ep)
         out.append(f"error_page  {ep.code}  {uri};")
-        out.append(_block(
-            f"location = {uri}",
-            "\n".join([
-                "internal;",
-                "ssi  on;",
-                f'alias  {path};',
-                "types  { }",
-                f'default_type  {_safe_token(ep.content_type) or "text/html"};',
-            ])))
+        out.append(_error_page_location(uri, path, ep))
     return out
 
 
@@ -3378,85 +3267,73 @@ def _backend_hsts_value(backend: Backend | None) -> str | None:
     return sts
 
 
-def _hsts_location_set(backend: Backend, ctx: _GenCtx) -> list[str]:
-    """Override the listener HSTS variable when sites on it disagree."""
-    if not ctx.cur_listener_hsts_mixed:
+def _site_location_lines(backend: Backend, ctx: _GenCtx) -> list[str]:
+    """What the headers at server level need to know about the backend, and
+    those that can only be taken away in its own location."""
+    return [
+        *([f'set  $cx_site  "{backend.id}";'] if ctx.cur_site_mixed else []),
+        *(f"more_clear_headers  {name};" for name in dict.fromkeys(ctx.location_clears.get(backend.id, []))),
+    ]
+
+
+def _emit_site_routing(
+    default_id: int, routes: list[_Route], ctx: _GenCtx, answers: bool, pages: bool,
+) -> list[str]:
+    """$cx_site: the backend (its id, 0 for none) whose header rules and HSTS
+    policy a response gets, for a server block where that makes a difference.
+
+    The location of a backend sets it. With `answers`, redirects or coreX's own
+    paths answer before a request gets there, so its backend is looked up here,
+    from the same first-match rules: in reverse, so that the first match wins,
+    and also for internal paths, which still follow host routing. Angie goes
+    through this again on the way to a response page (`pages`), whose path says
+    nothing about the backend."""
+    if not ctx.cur_site_mixed:
         return []
-    return [f"set $cx_hsts {_nginx_string(_backend_hsts_value(backend) or '')};"]
-
-
-def _emit_mixed_hsts_routing(routes: list[_Route], ctx: _GenCtx) -> list[str]:
-    """Choose $cx_hsts from the same first-match backend rules.
-
-    Server-level redirects, /mcp, page-protect, and CAPTCHA respond before
-    a site proxy location can override $cx_hsts. Evaluate routing here so
-    those responses inherit the routed site policy. Rules run in reverse
-    priority so the first match wins, and internal paths still follow host
-    routing.
-    """
-    if not ctx.cur_listener_hsts_mixed:
-        return []
-    lines: list[str] = []
-    for rule, conds in reversed(routes):
-        backend = ctx.backends[rule.backend_id]
+    lines = [f"if ($uri ~ {_if_regex(f'^{_EP_PATH}')}) {{ break; }}"] if pages else []
+    lines.append(f'set  $cx_site  "{default_id}";')
+    for rule, conds in reversed(routes) if answers else ():
         rid = int(rule.id)
-        lines.append(f"# hsts for backend rule {rid}: {_safe_token(rule.name or 'unnamed')}")
+        lines.append(f"# site of backend rule {rid}: {_safe_token(rule.name or 'unnamed')}")
         bit_vars: list[str] = []
         for idx, cond in enumerate(conds):
-            bit = f"$cx_hsts_br{rid}_c{idx}"
-            val = f"$cx_hsts_br{rid}_v{idx}"
-            present = f"$cx_hsts_br{rid}_p{idx}"
-            lines += _emit_condition_bit(cond, bit, val, present)
+            bit = f"$cx_site_br{rid}_c{idx}"
+            lines += _emit_condition_bit(cond, bit, f"$cx_site_br{rid}_v{idx}", f"$cx_site_br{rid}_p{idx}")
             bit_vars.append(bit)
         concat = "".join("${" + var[1:] + "}" for var in bit_vars)
-        bits = f"$cx_hsts_br{rid}_bits"
+        bits = f"$cx_site_br{rid}_bits"
         lines.append(f'set  {bits}  "{concat}";')
         joins = [str(c.get("join") or "and") for c in conds[1:]]
         pattern = _truth_table_regex(joins, len(conds))
-        value = _backend_hsts_value(backend) or ""
         lines.append(_block(
             f"if ({bits} ~ {_if_regex(pattern)})",
-            f"set $cx_hsts {_nginx_string(value)};",
+            f'set  $cx_site  "{int(rule.backend_id)}";',
         ))
     return lines
 
 
-def _listener_response_header_sets_hsts(listener: Listener, db: Session) -> bool:
-    from app.models.routing import ResponseHeader
+def _emit_site_hsts(sites: set[int], ctx: _GenCtx) -> list[str]:
+    """Strict-Transport-Security for one server block of a TLS listener, which
+    can route to the backends in `sites`.
 
-    return any(
-        _matches_listener(h, listener)
-        and (h.header or "").lower() == "strict-transport-security"
-        for h in db.query(ResponseHeader).all()
-    )
-
-
-def _emit_site_hsts(default: Backend | None, routes: list[_Route], ctx: _GenCtx) -> list[str]:
-    """Strict-Transport-Security for one server block of a TLS listener.
-
-    headers_more, not add_header: a location that sets its own add_header
-    drops every inherited one. When all backends that the block can route to
-    share one policy, the header is emitted once at server level. Mixed
-    policies use $cx_hsts. The value of the `default` backend is set here;
-    mixed routing then selects the matching one before redirects and
-    locations. TCP backends count too, so that they do not inherit the policy
-    of a site.
+    headers_more, not add_header: it takes the place of the header of a
+    backend, and a response header rule can change it. TCP backends count too,
+    so that they do not inherit the policy of a site. A backend without a
+    policy keeps the header that it sends itself.
     """
-    ctx.cur_listener_hsts_mixed = False
-    routed = [ctx.backends[route.rule.backend_id] for route in routes]
-    values = [_backend_hsts_value(backend) for backend in [default, *routed] if backend]
-    enabled = [value for value in values if value]
-    if not enabled:
+    values = [_backend_hsts_value(ctx.backends.get(i)) for i in sites]
+    if not any(values):
         return []
     if len(set(values)) == 1:
-        return [
-            f'more_set_headers  {_nginx_string("Strict-Transport-Security: " + enabled[0])};'
-        ]
-    ctx.cur_listener_hsts_mixed = True
-    return [
-        f"set $cx_hsts {_nginx_string(_backend_hsts_value(default) or '')};",
-        'more_set_headers  "Strict-Transport-Security: $cx_hsts";',
+        return [f'more_set_headers  {_nginx_string(f"Strict-Transport-Security: {values[0]}")};']
+    ctx.cur_site_mixed = True
+    policies = [
+        f"{i} {_nginx_string(value)};" for i, backend in sorted(ctx.backends.items())
+        if (value := _backend_hsts_value(backend))
     ]
+    ctx.http_maps.append(_block(
+        "map $cx_site $cx_hsts", "\n".join([*policies, "default $sent_http_strict_transport_security;"])))
+    return ['more_set_headers  "Strict-Transport-Security: $cx_hsts";']
 
 
 def _emit_cipher_directives(listener: Listener, db: Session, include_hsts: bool = True) -> list[str]:
@@ -3831,22 +3708,15 @@ def _emit_early_data_guard(listener: Listener) -> list[str]:
     ]
 
 
-def _emit_alt_svc(listener: Listener, db: Session, ctx: _GenCtx, has_tls: bool) -> list[str]:
-    """Advertise QUIC to non-HTTP/3 clients through a conditional Alt-Svc header."""
+def _emit_alt_svc(listener: Listener, ctx: _GenCtx, has_tls: bool) -> list[str]:
+    """Advertise QUIC to non-HTTP/3 clients through a conditional Alt-Svc header.
+    A response header rule for it comes later, and takes its place."""
     if not (listener.quic and has_tls):
         return []
     opts = listener.options or {}
     alt_svc = str(opts.get("alt_svc") or f'h3=":{listener.bind_port}"; ma=86400')
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in alt_svc):
         raise ValueError(f"listener '{listener.name}': options.alt_svc must not contain control characters")
-
-    from app.models.routing import ResponseHeader
-
-    if any(
-        _matches_listener(h, listener) and (h.header or "").lower() == "alt-svc"
-        for h in db.query(ResponseHeader).all()
-    ):
-        return ["# Alt-Svc supplied by a response-header rule — automatic QUIC advertisement skipped"]
 
     var = f"$cx_alt_svc_{listener.id}"
     ctx.http_maps.append(
@@ -3931,11 +3801,13 @@ def _own_path_patterns(listener: Listener, db: Session) -> list[str]:
     return patterns
 
 
-def _emit_own_paths_guard(listener: Listener, db: Session) -> list[str]:
+def _emit_own_paths_guard(listener: Listener, db: Session, pages: bool) -> list[str]:
     """Goes before the redirects and rewrites of the server. A rule for all
     paths would else answer for coreX's own, or send them to a backend: no
-    certificate could be issued, and no CAPTCHA solved."""
-    return [f"if ($uri ~ {_if_regex(pattern)}) {{ break; }}" for pattern in _own_path_patterns(listener, db)]
+    certificate could be issued, and no CAPTCHA solved. Angie goes through the
+    rules again on the way to a response page (``pages``)."""
+    patterns = [*([f"^{_EP_PATH}"] if pages else []), *_own_path_patterns(listener, db)]
+    return [f"if ($uri ~ {_if_regex(pattern)}) {{ break; }}" for pattern in patterns]
 
 
 def _emit_internal_path_guard(patterns: list[str]) -> list[str]:
@@ -4305,7 +4177,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     ctx.server_realip_active = False
     ctx.location_real_ip = []
     ctx.server_add_headers = []
-    ctx.cur_listener_hsts_mixed = False
+    ctx.cur_site_mixed = False
+    ctx.location_clears = {}
     ctx.cur_listener_rewrites = False
     if not listener.enabled:
         return ""
@@ -4480,13 +4353,25 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
 
     lines += _other_modules_tuning(listener, modules, db)
 
-    # Response headers (server level — apply to every response on the
-    # listener, incl. upstream and local errors via `always`).
-    header_lines = (_emit_response_headers(listener, db, ctx, modules)
-                    + _emit_alt_svc(listener, db, ctx, has_tls)
-                    + _emit_server_timing(listener, db, ctx))
-    lines += header_lines
-    ctx.server_add_headers = [l for l in header_lines if l.startswith("add_header")]
+    from app.models.routing import ResponseHeader
+
+    header_rules = [h for h in in_order(db.query(ResponseHeader).all()) if _matches_listener(h, listener)]
+    own_headers = _emit_alt_svc(listener, ctx, has_tls)
+    timing = _emit_server_timing(listener, db, ctx)
+
+    def headers(site_ids: set[int]) -> list[str]:
+        """Those at server level, of a block that can route to these backends.
+        Also sets what its locations have to do about them."""
+        ctx.cur_site_mixed = False
+        ctx.location_clears = {}
+        out = [
+            *(_emit_site_hsts(site_ids, ctx) if listener.ssl_enabled else []),
+            *own_headers,
+            *_emit_response_headers(header_rules, site_ids, listener, db, ctx),
+            *timing,
+        ]
+        ctx.server_add_headers = [line for line in out if line.startswith("add_header")]
+        return out
 
     # Legacy ownership model: plaintext force-HTTPS rows are redirect-only.
     # They never proxy their default backend or evaluate routing rules; ACME
@@ -4499,6 +4384,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
             f"server_name  {name};",
             *before_certs,
             *lines,
+            *headers({listener.default_backend_id or 0}),
             *_force_https_redirect_locations(target),
             *listener_section_opts,
         ]))
@@ -4517,26 +4403,34 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     real_ip = _emit_server_real_ip(listener, rows, ctx, db)
     redirects = _emit_redirects(listener, db, ctx)
     rewrites = _emit_rewrites(listener, db, ctx)
+    pages = any(f"location = {_EP_PATH}" in line for line in [*lines, *redirects])
     if redirects or rewrites:
-        redirects = [*_emit_own_paths_guard(listener, db), *redirects]
+        redirects = [*_emit_own_paths_guard(listener, db, pages), *redirects]
     redirects = [*_emit_early_data_guard(listener), *redirects]
     ctx.cur_listener_rewrites = bool(rewrites)
     internal_patterns = _internal_route_patterns(listener, db) if rules else []
 
     # Page Protect endpoints — exact-match locations win over the
     # backend prefixes regardless of order, but emit them first for
-    # readability (they're the proxy's own paths).
-    endpoints = _emit_page_protect_locations(listener, db, ctx)
+    # readability (they're the proxy's own paths). Some repeat the headers of
+    # their server block.
+    page_protect: dict[tuple[str, ...], list[str]] = {}
+
+    def page_protect_locations() -> list[str]:
+        key = tuple(ctx.server_add_headers)
+        if key not in page_protect:
+            page_protect[key] = _emit_page_protect_locations(listener, db, ctx)
+        return page_protect[key]
+
     # CAPTCHA challenge/verify/service proxy — same internal-path class
     # as page protect; exact matches win over user regex locations and
     # `^~` keeps the service prefix ahead of them (use_backend ordering
     # parity).
-    endpoints += _emit_captcha_locations(listener, db, ctx)
+    endpoints = _emit_captcha_locations(listener, db, ctx)
     # ACME HTTP-01 — plain-HTTP listeners only (parity: SSL listeners
     # never served the challenge; the :80 companion server covers
     # force-https listeners).
-    if not listener.ssl_enabled:
-        endpoints += _emit_acme_locations()
+    acme = [] if listener.ssl_enabled else _emit_acme_locations()
     mcp_on = _mcp_gateway_enabled(db)
     # protocol=mcp listener → `default_backend mcp_gateway` parity: the whole
     # server proxies to mcp-gateway-rs.
@@ -4551,7 +4445,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
 
     default_backend = ctx.backends.get(listener.default_backend_id)
     repeated = [
-        *before_certs, *after_certs, *redirects, *endpoints,
+        *before_certs, *after_certs, *redirects, *page_protect_locations(), *endpoints, *acme,
         *(line for host, line in rewrites if not host),
     ]
     sites = _listener_sites(
@@ -4574,12 +4468,11 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     listener_section_opts = [
         line for line in listener_section_opts if _directive(line) != "server_name"
     ]
-    hsts_by_rule = listener.ssl_enabled and _listener_response_header_sets_hsts(listener, db)
-    proxied: dict[tuple[int, bool], tuple[str, list[str]]] = {}
+    proxied: dict[tuple, tuple[str, list[str]]] = {}
 
     def proxy(backend: Backend) -> tuple[str, list[str]]:
         """Location body and WebP locations of a backend, for any block."""
-        key = (backend.id, ctx.cur_listener_hsts_mixed)
+        key = (backend.id, *_site_location_lines(backend, ctx), *ctx.server_add_headers)
         if key not in proxied:
             proxied[key] = (
                 _location_proxy_body(backend, ctx, db),
@@ -4596,11 +4489,10 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         whole = next((route.rule for route in site.routes if not route.conds), None)
         backend = ctx.backends[whole.backend_id] if whole else default_backend
 
-        if hsts_by_rule:
-            hsts = ["# hsts: Strict-Transport-Security supplied by a response-header rule"]
-        else:
-            # Decides cur_listener_hsts_mixed, which the location bodies need.
-            hsts = _emit_site_hsts(backend, checked, ctx) if listener.ssl_enabled else []
+        default_id = backend.id if backend else 0
+        # Before the location bodies, which depend on them.
+        header_lines = headers({default_id, *(route.rule.backend_id for route in checked)})
+        own_locations = [*page_protect_locations(), *endpoints]
 
         guard = _emit_internal_path_guard(internal_patterns) if checked else []
         routing: list[str] = []
@@ -4631,14 +4523,15 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
             *before_certs,
             *(_static_cert_lines(cert_groups[site.cert_group][1]) if cert_groups else []),
             *after_certs,
-            *hsts,
+            *header_lines,
             *real_ip,
-            *_emit_mixed_hsts_routing(checked, ctx),
+            *_emit_site_routing(default_id, checked, ctx, bool(redirects or own_locations), pages),
             *redirects,
             *(line for host, line in rewrites if not host or rewrite_sites[host] is site),
             *guard,
             *routing,
-            *endpoints,
+            *own_locations,
+            *acme,
             *locations,
             *(line for extra in webp.values() for line in extra),
             *(listener_section_opts if is_default else _site_listener_options(listener_section_opts)),

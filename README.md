@@ -20,7 +20,7 @@ agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 - **Certificate management** — Let's Encrypt (HTTP-01 and DNS challenges for common providers), custom uploads, custom CA bundles, automatic renewal. DNS-01 reuses saved DNS accounts instead of retyping provider secrets.
 - **DNS management** — saved provider accounts list zones and edit live records (A, AAAA, CNAME, MX, TXT, and other types the provider supports). Add domain opens a domain that already exists at the provider, including one the zone list did not return. Account secrets are encrypted with `DNS_SECRETS_KEY`, or with `SECRET_KEY` when that is unset. Rotating the key that encrypted them makes the accounts unreadable until the credentials are entered again.
 - **Cipher suite baselines** (FIPS, FedRAMP, PCI, Modern, Custom)
-- **Per-site HSTS** on the Headers page, sent only over HTTPS
+- **Request and response headers** — set, add, or remove headers for all or some backends, with a condition builder. HSTS is part of the same list, with one entry for each policy, and is sent only over HTTPS
 
 ### Security
 - **WAF** — OWASP CRS-compatible rule engine in the policy agent: rule management, exceptions, per-path/method/content-type rules, snapshots and restore
@@ -39,7 +39,7 @@ agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 - **Caching** — Angie `proxy_cache` zones per backend (shared-memory keys, optional disk storage) driven by ordered cacheability rules, with on-demand purge
 - **Response compression** — Brotli, Zstandard, and Gzip via a native Rust module
 - **Image-to-WebP conversion** on the fly, negotiated from the `Accept` header
-- **Response transforms** — body rewriting, masking, and tokenization
+- **Response transforms** — hide personal data (stars, or tokens that turn back into the value), replace or insert text, with a live preview
 
 ### Operations
 - **Dashboards** — Angie metrics, WAF events, cache performance, with time-range selection

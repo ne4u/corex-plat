@@ -5,9 +5,11 @@ from sqlalchemy.orm import Session
 
 from ...schemas.redirects import (
     RedirectCreate,
+    RedirectReorder,
     RedirectResponse,
     RedirectUpdate,
     RewriteCreate,
+    RewriteReorder,
     RewriteResponse,
     RewriteUpdate,
 )
@@ -18,6 +20,8 @@ from ...services.redirects import (
     delete_rewrite,
     list_redirects,
     list_rewrites,
+    reorder_redirects,
+    reorder_rewrites,
     update_redirect,
     update_rewrite,
 )
@@ -27,7 +31,7 @@ router = APIRouter()
 
 
 @contextmanager
-def _bad_target_is_400():
+def _bad_value_is_400():
     try:
         yield
     except ValueError as exc:
@@ -50,11 +54,23 @@ def create_redirect_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    with _bad_target_is_400():
+    with _bad_value_is_400():
         obj = create_redirect(db, r_in)
     if not obj:
         raise HTTPException(status_code=404, detail="Custom error page not found")
     return obj
+
+
+@router.put("/redirects/reorder")
+def reorder_redirects_endpoint(
+    payload: RedirectReorder,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Set the order in which the redirects are checked."""
+    reorder_redirects(db, payload.ordered_ids)
+    return {"ok": True}
 
 
 @router.put("/redirects/{rid}", response_model=RedirectResponse)
@@ -65,7 +81,7 @@ def update_redirect_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    with _bad_target_is_400():
+    with _bad_value_is_400():
         obj = update_redirect(db, rid, r_in)
     if not obj:
         raise HTTPException(status_code=404, detail="Redirect or custom error page not found")
@@ -100,8 +116,20 @@ def create_rewrite_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    with _bad_target_is_400():
+    with _bad_value_is_400():
         return create_rewrite(db, r_in)
+
+
+@router.put("/rewrites/reorder")
+def reorder_rewrites_endpoint(
+    payload: RewriteReorder,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Set the order in which the rewrites are applied."""
+    reorder_rewrites(db, payload.ordered_ids)
+    return {"ok": True}
 
 
 @router.put("/rewrites/{rid}", response_model=RewriteResponse)
@@ -112,7 +140,7 @@ def update_rewrite_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    with _bad_target_is_400():
+    with _bad_value_is_400():
         obj = update_rewrite(db, rid, r_in)
     if not obj:
         raise HTTPException(status_code=404, detail="Rewrite not found")
