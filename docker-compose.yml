@@ -349,7 +349,7 @@ services:
 
   cap:
     container_name: cap
-    image: tiago2/cap:4.1.4
+    image: tiago2/cap:4.1.5
     # For production hardening, bind to 127.0.0.1 (e.g. "127.0.0.1:3001:3000")
     ports:
       - "3001:3000"
