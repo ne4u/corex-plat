@@ -9,7 +9,7 @@ export interface BadgeProps {
 }
 
 export function Badge({ children, variant = 'default', size = 'md', className }: BadgeProps) {
-  const baseClasses = 'inline-flex items-center justify-center rounded-full font-medium'
+  const baseClasses = 'inline-flex items-center justify-center font-medium'
 
   const variantClasses = {
     default: 'bg-muted text-secondary-foreground',
@@ -19,10 +19,11 @@ export function Badge({ children, variant = 'default', size = 'md', className }:
     info: 'bg-blue-500/20 text-blue-400',
   }
 
+  // Half the height of one line. With rounded-full, the corners would grow with each line of a longer text.
   const sizeClasses = {
-    sm: 'px-1.5 py-0.5 text-xs',
-    md: 'px-2 py-1 text-sm',
-    lg: 'px-3 py-1.5 text-base',
+    sm: 'rounded-[0.625rem] px-1.5 py-0.5 text-xs',
+    md: 'rounded-[0.875rem] px-2 py-1 text-sm',
+    lg: 'rounded-[1.125rem] px-3 py-1.5 text-base',
   }
 
   return (
