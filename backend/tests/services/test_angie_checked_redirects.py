@@ -6,10 +6,13 @@ before, was checked in the real image."""
 import re
 
 import pytest
+from app.core.config import get_settings
 from app.models.logging import CustomErrorPage
 from app.models.proxy import BackendRule
 from app.models.routing import Redirect
+from app.models.security import NetworkList
 from app.services import angie
+from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_rate_limit, make_server
 
 
@@ -158,6 +161,36 @@ def test_a_redirect_uses_the_proxy_protocol_where_no_header_is_used(db):
     assert found == [[PROXY], [CDN]]
 
 
+def _site(db, *backends, name="site", port=443, **fields):
+    """An HTTPS listener with the first backend, and a host for each other one."""
+    listener = make_listener(db, backend=backends[0], name=name, bind_port=port, ssl_enabled=True, **fields)
+    for backend in backends[1:]:
+        db.add(BackendRule(listener_id=listener.id, backend_id=backend.id, name=backend.name, priority=1,
+                           condition_type="host", operator="eq", value=f"{backend.name}.test", enabled=True))
+    db.flush()
+    return listener
+
+
+def _believed(db):
+    """The header with the visitor on the listener that only redirects, and who may send it."""
+    [(head, locations)] = _servers(db, "redirect")
+    assert "real_ip" not in str(locations)
+    return re.findall("real_ip_header  .*;", head), re.findall("set_real_ip_from  (.*);", head)
+
+
+EVERYBODY = ["0.0.0.0/0", "::/0"]
+
+
+@pytest.fixture
+def trusted(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "SECURITY_LISTS_DIR", str(tmp_path))
+    db.add(NetworkList(name="cdns"))
+    (tmp_path / "network").mkdir()
+    (tmp_path / "network" / "cdns.lst").write_text("192.0.2.0/24\n")
+    set_setting(db, "restore_client_ip_trusted_network_list", "cdns")
+    return ["192.0.2.0/24"]
+
+
 @pytest.mark.parametrize("own, proxy_protocol, expected", [
     ("cdn", True, CDN),
     ("plain", True, PROXY),
@@ -168,14 +201,61 @@ def test_a_redirect_uses_the_proxy_protocol_where_no_header_is_used(db):
 ])
 def test_a_listener_that_only_redirects_knows_the_visitor(db, own, proxy_protocol, expected):
     backends = {"cdn": _cdn(db), "plain": _backend(db, "plain")}
+    _site(db, backends["cdn"])
     listener = _https_only(db, backends.get(own))
     listener.proxy_protocol = proxy_protocol
     db.flush()
-    [(head, _)] = _servers(db, "redirect")
-    assert re.findall("real_ip_header  .*;", head) == [expected]
+    assert _believed(db)[0] == [expected]
+
+
+def test_a_redirect_does_not_believe_everybody_because_one_site_does(db):
+    """A client could send another address each time, and get past all bans and limits."""
+    _site(db, _backend(db), _cdn(db))
+    _https_only(db)
+    assert _believed(db) == ([], [])
+
+
+def test_a_redirect_believes_the_trusted_networks_for_one_site(db, trusted):
+    _site(db, _backend(db), _cdn(db))
+    _https_only(db)
+    assert _believed(db) == ([CDN], trusted)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_redirect_to_sites_of_several_cdns_uses_the_header_of_all(db, request, listed):
+    """One CDN may pass on the header of the other as the visitor wrote it."""
+    networks = request.getfixturevalue("trusted") if listed else EVERYBODY
+    _site(db, _cdn(db), _backend(db, "other", restore_client_ip=True, client_ip_header="True-Client-IP"))
+    _https_only(db)
+    assert _believed(db) == (["real_ip_header  X-Forwarded-For;"], networks)
+
+
+def test_a_redirect_only_asks_the_sites_it_leads_to(db, trusted):
+    _site(db, _backend(db))
+    _site(db, _cdn(db), name="elsewhere", port=8443)
+    _cdn(db, "unused")
+    _https_only(db)
+    assert _believed(db) == ([], [])
+
+
+@pytest.mark.parametrize("address, sites, expected", [
+    ("192.0.2.1", {"192.0.2.1": "plain", "0.0.0.0": "cdn"}, []),
+    ("192.0.2.1", {"192.0.2.1": "cdn", "0.0.0.0": "plain"}, [CDN]),
+    ("192.0.2.1", {"0.0.0.0": "cdn"}, [CDN]),
+    ("192.0.2.1", {"192.0.2.2": "cdn"}, []),
+    # From all addresses, visitors get to each of them.
+    ("0.0.0.0", {"192.0.2.1": "cdn", "0.0.0.0": "plain"}, [CDN]),
+    ("0.0.0.0", {"::": "cdn"}, []),
+])
+def test_a_redirect_leads_to_the_sites_at_its_address(db, trusted, address, sites, expected):
+    backends = {"cdn": _cdn(db), "plain": _backend(db, "plain")}
+    for idx, (at, kind) in enumerate(sites.items()):
+        _site(db, backends[kind], name=f"site{idx}", bind_address=at)
+    _https_only(db, bind_address=address)
+    assert _believed(db)[0] == expected
 
 
 def test_no_header_is_believed_if_no_backend_uses_one(db):
-    _https_only(db, _backend(db))
-    [(head, locations)] = _servers(db, "redirect")
-    assert "real_ip" not in head + str(locations)
+    _site(db, _backend(db))
+    _https_only(db, _backend(db, "own"))
+    assert _believed(db) == ([], [])

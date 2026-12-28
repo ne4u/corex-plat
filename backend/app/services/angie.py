@@ -82,6 +82,7 @@ from app.services.listener_validation import (
     is_canonical_force_https,
     is_legacy_force_https,
     is_tcp_listener,
+    legacy_redirect_listeners,
     normalize_bind_address,
     redirect_target,
     shares_wildcard_socket,
@@ -1813,7 +1814,7 @@ def _emit_visitor_scheme(db: Session) -> str:
     ])
 
 
-def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
+def _emit_real_ip(backend: Backend, db: Session, header: str | None = None) -> list[str]:
     """CDN restore_client_ip → real_ip module.
 
     HAProxy read the FIRST XFF entry (req.hdr_ip(hdr,1)); nginx's
@@ -1825,7 +1826,7 @@ def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
     matching the ungated set-src exposure documented in the UI."""
     if not getattr(backend, "restore_client_ip", False):
         return []
-    hdr = _safe_token(getattr(backend, "client_ip_header", None) or "X-Forwarded-For")
+    hdr = _safe_token(header or getattr(backend, "client_ip_header", None) or "X-Forwarded-For")
     networks, comments = _trusted_networks(db)
     out = [
         f"real_ip_header  {hdr};",
@@ -2923,6 +2924,27 @@ def _first_real_ip(backends: Iterable[Backend | None], db: Session) -> list[str]
     does it. No backend gets a redirected request, but the visitors of a CDN
     must not share one rate limit."""
     return next(filter(None, (_emit_real_ip(b, db) for b in backends if b)), [])
+
+
+def _real_ip_of_sites(listeners: list[Listener], ctx: _GenCtx, db: Session) -> list[str]:
+    """How a listener that only leads to these ones restores the address of the
+    visitor. It must not believe more than their sites do, as rules and limits
+    go by that address."""
+    from app.models.proxy import BackendRule
+
+    ids = {listener.id for listener in listeners}
+    backend_ids = {listener.default_backend_id for listener in listeners} | {
+        rule.backend_id for rule in db.query(BackendRule).filter(
+            BackendRule.listener_id.in_(ids), BackendRule.enabled.is_(True))}
+    backends = [ctx.backends[i] for i in sorted(backend_ids - {None}) if i in ctx.backends]
+    restoring = [b for b in backends if b.restore_client_ip]
+    # Without a list of trusted networks, a backend that restores it believes everybody.
+    if not restoring or (len(restoring) < len(backends) and not _trusted_networks(db)[0]):
+        return []
+    # Only one header can be used here. CDNs add the visitor to X-Forwarded-For,
+    # but may pass on what a visitor writes in the header of another CDN.
+    names = {(b.client_ip_header or "X-Forwarded-For").lower() for b in restoring}
+    return _emit_real_ip(restoring[0], db, None if len(names) == 1 else "X-Forwarded-For")
 
 
 def _emit_redirect_locations(
@@ -4421,7 +4443,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
             *lines,
             *headers({listener.default_backend_id or 0}),
             # It often has no backend: those of the sites that it leads to know.
-            *(real_ip or _first_real_ip(ctx.backends.values(), db)),
+            *(real_ip or _real_ip_of_sites(legacy_redirect_listeners(listener, all_listeners), ctx, db)),
             *_emit_acme_locations(),
             _block("location /", _checked_redirect_body(
                 _TO_HTTPS, _redirect_with_status(301, target, error_pages), ctx)),

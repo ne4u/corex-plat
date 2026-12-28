@@ -85,6 +85,20 @@ def inferred_legacy_target_port(listener: Any, listeners: Iterable[Any]) -> int:
     return int(tls[0].bind_port) if len(tls) == 1 else 443
 
 
+def legacy_redirect_listeners(listener: Any, listeners: Iterable[Any]) -> list[Any]:
+    """The HTTPS listeners that a legacy plaintext redirect listener leads to."""
+    listeners = list(listeners)
+    addr, port = normalize_bind_address(listener.bind_address), inferred_legacy_target_port(listener, listeners)
+    found = {
+        address: lsn for lsn in listeners for address, lsn_port in [bind_key(lsn)]
+        if lsn.enabled and lsn.ssl_enabled and not is_tcp_listener(lsn)
+        and lsn_port == port and _overlap(address, addr)
+    }
+    # A listener for all addresses only gets what the one for this address does
+    # not. But from all addresses, visitors get to each of them.
+    return [found[addr]] if addr in found and addr not in _WILDCARDS else list(found.values())
+
+
 def redirect_target(host_var: str, port: int) -> str:
     suffix = "" if int(port) == 443 else f":{int(port)}"
     return f"https://{host_var}{suffix}$request_uri"
