@@ -4902,6 +4902,27 @@
       "waiting_other": "{{count}} waiting",
       "lastError": "The last alert could not be sent: {{error}}. It is tried again.",
       "adminOnly": "Only administrators can change alerts."
+    },
+    "selection": {
+      "one": "Select {{name}}",
+      "group": "Select all assets of {{name}}",
+      "all": "Select all assets shown",
+      "actions": "Actions for the selected assets",
+      "count_one": "{{count}} asset selected",
+      "count_other": "{{count}} assets selected",
+      "ignore": "Ignore ({{number}})",
+      "stopIgnoring": "Stop ignoring ({{number}})",
+      "clear": "Clear selection",
+      "confirmIgnore_one": "Ignore {{count}} asset? It stays in the inventory, but is no longer checked for changes, raises no alerts and is left out of recommended policies.",
+      "confirmIgnore_other": "Ignore {{count}} assets? They stay in the inventory, but are no longer checked for changes, raise no alerts and are left out of recommended policies.",
+      "alarming_one": "{{count}} asset has a change that nobody approved, or a high or critical risk. Look at it first.",
+      "alarming_other": "{{count}} assets have a change that nobody approved, or a high or critical risk. Look at them first.",
+      "confirmStopIgnoring_one": "Stop ignoring {{count}} asset? It is checked for changes again and can raise alerts.",
+      "confirmStopIgnoring_other": "Stop ignoring {{count}} assets? They are checked for changes again and can raise alerts.",
+      "ignored_one": "{{count}} asset is ignored now",
+      "ignored_other": "{{count}} assets are ignored now",
+      "monitored_one": "{{count}} asset is monitored again",
+      "monitored_other": "{{count}} assets are monitored again"
     }
   },
   "toaster": {

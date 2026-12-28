@@ -1,9 +1,9 @@
 /// <reference types="vitest/globals" />
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { vi } from 'vitest'
+import { MockInstance, vi } from 'vitest'
 import PageProtect from '../PageProtect'
 import Toaster from '../../components/Toaster'
 import { NotificationProvider } from '../../contexts/NotificationProvider'
@@ -47,6 +47,7 @@ vi.mock('../../services/api', () => ({
       check: vi.fn(() => Promise.resolve({ data: {} })),
       approve: vi.fn(() => Promise.resolve({ data: {} })),
       approveMany: vi.fn(() => Promise.resolve({ data: { approved: 0, skipped: 0 } })),
+      ignoreMany: vi.fn(),
       changes: vi.fn(),
       pages: vi.fn(() => Promise.resolve({ data: [] })),
       checkAll: vi.fn(() => Promise.resolve({ data: {} })),
@@ -572,6 +573,79 @@ describe('PageProtect inventory grouping', () => {
     await user.selectOptions(screen.getByLabelText('Filter by type'), 'font')
     expect(screen.getByText('No assets match these filters')).toBeInTheDocument()
     expect(screen.getByText('0 of 4 assets')).toBeInTheDocument()
+  })
+
+  describe('with several selected', () => {
+    let confirm: MockInstance<typeof window.confirm>
+    const box = (name: string) => screen.getByRole('checkbox', { name })
+    const buttons = () => within(screen.getByRole('toolbar')).getAllByRole('button').map(b => b.textContent)
+
+    beforeEach(() => {
+      confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+      vi.mocked(pageProtect.scripts.ignoreMany).mockReset()
+      vi.mocked(pageProtect.scripts.ignoreMany).mockImplementation(ids => Promise.resolve({ data: { updated: ids.length, skipped: 0 } }) as never)
+    })
+    afterEach(() => confirm.mockRestore())
+
+    it('ignores a whole group and says what should be looked at first', async () => {
+      const user = await openInventory()
+      expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+      await user.click(box('Select cart.js'))
+      expect(box('Select all assets of shop.example.com')).toBePartiallyChecked()
+      await user.click(box('Select all assets of shop.example.com'))
+      expect(box('Select evil.js')).toBeChecked()
+      expect(screen.getByText('2 assets selected')).toBeInTheDocument()
+
+      confirm.mockReturnValueOnce(false)
+      await user.click(screen.getByRole('button', { name: 'Ignore (2)' }))
+      expect(confirm.mock.lastCall?.[0]).toMatch(/^Ignore 2 assets\?.*left out of recommended policies\.\n\n1 asset has a change.*Look at it first\.$/)
+      expect(pageProtect.scripts.ignoreMany).not.toHaveBeenCalled()
+
+      vi.mocked(pageProtect.scripts.list).mockClear()
+      await user.click(screen.getByRole('button', { name: 'Ignore (2)' }))
+      expect(pageProtect.scripts.ignoreMany).toHaveBeenCalledExactlyOnceWith([1, 3], true)
+      expect(await screen.findByText('2 assets are ignored now')).toBeInTheDocument()
+      expect(pageProtect.scripts.list).toHaveBeenCalled()
+      expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+    })
+
+    it('leaves those alone that are already as asked for', async () => {
+      const user = await openInventory()
+      await user.click(box('Select all assets shown'))
+      expect(buttons()).toEqual(['Ignore (3)', 'Stop ignoring (1)', 'Clear selection'])
+      await user.click(screen.getByRole('button', { name: 'Stop ignoring (1)' }))
+      expect(pageProtect.scripts.ignoreMany).toHaveBeenCalledExactlyOnceWith([4], false)
+      expect(await screen.findByText('1 asset is monitored again')).toBeInTheDocument()
+    })
+
+    it('does not touch what a filter hides', async () => {
+      const user = await openInventory()
+      await user.click(box('Select all assets shown'))
+      await user.selectOptions(screen.getByLabelText('Filter by risk'), 'critical')
+      expect(buttons()).toEqual(['Ignore (1)', 'Clear selection'])
+      await user.click(screen.getByRole('button', { name: 'Ignore (1)' }))
+      expect(pageProtect.scripts.ignoreMany).toHaveBeenCalledExactlyOnceWith([3], true)
+    })
+
+    it('counts an asset of two groups once', async () => {
+      const user = await openInventory()
+      await user.click(screen.getByRole('button', { name: 'Backend' }))
+      await user.click(box('Select all assets of shop'))
+      expect(screen.getAllByRole('checkbox', { name: 'Select shared.js' }).map(b => (b as HTMLInputElement).checked)).toEqual([true, true])
+      expect(screen.getByText('2 assets selected')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Clear selection' }))
+      expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+    })
+
+    it('keeps the selection if it fails', async () => {
+      vi.mocked(pageProtect.scripts.ignoreMany).mockReset()
+      vi.mocked(pageProtect.scripts.ignoreMany).mockRejectedValue('no connection')
+      const user = await openInventory()
+      await user.click(box('Select cart.js'))
+      await user.click(screen.getByRole('button', { name: 'Ignore (1)' }))
+      expect(await screen.findByText('no connection')).toBeInTheDocument()
+      expect(box('Select cart.js')).toBeChecked()
+    })
   })
 
   it('offers no check or review for an ignored asset', async () => {

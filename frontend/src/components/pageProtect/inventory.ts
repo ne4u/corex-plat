@@ -48,6 +48,15 @@ export function hasChange(s: PageProtectScript): boolean {
   return !s.ignored && (s.hash_changed || s.client_hash_mismatch)
 }
 
+export function hasHighRisk(s: PageProtectScript): boolean {
+  return !s.ignored && ['high', 'critical'].includes(s.analysis_risk_level ?? '')
+}
+
+/** Nobody should ignore it without having seen it. */
+export function needsLook(s: PageProtectScript): boolean {
+  return hasChange(s) || hasHighRisk(s)
+}
+
 /** Resource types whose pages are recorded: they run code, or show a page of their own inside yours. */
 export const TYPES_WITH_PAGES = ['script', 'frame', 'object']
 
@@ -87,7 +96,7 @@ export function matchesFilters(s: PageProtectScript, f: InventoryFilters): boole
   if (f.status === 'ignored' && !s.ignored) return false
   if (f.category && s.analysis_category !== f.category) return false
   if (f.risk === 'unanalyzed') return !s.analysis_risk_level
-  if (f.risk === 'elevated') return !s.ignored && ['high', 'critical'].includes(s.analysis_risk_level ?? '')
+  if (f.risk === 'elevated') return hasHighRisk(s)
   return !f.risk || s.analysis_risk_level === f.risk
 }
 

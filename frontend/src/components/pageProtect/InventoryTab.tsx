@@ -9,13 +9,14 @@ import { Button, IconButton, SegmentedControl } from '../ui'
 import AssetModal from './AssetModal'
 import { AnalysisDetailModal } from './ScriptAnalysis'
 import { ANALYSIS_CATEGORIES, RISK_LEVELS } from './analysisTypes'
+import { SelectionBar } from './InventorySelection'
 import { InventoryTable } from './InventoryTable'
 import VariantsModal from './VariantsModal'
 import { TabHeader } from './layout'
 import { useUrlParam } from './useUrlParam'
 import {
   GROUP_MODES, GroupMode, PageProtectScript, RESOURCE_TYPES, ScriptSortKey, SortDir, groupKey, groupScripts,
-  hasChange, isNew, matchesFilters, resourceTypeKey, sortScripts,
+  hasChange, isNew, matchesFilters, needsLook, resourceTypeKey, sortScripts,
 } from './inventory'
 
 interface PageProtectAssetContent {
@@ -23,6 +24,9 @@ interface PageProtectAssetContent {
   content: string | null
   source: 'client' | 'server'
 }
+
+/** As many as the server takes in one request. */
+const MAX_IDS = 5000
 
 const GROUP_MODE_KEY = 'corex_page_protect_group_by'
 const GROUP_MODE_LABELS: Record<GroupMode, string> = {
@@ -51,6 +55,8 @@ export default function InventoryTab({ analysisEnabled }: { analysisEnabled: boo
   /** By ID, so that the dialog shows the asset as it is after a reload. */
   const [openId, setOpenId] = useState<number | null>(null)
   const [approving, setApproving] = useState(false)
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [ignoring, setIgnoring] = useState(false)
   const [consolidating, setConsolidating] = useState(false)
   const [checking, setChecking] = useState(false)
   const [showAddForm, setShowAddForm] = useState(false)
@@ -203,6 +209,45 @@ export default function InventoryTab({ analysisEnabled }: { analysisEnabled: boo
       reload()
     } catch (err) {
       fail(err)
+    }
+  }
+
+  // What a filter hides is left alone, even if it was selected before.
+  const picked = filtered.filter(s => selected.has(s.id))
+
+  const select = (scripts: PageProtectScript[], on: boolean) => {
+    setSelected(prev => {
+      const next = new Set(prev)
+      for (const { id } of scripts) {
+        if (on) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  }
+
+  const ignorePicked = async (ignored: boolean) => {
+    const affected = picked.filter(s => s.ignored !== ignored)
+    const alarming = affected.filter(needsLook).length
+    const message = !ignored
+      ? t('pages:pageProtect.selection.confirmStopIgnoring', { count: affected.length })
+      : t('pages:pageProtect.selection.confirmIgnore', { count: affected.length })
+        + (alarming ? `\n\n${t('pages:pageProtect.selection.alarming', { count: alarming })}` : '')
+    if (!window.confirm(message)) return
+    setIgnoring(true)
+    try {
+      let done = 0
+      for (let i = 0; i < affected.length; i += MAX_IDS) {
+        const r = await pageProtect.scripts.ignoreMany(affected.slice(i, i + MAX_IDS).map(s => s.id), ignored)
+        done += r.data.updated
+      }
+      succeed(t(`pages:pageProtect.selection.${ignored ? 'ignored' : 'monitored'}`, { count: done }))
+      setSelected(new Set())
+    } catch (err) {
+      fail(err)
+    } finally {
+      setIgnoring(false)
+      reload()
     }
   }
 
@@ -394,6 +439,7 @@ export default function InventoryTab({ analysisEnabled }: { analysisEnabled: boo
         onSort={toggleSort}
         analysisEnabled={analysisEnabled}
         analyzingId={analyzingId}
+        selection={{ selected, onSelect: select }}
         emptyText={
           scripts.length > 0
             ? t('pages:pageProtect.scripts.noMatches')
@@ -409,6 +455,9 @@ export default function InventoryTab({ analysisEnabled }: { analysisEnabled: boo
         onShowVariants={setVariantsScript}
         onShowAnalysis={setDetailScript}
       />
+      {picked.length > 0 && (
+        <SelectionBar scripts={picked} busy={ignoring} onIgnore={ignorePicked} onClear={() => setSelected(new Set())} />
+      )}
       {openScript && <AssetModal key={openScript.id} script={openScript} onClose={() => setOpenId(null)} onChanged={reload} />}
       <VariantsModal
         scriptId={variantsScript?.id ?? null}

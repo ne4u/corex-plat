@@ -279,7 +279,9 @@ families:
 - Scripts: `list_page_protect_scripts`, `create_page_protect_script`,
   `update_page_protect_script`, `delete_page_protect_script`,
   `get_page_protect_script_content`, `check_page_protect_script`,
-  `check_all_page_protect_scripts`, `reset_page_protect_script_hash`.
+  `check_all_page_protect_scripts`, `reset_page_protect_script_hash`,
+  `ignore_page_protect_scripts` (several at once, `ignored: false` to stop; ignored ones are not
+  checked, raise no alerts and are left out of recommended CSP policies).
 - Review: scripts, frames and plugins nobody has seen before have `review_status` `new`
   (filter `list_page_protect_scripts` by it). `approve_page_protect_script` approves a new
   or changed one with the content it has now: pass the `hash` you looked at (a must for a change).

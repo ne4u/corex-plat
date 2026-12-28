@@ -236,6 +236,24 @@ def test_update_script_ignored(client, db):
     assert data["ignored"] is True
 
 
+def test_ignoring_many_at_once(client, db):
+    rows = [make_page_protect_script(db, url=f"https://cdn.example.com/{n}.js", ignored=n == 2) for n in range(4)]
+    rows[1].ignored = None  # as in rows of an older version
+    db.commit()
+    url = "/api/v1/page-protect/scripts/ignore"
+
+    def ignored():
+        return sorted(s["url"][-4] for s in client.get("/api/v1/page-protect/scripts?ignored=true").json())
+
+    first = [s.id for s in rows[:3]]
+    # Twice the same one, and one that is gone by now.
+    assert client.post(url, json={"ids": [*first, first[0], 99999]}).json() == {"updated": 2, "skipped": 2}
+    assert ignored() == ["0", "1", "2"]
+    assert client.post(url, json={"ids": [rows[0].id, rows[3].id], "ignored": False}).json() == {"updated": 1, "skipped": 1}
+    assert ignored() == ["1", "2"]
+    assert client.post(url, json={"ids": []}).status_code == 422
+
+
 def test_list_scripts_filter_ignored(client, db):
     make_page_protect_script(db, url="https://cdn1.example.com/a.js", ignored=False)
     make_page_protect_script(db, url="https://cdn2.example.com/b.js", ignored=True)

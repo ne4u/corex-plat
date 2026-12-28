@@ -164,6 +164,16 @@ class PageProtectApproveManyResponse(BaseModel):
     skipped: int  # not waiting for a review any more, or with a change to look at first
 
 
+class PageProtectIgnoreManyRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=5000)
+    ignored: bool = True  # False: stop ignoring them
+
+
+class PageProtectIgnoreManyResponse(BaseModel):
+    updated: int
+    skipped: int  # already as asked for, or not in the inventory any more
+
+
 class PageProtectScriptPageResponse(BaseModel):
     page: str
     sensitive: bool = False
@@ -574,6 +584,8 @@ __all__ = [
     "PageProtectExclusionTestRequest",
     "PageProtectExclusionTestResponse",
     "PageProtectExclusionUpdate",
+    "PageProtectIgnoreManyRequest",
+    "PageProtectIgnoreManyResponse",
     "PageProtectPolicyBase",
     "PageProtectPolicyCreate",
     "PageProtectPolicyResponse",

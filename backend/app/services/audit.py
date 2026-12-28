@@ -218,6 +218,7 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     # --- Page protect observational data (not emitted by HAProxy/Varnish) ---
     ("POST", r"^/page-protect/scripts$"),
     ("POST", r"^/page-protect/scripts/approve$"),
+    ("POST", r"^/page-protect/scripts/ignore$"),
     ("PUT", r"^/page-protect/scripts/\d+$"),
     ("DELETE", r"^/page-protect/scripts/\d+$"),
     ("POST", r"^/page-protect/scripts/\d+/approve$"),

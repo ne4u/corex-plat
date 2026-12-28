@@ -319,6 +319,28 @@ def approve_page_protect_scripts(
     return PageProtectApproveManyResponse(approved=approved, skipped=len(ids) - approved)
 
 
+@router.post("/page-protect/scripts/ignore", response_model=PageProtectIgnoreManyResponse)
+def ignore_page_protect_scripts(
+    body: PageProtectIgnoreManyRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Ignore several assets at once, or stop ignoring them (``ignored`` false).
+
+    Ignored assets stay in the inventory, but are not checked for changes and raise no alerts.
+    """
+    ids = set(body.ids)
+    row = PageProtectScript
+    updated = (
+        db.query(row)
+        .filter(row.id.in_(ids), row.ignored.isnot(True) if body.ignored else row.ignored.is_(True))
+        .update({row.ignored: body.ignored}, synchronize_session=False)
+    )
+    db.commit()
+    return PageProtectIgnoreManyResponse(updated=updated, skipped=len(ids) - updated)
+
+
 @router.post("/page-protect/scripts/{sid}/approve", response_model=PageProtectScriptResponse)
 def approve_page_protect_script(
     sid: int,
