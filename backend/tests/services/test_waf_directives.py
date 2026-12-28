@@ -233,12 +233,25 @@ def test_the_path_of_a_policy_is_for_its_own_signatures(db):
     make_waf_rule(db, name="a", path_pattern="/api", sec_rules='SecRule ARGS "@rx a" "id:100001,deny"', **more)
     make_waf_rule(db, name="b", sec_rules='SecRule ARGS "@rx b" "id:100002,deny"', **more)
     lines = _listener_cfg(db, listener.id).splitlines()
-    start = next(i for i, line in enumerate(lines) if "id:989030" in line)
+    start = next(i for i, line in enumerate(lines) if "id:9850030" in line)
     skipped = lines[start : lines.index('SecMarker "COREX-END-3"')]
     # A rule skips only those of its own phase.
     assert [f"phase:{n},pass,nolog,skipAfter:COREX-END-3" in "\n".join(skipped) for n in range(1, 6)] == [True] * 5
     assert any("id:100001" in line for line in skipped)
     assert not any("id:100002" in line for line in skipped)
+
+
+def test_many_policies_with_a_path_have_ids_of_their_own(db):
+    listener = make_listener(db, backend=make_backend(db))
+    for i in range(120):
+        own = f'SecRule ARGS "@rx a" "id:{100001 + i},deny"'
+        make_waf_rule(db, name=f"p{i}", listener_id=listener.id, rule_set="custom", path_pattern=f"/p{i}", sec_rules=own)
+    # The IDs of these come after one another in the same range.
+    make_waf_rule(db, name="methods", listener_id=listener.id, rule_set="custom", http_methods="PUT")
+    for i in range(20):
+        make_waf_exception(db, name=f"e{i}", rule_id="1", condition_variable="ARGS:a", condition_value="1")
+    ids = re.findall(r"\bid:(\d+)", _listener_cfg(db, listener.id))
+    assert len(ids) == len(set(ids)) > 120 * 7
 
 
 @pytest.mark.parametrize("end", ["\\", "\\\n", " \\ \n\n"])

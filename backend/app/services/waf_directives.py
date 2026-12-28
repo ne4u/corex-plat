@@ -100,7 +100,8 @@ def _only_for(rules: list[WafRule], signatures: list[str], number: int) -> list[
     for path in (path.replace("+", " ") for path in paths):
         others = [f"!@beginsWith {path}"] + ([f"!@streq {path[:-1]}"] if path.endswith("/") else [])
         links += [(f'REQUEST_FILENAME "{o}"', "t:none,t:urlDecodeUni,t:normalizePath,t:lowercase") for o in others]
-    first, outside, end = 989000 + number * 10, f"corex_outside_{number}", f"COREX-END-{number}"
+    # After those of the virtual patches, so there is room for any number.
+    first, outside, end = vpatch.RULE_ID_MAX + 1 + number * 10, f"corex_outside_{number}", f"COREX-END-{number}"
     return [
         f"# Only for paths that start with {' or '.join(paths)}",
         *_chain(f"id:{first},phase:1,pass,nolog", links, f"setvar:tx.{outside}=1"),
