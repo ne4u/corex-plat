@@ -882,8 +882,12 @@ export const captcha = {
   },
   assets: {
     info: () => api.get('/captcha/cap-assets'),
+    /** Makes Cap download the widget files and serve them itself. */
+    enable: () => api.post('/captcha/cap-assets/enable'),
     validate: (data: Record<string, unknown>) => api.post('/captcha/validate-assets', data),
   },
+  /** Asks the provider whether it knows the keys. What is left out is taken from the saved settings. */
+  check: (data: { provider: string; site_key?: string; secret?: string }) => api.post('/captcha/check', data),
   stats: {
     list: (params?: Record<string, unknown>) => api.get('/captcha/stats', { params }),
     timeseries: (ruleType: string, ruleId: number, hours?: number) =>
@@ -896,6 +900,8 @@ export const captcha = {
     get: (siteKey: string, chartDuration?: string) =>
       api.get(`/captcha/keys/${siteKey}`, { params: chartDuration ? { chart_duration: chartDuration } : {} }),
     updateConfig: (siteKey: string, data: Record<string, unknown>) => api.put(`/captcha/keys/${siteKey}/config`, data),
+    /** Challenges are made with this key from now on. Fails with 409 if that takes a new secret. */
+    use: (siteKey: string, newSecret = false) => api.post(`/captcha/keys/${siteKey}/use`, { new_secret: newSecret }),
     rotateSecret: (siteKey: string) => api.post(`/captcha/keys/${siteKey}/rotate-secret`),
     delete: (siteKey: string) => api.delete(`/captcha/keys/${siteKey}`),
   },

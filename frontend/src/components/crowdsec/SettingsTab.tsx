@@ -1,10 +1,10 @@
 import { FormEvent, ReactNode, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CheckCircle2, XCircle } from 'lucide-react'
 import type { CrowdsecSettings } from '../../lib/crowdsec'
 import { crowdsec, getErrorDetail } from '../../services/api'
 import { SaveBar } from '../apiArmor/shared'
 import { Field } from '../businessLogic/fields'
+import TestButton from '../TestButton'
 import { Button } from '../ui'
 
 const SCOPES = ['ip', 'range'] as const
@@ -79,37 +79,7 @@ function KeyField({ label, saved, value, onChange, children }: { label: string; 
   )
 }
 
-/** Tries what is in the form, saved or not, and says how it went next to the button. */
-function TestButton({ label, request, done }: { label: string; request: () => Promise<{ data: { ok: boolean; reason?: string; error?: string } }>; done: string }) {
-  const { t } = useTranslation(['pages', 'common'])
-  const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<{ ok: boolean; text: string; detail?: string } | null>(null)
-  const test = async () => {
-    setBusy(true)
-    setResult(null)
-    try {
-      const { data: { ok, reason = '', error } } = await request()
-      const known = REASONS.includes(reason)
-      setResult(ok ? { ok, text: done } : { ok, text: known ? t(`pages:crowdsec.problems.${reason}`) : error ?? '', detail: known ? error : undefined })
-    } catch (err) {
-      setResult({ ok: false, text: getErrorDetail(err, t('common:errors.requestFailed')) })
-    } finally {
-      setBusy(false)
-    }
-  }
-  const Icon = result?.ok ? CheckCircle2 : XCircle
-  return (
-    <div className="flex flex-wrap items-start gap-3">
-      <Button size="sm" variant="secondary" disabled={busy} onClick={() => void test()}>{busy ? t('pages:crowdsec.settings.testing') : label}</Button>
-      {result && (
-        <div role={result.ok ? 'status' : 'alert'} className={`flex min-w-0 flex-1 items-start gap-1.5 py-1 text-sm ${result.ok ? 'text-green-400' : 'text-red-400'}`}>
-          <Icon className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{result.text}{result.detail && <span dir="ltr" className="block font-mono text-xs opacity-80 [overflow-wrap:anywhere]">{result.detail}</span>}</span>
-        </div>
-      )}
-    </div>
-  )
-}
+type Answer = Promise<{ data: { ok: boolean; reason?: string; error?: string } }>
 
 /** Starts anew with other settings: give it a key that changes with them. */
 export default function SettingsTab({ saved, onSave }: { saved: CrowdsecSettings; onSave: (change: Record<string, unknown>) => Promise<unknown> }) {
@@ -124,6 +94,12 @@ export default function SettingsTab({ saved, onSave }: { saved: CrowdsecSettings
   const url = plain(withScheme(draft.url))
   // The saved key is only sent to the saved address.
   const elsewhere = saved.api_key_configured && !!url && url !== plain(saved.lapi_url)
+
+  const tried = async (request: Answer, done: string) => {
+    const { data: { ok, reason = '', error: detail } } = await request
+    if (ok) return { ok, text: done }
+    return REASONS.includes(reason) ? { ok, text: t(`pages:crowdsec.problems.${reason}`), detail } : { ok, text: detail ?? '' }
+  }
 
   const problem = () => {
     if (draft.enabled && !draft.url.trim()) return 'url'
@@ -180,8 +156,7 @@ export default function SettingsTab({ saved, onSave }: { saved: CrowdsecSettings
         </fieldset>
         <TestButton
           label={t('pages:crowdsec.settings.test')}
-          done={t('pages:crowdsec.settings.testOk')}
-          request={() => crowdsec.test({ lapi_url: withScheme(draft.url), tls_verify: draft.tls, ...(draft.key && { api_key: draft.key }) })}
+          test={() => tried(crowdsec.test({ lapi_url: withScheme(draft.url), tls_verify: draft.tls, ...(draft.key && { api_key: draft.key }) }), t('pages:crowdsec.settings.testOk'))}
         />
       </Card>
 
@@ -194,8 +169,7 @@ export default function SettingsTab({ saved, onSave }: { saved: CrowdsecSettings
         </div>
         <TestButton
           label={t('pages:crowdsec.reputation.test')}
-          done={t('pages:crowdsec.reputation.testOk')}
-          request={() => crowdsec.testCti(draft.ctiKey ? { cti_api_key: draft.ctiKey } : {})}
+          test={() => tried(crowdsec.testCti(draft.ctiKey ? { cti_api_key: draft.ctiKey } : {}), t('pages:crowdsec.reputation.testOk'))}
         />
       </Card>
 
