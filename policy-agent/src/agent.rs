@@ -5310,6 +5310,41 @@ mod tests {
         assert!(!e["detail"].to_string().contains("my-secret"));
     }
 
+    /// A WAF whose signatures cannot be read must not look like no WAF: that let
+    /// every request through, and Apply said that all went well.
+    #[tokio::test]
+    async fn a_waf_that_does_not_load_lets_nothing_through() {
+        let bundle = |profiles: serde_json::Value| -> PolicyBundle {
+            serde_json::from_value(json!({"waf_default_profile": "default", "waf_profiles": profiles})).unwrap()
+        };
+        let good = json!({"directives": "SecRuleEngine On\nSecRule ARGS \"@contains evil\" \"id:1,phase:2,deny,status:403\""});
+        let broken = json!({"directives": "SecRuleEngine On\nSecRule ARG \"@contains evil\" \"id:1,phase:2,deny,status:403\""});
+        let missing = json!({"conf_path": "/nonexistent/waf.conf"});
+        let ask = golden_req("default", &json!("/x?q=evil"));
+
+        // From the start, such as after the files of the CRS are gone.
+        for bad in [&broken, &missing] {
+            let agent = PolicyAgent::new(bundle(json!({"default": bad})), None).unwrap();
+            let v = agent.handle(&ask).await;
+            assert_eq!((v.action.as_str(), v.status), ("deny", Some(500)), "{bad}");
+        }
+        let agent = PolicyAgent::new(bundle(json!({})), None).unwrap();
+        assert_eq!(agent.handle(&ask).await.action, "allow", "without a WAF");
+
+        // A new configuration with one is refused, and the old one goes on.
+        for bad in [&broken, &missing] {
+            for old in [json!({}), json!({"default": good})] {
+                let agent = PolicyAgent::new(bundle(old.clone()), None).unwrap();
+                let before = agent.handle(&ask).await.action;
+                for new in [json!({"default": bad}), json!({"default": good, "listener_2": bad})] {
+                    let refused = agent.reload(bundle(new.clone())).unwrap_err().to_string();
+                    assert!(refused.contains("profile"), "{refused}");
+                    assert_eq!(agent.handle(&ask).await.action, before, "{old} -> {new}");
+                }
+            }
+        }
+    }
+
     /// The first condition of a signature can match an innocent field, or every
     /// header there is. The log names the one that a later condition is about.
     #[tokio::test]
@@ -5380,7 +5415,7 @@ mod tests {
                     req.headers.insert(name.into(), vec![value.into()]);
                 }
             }
-            req.body = body.as_bytes().to_vec().into();
+            req.body = body.as_bytes().to_vec();
             assert_eq!(agent("").handle(&req).await.action, "deny", "{uri} {body}");
             let logged = events_of("waf", &path, 1).await[0]["detail"]["rules"][0]["target"].clone();
             assert_eq!(logged.as_str(), field, "{uri} {body}");

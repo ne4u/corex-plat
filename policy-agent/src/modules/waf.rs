@@ -372,6 +372,10 @@ enum Stream {
 }
 
 pub struct Waf {
+    /// Whether the bundle has profiles, loaded or not.
+    configured: bool,
+    /// The profiles that did not load.
+    failed: HashSet<String>,
     engines: HashMap<String, Arc<Profile>>,
     /// sha256 of directives/conf key per profile name — enables Arc reuse
     /// across reloads when content is unchanged.
@@ -529,14 +533,14 @@ impl Waf {
     /// Like [`load`], but reuses unchanged `Arc<Profile>` instances
     /// from `previous` when the directive/conf content hash matches.
     ///
-    /// It is an error if a profile that runs in `previous` does not compile
-    /// anymore: without it, its listener answers every request with 500.
+    /// With a `previous`, it is an error if a profile does not load: without it,
+    /// its listener answers every request with 500. What runs is better. One
+    /// that did not load before either does not hold up other changes.
     pub fn load_reusing(bundle: &PolicyBundle, previous: Option<&Waf>) -> anyhow::Result<Self> {
         let mut problems = Vec::new();
         let waf = Self::build(bundle, previous, &mut problems)?;
-        let running = previous.map(|p| &p.engines);
         problems.retain(|p| {
-            running.is_some_and(|r| r.keys().any(|n| p.starts_with(&format!("profile '{n}'"))))
+            previous.is_some_and(|w| !w.failed.iter().any(|n| p.starts_with(&format!("profile '{n}'"))))
         });
         if !problems.is_empty() {
             problems.sort();
@@ -617,6 +621,8 @@ impl Waf {
             engines.insert(name.clone(), engine);
         }
         Ok(Self {
+            configured: !bundle.waf_profiles.is_empty(),
+            failed: bundle.waf_profiles.keys().filter(|n| !engines.contains_key(*n)).cloned().collect(),
             engines,
             content_hashes: hashes,
             body_prefixes: bundle
@@ -1040,15 +1046,16 @@ impl Waf {
         v
     }
 
+    /// Whether there is to be a WAF: also if none of its profiles loaded.
     pub fn configured(&self) -> bool {
-        !self.engines.is_empty()
+        self.configured
     }
 
     /// Pipeline entry — request phases on `http-request`, response
     /// phases on `http-response`.
     pub fn evaluate(&self, req: &Request) -> Verdict {
-        if self.engines.is_empty() {
-            return Verdict::allow(); // WAF not configured — stage skipped
+        if !self.configured {
+            return Verdict::allow(); // stage skipped
         }
         let (profile, engine) = match self.engine_for(req) {
             Ok(v) => v,
