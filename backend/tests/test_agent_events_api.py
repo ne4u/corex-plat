@@ -70,7 +70,7 @@ def test_samplers_route_governance_events(client, db, temp_agent_paths):
         waf_log.write(
             _http_line("allow")
             + _http_line("deny:insufficient_scope", status=403)
-            + json.dumps({"time": 1, "unique_id": "w", "module": "rules", "action": "deny", "status": 403,
+            + json.dumps({"time": 1, "unique_id": "w", "module": "waf", "action": "deny", "status": 403,
                           "rule_id": 942100, "msg": "SQLi", "uri": "/x"}) + "\n"
         )
     waf_metrics.sample_waf_metrics()
