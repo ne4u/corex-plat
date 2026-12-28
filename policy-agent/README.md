@@ -258,7 +258,7 @@ allowlist. Candidates are verified in cost order:
 1. IP feed — the client IP is in one of the bot's network lists. If a list
    has no addresses (its first download failed), or `lists_missing` says
    that the bundle leaves one out (its feed is off or not subscribed), an
-   address that is in no list proves nothing, see below.
+   address that is in no list proves nothing by itself, see below.
 2. rDNS — PTR under an allowed suffix, forward-confirmed (A/AAAA contains
    the client IP); 200ms lookup timeout, cached 1h positive / 5min
    negative per client IP and suffix set (editing a bot's suffixes drops
@@ -275,15 +275,20 @@ DNS and key-directory lookups run as shared background cache fills. A
 request waits on them for at most 15ms in total (xngin's default verdict
 deadline is 50ms). If a lookup is still running at that point, the request
 is unverified with `bot.verification_pending` set, and a later request
-picks up the filled cache. Pending lasts at most one lookup timeout per
-client IP, so a client cannot stay pending by making its own DNS slow.
+picks up the filled cache. A request waits for DNS like this for at most
+one lookup timeout per client IP, so a client cannot stay pending by making
+its own DNS slow.
 
 A request also stays pending while an IP list of the bot is missing or
-empty and nothing else verifies it, even if rDNS or the signature says no:
-one proof is enough, so the missing list could have been it. This lasts
-until the list is loaded, and until then anyone who claims to be that bot
-is pending. Such a request is not verified, and gets nothing that a rule
-gives to `bot.verified`, but it does not count as a spoofed one either.
+empty and nothing else verifies it: one proof is enough, so the missing list
+could have been it. For a bot with rDNS suffixes, a clear answer from DNS
+settles it without the list, since its operator names its crawlers there: a
+client without such a name is a spoofed one. No answer (timeout, resolver
+error) settles nothing, and neither does a signature that does not verify.
+So until the list is loaded, anyone who claims to be a bot without rDNS
+suffixes is pending, and for the other bots a client whose DNS does not
+answer. Such a request is not verified, and gets nothing that a rule gives to
+`bot.verified`, but it does not count as a spoofed one either.
 
 Spoof rules should exclude pending requests, as the seeded "Claimed bot
 failed verification" rule does:

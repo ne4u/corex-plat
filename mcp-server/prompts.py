@@ -360,7 +360,7 @@ families:
   `update_verified_bot` with `enabled: true` again to load it. In `test_verified_bot`, the
   `verdict` `unknown` means that a check could not be made, not that the bot is fake.
   `bot.verification_pending` is true while a first lookup is still running, or as long as an
-  IP list of the bot has no addresses; spoof rules
+  IP list of the bot has no addresses and DNS cannot settle it; spoof rules
   should use `bot.matched and not bot.verified and not bot.verification_pending`.
 
 ### Logging pipeline (Vector)

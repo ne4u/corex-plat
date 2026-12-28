@@ -207,7 +207,11 @@ def test_verdict_says_when_a_check_could_not_be_made(db, monkeypatch):
         return vb.check_request(db, ua, ip, {}, include_disabled=False)["verdict"]
 
     monkeypatch.setattr(vb, "_reverse_lookup", _raise(NO_NAME))
-    assert verdict() == "unknown"  # nobody has loaded the list yet
+    # Nobody has loaded the list yet. DNS answers for it, unless the name server does not.
+    assert verdict() == "failed"
+    monkeypatch.setattr(vb, "_reverse_lookup", _raise(TimeoutError()))
+    assert verdict() == "unknown"
+    monkeypatch.setattr(vb, "_reverse_lookup", _raise(NO_NAME))
     with _fetch_ok():
         vb.ensure_feeds(db, db.query(VerifiedBot).filter_by(slug="googlebot").one())
     assert verdict() == "failed"
@@ -220,6 +224,13 @@ def test_verdict_says_when_a_check_could_not_be_made(db, monkeypatch):
     monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl.googlebot.com")
     monkeypatch.setattr(vb, "_forward_lookup", _raise(socket.gaierror(socket.EAI_NONAME, "")))
     assert verdict() == "failed"
+
+
+def test_verdict_without_the_list_of_a_bot_that_has_no_dns_names(db):
+    _bots(db, enable=("gptbot",))
+    bot = db.query(VerifiedBot).filter_by(slug="gptbot").one()
+    assert not bot.rdns_suffixes and bot.feed_catalog_ids
+    assert vb.check_request(db, "GPTBot/1.1", "203.0.113.9", {}, include_disabled=False)["verdict"] == "unknown"
 
 
 def test_verdict_of_a_signed_request_is_left_to_the_agent(db):

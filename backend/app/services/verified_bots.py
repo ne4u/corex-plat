@@ -408,8 +408,9 @@ def check_request(db: Session, user_agent: str, ip: str, headers: dict[str, str]
 
     - ``verified``: the request comes from the bot,
     - ``failed``: it only claims to,
-    - ``unknown``: a check could not be made (a list has no addresses yet, the
-      name server did not answer, or only the agent can check the signature).
+    - ``unknown``: a check could not be made (a list has no addresses yet and
+      the bot has no DNS names, the name server did not answer, or only the
+      agent can check the signature).
     """
     try:
         addr = ipaddress.ip_address(ip.strip())
@@ -454,5 +455,7 @@ def check_request(db: Session, user_agent: str, ip: str, headers: dict[str, str]
             "signature_present": signed,
             "note": "Signatures are verified by the policy agent only.",
         }
-    result["verdict"] = "failed" if loaded and answered and not signed else "unknown"
+    # The operator names its crawlers in DNS, so an address without such a name is not in a missing list either.
+    settled = answered and (loaded or bool(bot.rdns_suffixes))
+    result["verdict"] = "failed" if settled and not signed else "unknown"
     return result
