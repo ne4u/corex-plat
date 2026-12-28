@@ -9,12 +9,12 @@
     "configApplyFailed": "Applicazione Config Fallita",
     "applyFailed": "Applicazione fallita",
     "statCards": {
-      "cpuLoad": "Carico CPU",
-      "memoryUsage": "Utilizzo Memoria",
       "currentConnections": "Connessioni Attuali",
       "totalRps": "Richieste/s totali",
       "totalThroughput": "Velocità totale",
-      "bandwidthSaved24h": "Banda risparmiata (24 h)"
+      "bandwidthSaved24h": "Banda risparmiata (24 h)",
+      "serverErrors": "Errori del server (5xx)",
+      "serversUp": "Server attivi"
     },
     "tableHeaders": {
       "name": "Nome",
@@ -53,7 +53,8 @@
       "confirmRestartService": "Riavviare {{service}}? Il servizio verrà brevemente interrotto.",
       "confirmRestartUnhealthy": "Riavviare tutti i servizi non integri ({{services}})?",
       "serviceRestarted": "{{service}} riavviato",
-      "serviceRestartFailed": "Riavvio di {{service}} non riuscito"
+      "serviceRestartFailed": "Riavvio di {{service}} non riuscito",
+      "servicesDown": "Servizi non attivi: {{number}}"
     },
     "serverTableHeaders": {
       "backend": "Backend",
@@ -75,7 +76,120 @@
     "configRevertedSuccessfully": "Configurazione ripristinata.",
     "configRevertFailed": "Ripristino fallito",
     "revertFailed": "Ripristino fallito",
-    "noServerData": "Nessun dato server disponibile."
+    "noServerData": "Nessun dato server disponibile.",
+    "traffic": "Traffico",
+    "security": {
+      "title": "Sicurezza",
+      "openRisks": "Rischi aperti",
+      "noRisks": "Nessun rischio aperto",
+      "failed": "Non è stato possibile verificare i rischi di sicurezza.",
+      "basis": "Le impostazioni sono verificate così come sono salvate, anche se non ancora applicate.",
+      "fine": "Nessun problema trovato: {{areas}}",
+      "off": "Non verificato, perché disattivato: {{areas}}",
+      "showAll": "Mostra tutti ({{total}})",
+      "showFewer": "Mostra meno",
+      "areas": {
+        "tls": "Certificati e TLS",
+        "lists": "Feed di minacce",
+        "access": "Account"
+      },
+      "risks": {
+        "listener_without_waf": {
+          "title": "Siti senza WAF",
+          "text": "Nessuna policy WAF cerca attacchi nelle richieste che ricevono."
+        },
+        "waf_without_signatures": {
+          "title": "WAF senza firme",
+          "text": "La policy è attiva, ma non ha nulla con cui trovare gli attacchi."
+        },
+        "waf_not_blocking": {
+          "title": "Il WAF rileva soltanto",
+          "text": "Gli attacchi vengono registrati, ma raggiungono comunque il server di origine."
+        },
+        "waf_update_failed": {
+          "title": "Regole WAF non aggiornate",
+          "text": "L'ultimo aggiornamento del set di regole non è riuscito."
+        },
+        "no_rate_limit": {
+          "title": "Nessun limite di frequenza",
+          "text": "Nulla rallenta i tentativi di indovinare le password o le ondate di richieste."
+        },
+        "certificate_expired": {
+          "title": "Certificati scaduti",
+          "text": "I browser avvisano i visitatori o non aprono il sito."
+        },
+        "tls_without_certificate": {
+          "title": "HTTPS senza certificato",
+          "text": "Mancano i file del certificato, quindi le connessioni non sono cifrate."
+        },
+        "certificate_expiring": {
+          "title": "Certificati in scadenza",
+          "text": "Li rinnovi o li sostituisca prima che i browser avvisino i visitatori."
+        },
+        "old_tls": {
+          "title": "Vecchie versioni TLS consentite",
+          "text": "TLS 1.0 e 1.1 hanno debolezze note. Consenta solo 1.2 e successive."
+        },
+        "plain_http": {
+          "title": "Siti senza HTTPS",
+          "text": "Chiunque lungo il percorso può leggere password e cookie."
+        },
+        "upstream_not_verified": {
+          "title": "Certificato di origine non verificato",
+          "text": "La connessione al server di origine è cifrata, ma coreX non controlla chi risponde."
+        },
+        "api_data_exposed": {
+          "title": "Dati personali senza accesso",
+          "text": "Questi endpoint hanno inviato dati personali a client che non avevano effettuato l'accesso."
+        },
+        "api_findings": {
+          "title": "Risultati API da esaminare",
+          "text": "API Armor ha trovato debolezze nei suoi endpoint."
+        },
+        "script_changed": {
+          "title": "Script modificati",
+          "text": "Alcuni script delle sue pagine non sono più quelli di prima. Verifichi di sapere perché."
+        },
+        "script_high_risk": {
+          "title": "Script ad alto rischio",
+          "text": "L'analisi ha trovato codice rischioso negli script delle sue pagine."
+        },
+        "script_new": {
+          "title": "Nuovi script da esaminare",
+          "text": "Nessuno ha ancora approvato questi script."
+        },
+        "feed_failing": {
+          "title": "Feed di minacce non aggiornati",
+          "text": "Le liste mantengono le vecchie voci e mancano le nuove minacce."
+        },
+        "admin_without_2fa": {
+          "title": "Amministratori senza accesso a due fattori",
+          "text": "Basta una password rubata per prendere il controllo di coreX."
+        },
+        "failed_logins": {
+          "title": "Molti accessi non riusciti",
+          "text": "Qualcuno forse sta cercando di indovinare le password di coreX. Contati nelle ultime 24 ore."
+        }
+      },
+      "attacks": {
+        "blocked": "Attacchi bloccati (24 h)",
+        "detected": "Rilevati, non bloccati (24 h)",
+        "sources": "IP degli aggressori (24 h)",
+        "countries": "Paesi: {{number}}",
+        "trend": "{{change}} rispetto al giorno prima",
+        "same": "Come il giorno prima",
+        "title": "Attacchi trovati dal WAF nelle ultime 24 ore",
+        "types": "Tipi più frequenti",
+        "series": {
+          "blocked": "Bloccati",
+          "detected": "Solo rilevati"
+        },
+        "otherTypes": {
+          "custom": "Firme proprie",
+          "other": "Altri"
+        }
+      }
+    }
   },
   "logs": {
     "tabs": {

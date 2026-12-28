@@ -9,12 +9,12 @@
     "configApplyFailed": "Config Apply Failed",
     "applyFailed": "Apply failed",
     "statCards": {
-      "cpuLoad": "CPU Load",
-      "memoryUsage": "Memory Usage",
       "currentConnections": "Current Connections",
       "totalRps": "Total RPS",
       "totalThroughput": "Total Throughput",
-      "bandwidthSaved24h": "Bandwidth Saved (24h)"
+      "bandwidthSaved24h": "Bandwidth Saved (24h)",
+      "serverErrors": "Server errors (5xx)",
+      "serversUp": "Servers up"
     },
     "tableHeaders": {
       "name": "Name",
@@ -55,7 +55,8 @@
       "serviceRestarted": "{{service}} restarted",
       "serviceRestartFailed": "Failed to restart {{service}}",
       "xdpGuard": "XDP Guard",
-      "xdpGuardMode": "{{mode}} mode"
+      "xdpGuardMode": "{{mode}} mode",
+      "servicesDown": "Services down: {{number}}"
     },
     "serverTableHeaders": {
       "backend": "Backend",
@@ -138,6 +139,119 @@
         "domainRouted": "This domain already has a routing rule on the existing listener.",
         "certExpired": "The HTTPS listener's certificate for this domain has expired. Renew or replace it on the Certificates page first.",
         "pendingChanges": "There are unapplied configuration changes. Apply or revert them first so Quick site setup only publishes this site."
+      }
+    },
+    "traffic": "Traffic",
+    "security": {
+      "title": "Security",
+      "openRisks": "Open risks",
+      "noRisks": "No open risks",
+      "failed": "The security risks could not be checked.",
+      "basis": "Settings are checked as saved, even if they are not applied yet.",
+      "fine": "No problems found: {{areas}}",
+      "off": "Not checked, because it is off: {{areas}}",
+      "showAll": "Show all {{total}}",
+      "showFewer": "Show fewer",
+      "areas": {
+        "tls": "Certificates and TLS",
+        "lists": "Threat feeds",
+        "access": "Accounts"
+      },
+      "risks": {
+        "listener_without_waf": {
+          "title": "Sites without a WAF",
+          "text": "No WAF policy looks for attacks in requests to them."
+        },
+        "waf_without_signatures": {
+          "title": "WAF without signatures",
+          "text": "The policy is on, but has nothing to find attacks with."
+        },
+        "waf_not_blocking": {
+          "title": "WAF only detects",
+          "text": "Attacks are logged, but still reach the origin server."
+        },
+        "waf_update_failed": {
+          "title": "WAF rules out of date",
+          "text": "The last update of the rule set failed."
+        },
+        "no_rate_limit": {
+          "title": "No rate limits",
+          "text": "Nothing slows down password guessing or floods of requests."
+        },
+        "certificate_expired": {
+          "title": "Expired certificates",
+          "text": "Browsers warn visitors about the site or do not open it."
+        },
+        "tls_without_certificate": {
+          "title": "HTTPS without a certificate",
+          "text": "The certificate files are missing, so connections are not encrypted."
+        },
+        "certificate_expiring": {
+          "title": "Certificates about to expire",
+          "text": "Renew or replace them before browsers warn visitors."
+        },
+        "old_tls": {
+          "title": "Old TLS versions allowed",
+          "text": "TLS 1.0 and 1.1 have known weaknesses. Allow only 1.2 and newer."
+        },
+        "plain_http": {
+          "title": "Sites without HTTPS",
+          "text": "Anyone on the way can read passwords and cookies."
+        },
+        "upstream_not_verified": {
+          "title": "Origin certificate not verified",
+          "text": "The connection to the origin server is encrypted, but coreX does not check who answers."
+        },
+        "api_data_exposed": {
+          "title": "Personal data without sign-in",
+          "text": "These endpoints sent personal data to clients that had not signed in."
+        },
+        "api_findings": {
+          "title": "API findings to review",
+          "text": "API Armor found weaknesses in your endpoints."
+        },
+        "script_changed": {
+          "title": "Changed scripts",
+          "text": "Scripts on your pages are not the same as before. Check that you know why."
+        },
+        "script_high_risk": {
+          "title": "High-risk scripts",
+          "text": "The analysis found risky code in scripts on your pages."
+        },
+        "script_new": {
+          "title": "New scripts to review",
+          "text": "Nobody has approved these scripts yet."
+        },
+        "feed_failing": {
+          "title": "Threat feeds not updating",
+          "text": "The lists keep their old entries, and new threats are missing."
+        },
+        "admin_without_2fa": {
+          "title": "Admins without two-factor sign-in",
+          "text": "A stolen password is enough to take over coreX."
+        },
+        "failed_logins": {
+          "title": "Many failed sign-ins",
+          "text": "Someone may be guessing coreX passwords. Counted over the last 24 hours."
+        }
+      },
+      "attacks": {
+        "blocked": "Blocked attacks (24h)",
+        "detected": "Detected, not blocked (24h)",
+        "sources": "Attacker IPs (24h)",
+        "countries": "Countries: {{number}}",
+        "trend": "{{change}} vs. the day before",
+        "same": "Same as the day before",
+        "title": "Attacks found by the WAF in the last 24 hours",
+        "types": "Most frequent types",
+        "series": {
+          "blocked": "Blocked",
+          "detected": "Only detected"
+        },
+        "otherTypes": {
+          "custom": "Own signatures",
+          "other": "Other"
+        }
       }
     }
   },
@@ -6984,8 +7098,6 @@
     },
     "protectSite": {
       "title": "Protect this site",
-      "cardTitle": "Protect this site",
-      "cardDescription": "Your site is live. Add a security baseline in one step: WAF, virtual patches, rate limits, threat feeds, and bot checks, starting in monitor mode.",
       "cardButton": "Protect this site",
       "siteTitle": "Which site",
       "intro": "Choose the listener that serves the site and what kind of site it is. Every part can be tuned later on its own page.",

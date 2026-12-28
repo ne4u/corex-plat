@@ -25,8 +25,12 @@ vi.mock('../../services/api', () => ({
       servers: { total: 1, healthy: 1, unhealthy: 0, unknown: 0 },
     },
   } })),
+  getSecurityRisks: vi.fn(() => Promise.resolve({ data: { risks: [], areas: {} } })),
   metrics: {
     get: vi.fn(() => Promise.resolve({ data: { data: [] } })),
+  },
+  wafMetrics: {
+    summary: vi.fn(() => Promise.reject(new Error('no WAF events here'))),
   },
   cache: {
     metrics: vi.fn(() => Promise.resolve({ data: { summary: { total_bandwidth_saved: 0 } } })),
@@ -143,6 +147,20 @@ describe('Dashboard', () => {
     expect(screen.getByTitle('Configuration rejected: DLP rule cards: invalid regex')).toContainElement(status)
     // Restarted, it would have no configuration at all.
     expect(screen.queryByRole('button', { name: /Restart unhealthy/i })).not.toBeInTheDocument()
+  })
+
+  test('says at the top how many services are down', async () => {
+    const base = (await (api.getSystemHealth as any)()).data
+    ;(api.getSystemHealth as any).mockImplementationOnce(() => Promise.resolve({
+      data: { ...base, database: { available: false, error: 'timeout' }, vector: { running: false } },
+    }))
+    const first = renderDashboard()
+    expect(await screen.findByRole('link', { name: 'Services down: 2' })).toHaveAttribute('href', '#system-health')
+    first.unmount()
+
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('Vector')).toBeInTheDocument())
+    expect(screen.queryByText(/Services down/)).not.toBeInTheDocument()
   })
 
   test('hides MCP health rows and their restart when the MCP gateway sidecar is not deployed', async () => {
@@ -357,9 +375,15 @@ describe('Dashboard', () => {
 
     renderDashboard()
     await waitFor(() => expect(screen.getByText('srv-1')).toBeInTheDocument())
+    // Above the table: how many are up, and the sum of the requests.
+    expect(screen.getByRole('link', { name: /Servers up/ })).toHaveTextContent('2/3')
+    expect(screen.getByRole('link', { name: /Total RPS/ })).toHaveTextContent('12.0')
 
     const getRowBackends = () =>
       Array.from(document.querySelectorAll('tbody tr')).map((tr) => tr.querySelector('td')?.textContent)
+
+    // Until a column is chosen, those that are not up come first.
+    expect(getRowBackends()).toEqual(['beta', 'alpha', 'gamma'])
 
     // Sort by Backend (string): asc then desc
     const backendBtn = screen.getByRole('button', { name: 'Backend' })

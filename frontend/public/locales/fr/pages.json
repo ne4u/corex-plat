@@ -9,12 +9,12 @@
     "configApplyFailed": "Échec de l'application de la configuration",
     "applyFailed": "Échec de l'application",
     "statCards": {
-      "cpuLoad": "Charge CPU",
-      "memoryUsage": "Utilisation mémoire",
       "currentConnections": "Connexions actuelles",
       "totalRps": "Requêtes/s totales",
       "totalThroughput": "Débit total",
-      "bandwidthSaved24h": "Bande passante économisée (24 h)"
+      "bandwidthSaved24h": "Bande passante économisée (24 h)",
+      "serverErrors": "Erreurs serveur (5xx)",
+      "serversUp": "Serveurs actifs"
     },
     "tableHeaders": {
       "name": "Nom",
@@ -53,7 +53,8 @@
       "confirmRestartService": "Redémarrer {{service}} ? Le service sera brièvement interrompu.",
       "confirmRestartUnhealthy": "Redémarrer tous les services défaillants ({{services}}) ?",
       "serviceRestarted": "{{service}} redémarré",
-      "serviceRestartFailed": "Échec du redémarrage de {{service}}"
+      "serviceRestartFailed": "Échec du redémarrage de {{service}}",
+      "servicesDown": "Services en panne : {{number}}"
     },
     "serverTableHeaders": {
       "backend": "Backend",
@@ -75,7 +76,120 @@
     "configRevertedSuccessfully": "Configuration restaurée.",
     "configRevertFailed": "Restauration échouée",
     "revertFailed": "Restauration échouée",
-    "noServerData": "Aucune donnée de serveur disponible."
+    "noServerData": "Aucune donnée de serveur disponible.",
+    "traffic": "Trafic",
+    "security": {
+      "title": "Sécurité",
+      "openRisks": "Risques ouverts",
+      "noRisks": "Aucun risque ouvert",
+      "failed": "Les risques de sécurité n'ont pas pu être vérifiés.",
+      "basis": "Les paramètres sont vérifiés tels qu'ils sont enregistrés, même s'ils ne sont pas encore appliqués.",
+      "fine": "Aucun problème trouvé : {{areas}}",
+      "off": "Non vérifié, car désactivé : {{areas}}",
+      "showAll": "Tout afficher ({{total}})",
+      "showFewer": "Afficher moins",
+      "areas": {
+        "tls": "Certificats et TLS",
+        "lists": "Flux de menaces",
+        "access": "Comptes"
+      },
+      "risks": {
+        "listener_without_waf": {
+          "title": "Sites sans WAF",
+          "text": "Aucune politique WAF ne recherche d'attaques dans leurs requêtes."
+        },
+        "waf_without_signatures": {
+          "title": "WAF sans signatures",
+          "text": "La politique est active, mais n'a rien pour détecter les attaques."
+        },
+        "waf_not_blocking": {
+          "title": "Le WAF ne fait que détecter",
+          "text": "Les attaques sont journalisées, mais atteignent quand même le serveur d'origine."
+        },
+        "waf_update_failed": {
+          "title": "Règles WAF obsolètes",
+          "text": "La dernière mise à jour du jeu de règles a échoué."
+        },
+        "no_rate_limit": {
+          "title": "Aucune limite de débit",
+          "text": "Rien ne freine les essais de mots de passe ni les afflux de requêtes."
+        },
+        "certificate_expired": {
+          "title": "Certificats expirés",
+          "text": "Les navigateurs avertissent les visiteurs ou n'ouvrent pas le site."
+        },
+        "tls_without_certificate": {
+          "title": "HTTPS sans certificat",
+          "text": "Les fichiers du certificat manquent : les connexions ne sont pas chiffrées."
+        },
+        "certificate_expiring": {
+          "title": "Certificats bientôt expirés",
+          "text": "Renouvelez-les ou remplacez-les avant que les navigateurs n'avertissent les visiteurs."
+        },
+        "old_tls": {
+          "title": "Anciennes versions de TLS autorisées",
+          "text": "TLS 1.0 et 1.1 ont des faiblesses connues. N'autorisez que 1.2 et plus récent."
+        },
+        "plain_http": {
+          "title": "Sites sans HTTPS",
+          "text": "N'importe qui sur le trajet peut lire les mots de passe et les cookies."
+        },
+        "upstream_not_verified": {
+          "title": "Certificat d'origine non vérifié",
+          "text": "La connexion au serveur d'origine est chiffrée, mais coreX ne vérifie pas qui répond."
+        },
+        "api_data_exposed": {
+          "title": "Données personnelles sans connexion",
+          "text": "Ces points de terminaison ont envoyé des données personnelles à des clients non connectés."
+        },
+        "api_findings": {
+          "title": "Constats d'API à examiner",
+          "text": "API Armor a trouvé des faiblesses dans vos points de terminaison."
+        },
+        "script_changed": {
+          "title": "Scripts modifiés",
+          "text": "Des scripts de vos pages ne sont plus les mêmes. Vérifiez que vous savez pourquoi."
+        },
+        "script_high_risk": {
+          "title": "Scripts à haut risque",
+          "text": "L'analyse a trouvé du code risqué dans des scripts de vos pages."
+        },
+        "script_new": {
+          "title": "Nouveaux scripts à examiner",
+          "text": "Personne n'a encore approuvé ces scripts."
+        },
+        "feed_failing": {
+          "title": "Flux de menaces non mis à jour",
+          "text": "Les listes gardent d'anciennes entrées et les nouvelles menaces manquent."
+        },
+        "admin_without_2fa": {
+          "title": "Administrateurs sans double authentification",
+          "text": "Un mot de passe volé suffit pour prendre le contrôle de coreX."
+        },
+        "failed_logins": {
+          "title": "Nombreuses connexions échouées",
+          "text": "Quelqu'un essaie peut-être de deviner des mots de passe coreX. Comptées sur les dernières 24 heures."
+        }
+      },
+      "attacks": {
+        "blocked": "Attaques bloquées (24 h)",
+        "detected": "Détectées, non bloquées (24 h)",
+        "sources": "IP attaquantes (24 h)",
+        "countries": "Pays : {{number}}",
+        "trend": "{{change}} par rapport à la veille",
+        "same": "Comme la veille",
+        "title": "Attaques trouvées par le WAF ces dernières 24 heures",
+        "types": "Types les plus fréquents",
+        "series": {
+          "blocked": "Bloquées",
+          "detected": "Seulement détectées"
+        },
+        "otherTypes": {
+          "custom": "Signatures personnalisées",
+          "other": "Autres"
+        }
+      }
+    }
   },
   "logs": {
     "tabs": {

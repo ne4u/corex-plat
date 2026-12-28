@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { clearAiChatStorage } from './aiChatStorage'
+import type { SecurityRisks } from '../lib/securityRisks'
 
 const api = axios.create({
   baseURL: '/api/v1',
@@ -83,6 +84,8 @@ export const snapshots = {
 export const getStats = () => api.get('/stats')
 /** Structured live Angie status (peers, zones, shared memory, caches, alerts). */
 export const getLiveStats = () => api.get('/stats/live')
+
+export const getSecurityRisks = () => api.get<SecurityRisks>('/security/risks')
 
 export const metrics = {
   get: (from?: string, to?: string, step?: number) =>
