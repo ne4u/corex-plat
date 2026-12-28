@@ -484,7 +484,7 @@ def test_a_refused_version_is_not_offered(db, tmp_path, monkeypatch):
     assert get_setting(db, "crs_active_version") == "4.0.0"
 
 
-@pytest.mark.parametrize("step", ["_next_snapshot_id", "set_setting", "_activate"])
+@pytest.mark.parametrize("step", ["_next_snapshot_id", "set_setting", "get_active_crs_version"])
 def test_an_error_after_the_download_keeps_the_version_in_use(db, tmp_path, monkeypatch, step):
     monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
     assert _download(db, _make_crs_zip())["ok"]
@@ -504,6 +504,44 @@ def test_an_error_after_a_refused_apply_keeps_the_version_in_use(db, tmp_path, m
           pytest.raises(RuntimeError)):
         _download(db, _other_files(), pending=False)
     assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("way", ["download", "rollback"])
+def test_an_error_after_the_switch_keeps_the_version_in_use(db, tmp_path, monkeypatch, way):
+    """The WAF would look for the CRS in a folder that is gone."""
+    monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
+    if way == "rollback":
+        assert _download(db, _make_crs_zip("4.1.0"), tag="v4.1.0")["ok"]
+        other = list_crs_snapshots(db)[0]["id"]
+    assert _download(db, _make_crs_zip())["ok"]
+    before, listed = _files(tmp_path), list_crs_snapshots(db)
+    with (patch("app.services.config.apply_unless_pending", side_effect=RuntimeError("database is locked")),
+          pytest.raises(RuntimeError)):
+        if way == "rollback":
+            rollback_crs(db, other)
+        else:
+            _download(db, _make_crs_zip("4.1.0"), tag="v4.1.0")
+    assert get_setting(db, "crs_active_version") == "4.0.0"
+    assert (_files(tmp_path), list_crs_snapshots(db)) == (before, listed)
+    assert get_crs_status(db)["files_present"] is True
+
+
+def test_files_stay_while_the_version_in_use_is_theirs(db, tmp_path, monkeypatch):
+    """The database fails for good after the switch."""
+    monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
+    assert _download(db, _make_crs_zip())["ok"]
+    save = crs_downloader.set_setting
+
+    def only_the_switch(db, key, value):
+        if (key, value) == ("crs_active_version", "4.0.0"):
+            raise RuntimeError("database is locked")
+        return save(db, key, value)
+
+    with (patch("app.services.config.apply_unless_pending", side_effect=RuntimeError("database is locked")),
+          patch.object(crs_downloader, "set_setting", only_the_switch), pytest.raises(RuntimeError)):
+        _download(db, _make_crs_zip("4.1.0"), tag="v4.1.0")
+    assert get_setting(db, "crs_active_version") == "4.1.0"
+    assert get_crs_status(db)["files_present"] is True
 
 
 def test_a_download_with_other_folders_is_not_used(db, tmp_path, monkeypatch):

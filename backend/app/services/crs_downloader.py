@@ -243,12 +243,12 @@ def _install(db: Session, version: str, file_hash: str, work: str, created_by: s
         }
         key = f"crs_snapshot_{snapshot_id}"
         set_setting(db, key, json.dumps(snapshot_data))
-        applied, refusal = _activate(db, dir_version, created_by, put_back)
     except Exception:
         # The caller deletes what is not in place.
         db.rollback()
         put_back()
         raise
+    applied, refusal = _activate(db, dir_version, created_by, put_back)
     if not refusal:
         _prune_crs_snapshots(db)
     return {"ok": not refusal, "version": version, "file_hash": file_hash, "applied": applied, "error": refusal}
@@ -260,17 +260,25 @@ def _activate(
     """→ (does it run already, why it was rejected)"""
     from .config import apply_unless_pending, has_unapplied_changes
 
-    previous = get_active_crs_version(db) or ""
-    pending = has_unapplied_changes(db)
-    set_setting(db, "crs_active_version", dir_version)
+    previous = dir_version
 
     def undo() -> None:
+        # The files last: they have to stay for as long as this version is the active one.
+        if previous != dir_version:
+            set_setting(db, "crs_active_version", previous)
         put_back()
-        set_setting(db, "crs_active_version", previous)
 
-    return apply_unless_pending(
-        db, pending, undo,
-        created_by=created_by, comment=f"Auto-apply: CRS {dir_version}")
+    try:
+        pending = has_unapplied_changes(db)
+        previous = get_active_crs_version(db) or ""
+        set_setting(db, "crs_active_version", dir_version)
+        return apply_unless_pending(
+            db, pending, undo,
+            created_by=created_by, comment=f"Auto-apply: CRS {dir_version}")
+    except Exception:
+        db.rollback()
+        undo()
+        raise
 
 
 def list_crs_snapshots(db: Session) -> list[dict[str, Any]]:
