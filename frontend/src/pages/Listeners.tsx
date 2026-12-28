@@ -5,7 +5,8 @@ import { Pencil, Trash2 } from 'lucide-react'
 import { listeners, backends, certificates, ciphers, wafRules, settings, apiArmor, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import useConfirmedDelete from '../hooks/useConfirmedDelete'
-import { useNotifications } from '../contexts/NotificationContext'
+import { isHttp } from '../lib/apiArmor'
+import { modeOf, policiesFor } from '../lib/waf'
 import Modal from '../components/Modal'
 import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
 import LabelWithTooltip from '../components/LabelWithTooltip'
@@ -13,16 +14,17 @@ import InfoTooltip from '../components/InfoTooltip'
 import { IconButton } from '../components/ui'
 import RoutingRules from '../components/loadBalancing/RoutingRules'
 
+const WAF_COLOR = { block: 'text-green-400', detect: 'text-amber-400', off: 'text-muted-foreground' } as const
+
 export default function Listeners() {
   const { t } = useTranslation(['pages', 'common'])
   const navigate = useNavigate()
-  const { addNotification } = useNotifications()
   const confirmDelete = useConfirmedDelete()
   const { items, reload, loading } = useApiList(listeners.list)
   const { items: backendList } = useApiList(backends.list)
   const { items: certList, loading: certListLoading } = useApiList(certificates.list)
   const { items: cipherList } = useApiList(ciphers.list)
-  const { items: wafList, reload: reloadWaf } = useApiList(wafRules.list)
+  const { items: wafList } = useApiList(wafRules.list)
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<number | null>(null)
   const [mcpGatewayEnabled, setMcpGatewayEnabled] = useState(false)
@@ -58,15 +60,6 @@ export default function Listeners() {
 
   const openAdd = () => { setEditing(null); setHttp2Chosen(false); setForm(initialForm); setSaveError(null); setOpen(true) }
   const openEdit = (l: any) => { setEditing(l.id); setHttp2Chosen(true); setSaveError(null); setForm({ ...l, cipher_suite_id: l.cipher_suite_id || null, options: { ...(l.options || {}), cipher_suite: l.options?.cipher_suite || '', compression_algorithm: l.options?.compression_algorithm || 'none', mcp_route_enabled: l.options?.mcp_route_enabled || false, api_armor: l.options?.api_armor || false, alt_svc: l.options?.alt_svc || '' }, haproxy_options: l.haproxy_options || [], certificate_ids: l.certificate_ids || (l.certificate_id ? [l.certificate_id] : []) }); setOpen(true) }
-
-  const toggleWaf = async (waf: any) => {
-    try {
-      await wafRules.update(waf.id, { enabled: !waf.enabled })
-    } catch (err) {
-      addNotification({ type: 'error', title: waf.name || t('pages:listeners.tableHeaders.waf'), message: getErrorDetail(err, t('common:errors.saveFailed')) })
-    }
-    reloadWaf()
-  }
 
   const selectedCipherSuiteId = form.cipher_suite_id || cipherList.find((c: any) => c.name === form.options?.cipher_suite)?.id || ''
   const setCipherSuite = (value: string) => {
@@ -116,7 +109,8 @@ export default function Listeners() {
             <thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:listeners.tableHeaders.name')}</th><th>{t('pages:listeners.tableHeaders.bind')}</th><th>{t('pages:listeners.tableHeaders.protocol')}</th><th>{t('pages:listeners.tableHeaders.mode')}</th><th>{t('pages:listeners.tableHeaders.ssl')}</th><th>{t('pages:listeners.tableHeaders.certs')}</th><th>{t('pages:listeners.tableHeaders.http2')}</th><th>{t('pages:listeners.tableHeaders.quic')}</th><th>{t('pages:listeners.tableHeaders.forceHttps')}</th><th>{t('pages:listeners.tableHeaders.defaultBackend')}</th><th>{t('pages:listeners.tableHeaders.waf')}</th><th></th></tr></thead>
             <tbody>
               {items.map((l: any) => {
-                const waf = wafList.find((r: any) => r.listener_id === l.id)
+                const decides = policiesFor(l, wafList)[0]
+                const waf = decides ?? wafList.find((r: any) => r.listener_id === l.id)
                 return (
                 <tr key={l.id} className="border-b border-border last:border-0">
                   <td className="py-2">{l.name}</td>
@@ -135,16 +129,12 @@ export default function Listeners() {
                   <td>{l.force_https ? t('common:actions.yes') : t('common:actions.no')}</td>
                   <td>{l.protocol === 'mcp' ? t('pages:listeners.modal.mcpGatewayBuiltin') : (backendList.find((b: any) => b.id === l.default_backend_id)?.name || t('pages:listeners.modal.none'))}{mcpGatewayEnabled && l.protocol !== 'mcp' && l.protocol !== 'tcp' && l.options?.mcp_route_enabled && <span className="block text-xs text-primary">{t('pages:listeners.modal.mcpRouteEnabled')}</span>}</td>
                   <td>
-                    {waf ? (
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => toggleWaf(waf)}
-                          className={`text-xs ${waf.enabled ? 'text-green-400' : 'text-muted-foreground'} hover:underline`}
-                          title={`${t('pages:waf.rules.fields.engine')}: ${waf.engine || t('common:status.enabled')}, ${t('pages:waf.rules.fields.action')}: ${waf.action}`}
-                        >
-                          {waf.enabled ? `${waf.engine || t('common:status.enabled')} / ${waf.action}` : t('common:status.disabled')}
-                        </button>
-                        <button onClick={() => navigate(`/waf?edit=${waf.id}`)} className="text-xs text-primary hover:underline">{t('pages:listeners.configure')}</button>
+                    {!isHttp(l) ? '-' : waf ? (
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className={decides ? WAF_COLOR[modeOf(decides)] : 'text-muted-foreground'} title={waf.name}>
+                          {decides ? t(`pages:waf.modes.${modeOf(decides)}`) : t('common:status.disabled')}
+                        </span>
+                        <button onClick={() => navigate(`/waf?edit=${waf.id}`)} className="text-primary hover:underline">{t('pages:listeners.configure')}</button>
                       </div>
                     ) : (
                       <button onClick={() => navigate(`/waf?listener=${l.id}`)} className="text-xs text-muted-foreground hover:underline">{t('pages:listeners.attachWaf')}</button>

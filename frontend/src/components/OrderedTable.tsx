@@ -24,10 +24,12 @@ interface Props<T extends Row> extends OrderedTableProps<T> {
   headers: ReactNode
   /** `dim` is for the cells that fade when the row is off. */
   cells: (row: T, dim: string) => ReactNode
+  /** More buttons for a row. */
+  extra?: (row: T) => ReactNode
 }
 
 /** Rules that are checked from top to bottom, and can be moved with the mouse or with buttons. */
-export default function OrderedTable<T extends Row>({ rows, all, busy, headers, cells, onMove, onEdit, onCopy, onToggle, onRemove }: Props<T>) {
+export default function OrderedTable<T extends Row>({ rows, all, busy, headers, cells, extra, onMove, onEdit, onCopy, onToggle, onRemove }: Props<T>) {
   const { t } = useTranslation(['pages', 'common'])
   const [dragged, setDragged] = useState<number | null>(null)
   const [over, setOver] = useState<number | null>(null)
@@ -90,6 +92,7 @@ export default function OrderedTable<T extends Row>({ rows, all, busy, headers, 
                 <div className="flex justify-end gap-1">
                   <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => onEdit(r)} />
                   <IconButton icon={Copy} aria-label={t('common:actions.duplicate')} onClick={() => onCopy(r)} />
+                  {extra?.(r)}
                   <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => onRemove(r)} />
                 </div>
               </td>
