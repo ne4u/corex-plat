@@ -1,5 +1,6 @@
 import os
 import re
+from datetime import datetime
 
 import pytest
 from app.models.models import WafException
@@ -754,14 +755,15 @@ def test_per_listener_directives_remote_rule_set_downloaded(db, tmp_path, monkey
         rule_set="remote",
         rule_set_url="https://example.com/rules.conf",
     )
+    rule.rule_set_last_updated_at = datetime(2026, 1, 1)
     # Simulate a downloaded file
-    path = rule_set_downloader._rule_file_path(rule.name)
+    path = rule_set_downloader._rule_file_path(rule)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         f.write('SecRule REQUEST_URI "@rx ." "id:1,phase:1,deny"')
 
     cfg = _gen(db)
-    assert "Include /app/data/custom-rules/remote-waf.conf" in cfg
+    assert f"Include /app/data/custom-rules/policy.{rule.id}.conf" in cfg
 
 
 def test_exception_multi_rule_ids_unconditional(db):
@@ -1242,3 +1244,16 @@ def test_exceptions_have_ids_that_nobody_uses_for_signatures():
     ranges = [tuple(map(int, r)) for r in re.findall(r"ruleRemoveById=(\d+)-(\d+)", off)]
     assert not any(a <= n <= b for a, b in ranges for n in (4_000_009_800, vpatch.RULE_ID_MIN, vpatch.RULE_ID_MAX))
     assert all(any(a <= n <= b for a, b in ranges) for n in (1, 942100, 1_000_000, 9_850_000, 3_999_999_999))
+
+
+def test_the_sensitivity_is_that_of_the_policy_with_the_crs(db):
+    """Another policy does not show one, so its default is no choice."""
+    listener = make_listener(db, backend=make_backend(db))
+    make_waf_rule(db, name="own", listener_id=listener.id, rule_set="custom",
+                  sec_rules='SecRule ARGS "@rx evil" "id:1,phase:2,deny"')
+    crs = make_waf_rule(db, name="crs", listener_id=None, rule_set="crs", paranoia_level=2)
+    crs.inbound_anomaly_threshold, crs.outbound_anomaly_threshold = 10, 8
+    cfg = _gen(db)
+    assert "blocking_paranoia_level=2" in cfg
+    assert "inbound_anomaly_score_threshold=10" in cfg
+    assert "outbound_anomaly_score_threshold=8" in cfg

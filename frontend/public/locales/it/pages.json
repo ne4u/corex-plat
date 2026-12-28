@@ -1556,6 +1556,7 @@
       "noSignatures": "Non ha firme, quindi non controlla nulla.",
       "remoteFailed": "L'ultimo download delle sue firme non è riuscito:",
       "remoteMissing": "Le sue firme non sono ancora state scaricate, quindi non controlla nulla.",
+      "badSignature": "Una delle sue firme non fa nulla.",
       "noRedirect": "Manca l'indirizzo a cui reindirizzare, quindi le richieste vengono rifiutate.",
       "badPath": "Il suo percorso non è utilizzabile, quindi controlla tutti i percorsi.",
       "badTypes": "I suoi tipi di contenuto non sono utilizzabili, quindi controlla tutti i corpi.",

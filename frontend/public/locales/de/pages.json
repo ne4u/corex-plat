@@ -1556,6 +1556,7 @@
       "noSignatures": "Die Richtlinie hat keine Signaturen, daher prüft sie nichts.",
       "remoteFailed": "Der letzte Download der Signaturen ist fehlgeschlagen:",
       "remoteMissing": "Die Signaturen sind noch nicht heruntergeladen, daher prüft die Richtlinie nichts.",
+      "badSignature": "Eine ihrer Signaturen bewirkt nichts.",
       "noRedirect": "Es fehlt die Adresse für die Umleitung, daher werden Anfragen abgelehnt.",
       "badPath": "Der Pfad ist nicht verwendbar, daher prüft die Richtlinie alle Pfade.",
       "badTypes": "Die Content-Types sind nicht verwendbar, daher prüft die Richtlinie alle Bodys.",

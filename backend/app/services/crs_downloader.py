@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -117,6 +119,20 @@ def _extract_zip(zip_bytes: bytes, dest_dir: str) -> str:
     return dest_dir
 
 
+def _crs_problem(path: str) -> str | None:
+    """Why a folder does not have the CRS in it. The engine takes one without
+    rules, too, and then finds no attacks."""
+    if not os.path.isfile(os.path.join(path, "crs-setup.conf.example")):
+        return "crs-setup.conf.example is missing"
+    rules = os.path.join(path, "rules")
+    names = [n for n in os.listdir(rules) if n.endswith(".conf")] if os.path.isdir(rules) else []
+    # Those that set the scores up, and block because of them.
+    for part in ("REQUEST-901-", "REQUEST-949-"):
+        if not any(n.startswith(part) for n in names):
+            return f"rules/{part}*.conf is missing"
+    return None
+
+
 def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
     """Download and extract the CRS rules. Returns a result dict.
 
@@ -124,7 +140,7 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
     1. Resolve the version (pinned or latest)
     2. Download the minimal ZIP
     3. Compute SHA256 of the ZIP
-    4. Extract to data/crs/{version}/
+    4. Extract it, check it, and only then put it into data/crs/{version}/
     5. Save a CRS snapshot to the settings table
     6. Set the active version to the new version
     7. Apply it, unless other changes are not applied yet
@@ -148,25 +164,50 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
     file_hash = hashlib.sha256(zip_bytes).hexdigest()
 
     dest = _crs_dir(dir_version)
-    if os.path.exists(dest):
-        shutil.rmtree(dest)
-    os.makedirs(dest, exist_ok=True)
-
+    # This can be the version in use. Folders with a dot are not sent to other nodes.
+    os.makedirs(settings.CRS_DIR, exist_ok=True)
+    work = tempfile.mkdtemp(prefix=".new-", dir=os.path.abspath(settings.CRS_DIR))
     try:
-        _extract_zip(zip_bytes, dest)
-    except Exception as exc:
-        return {"ok": False, "version": version, "file_hash": file_hash, "error": f"Extraction failed: {exc}"}
+        # The agent can run as another user.
+        os.chmod(work, 0o755)
+        new = os.path.join(work, "new")
+        os.mkdir(new)
+        try:
+            _extract_zip(zip_bytes, new)
+            problem = _crs_problem(new)
+        except Exception as exc:
+            problem = str(exc)
+        if problem:
+            return {"ok": False, "version": version, "file_hash": file_hash, "error": f"Extraction failed: {problem}"}
+        return _install(db, version, file_hash, work, created_by)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _install(db: Session, version: str, file_hash: str, work: str, created_by: str | None) -> dict[str, Any]:
+    """Put the files in ``work``/new in place, and use them."""
+    dir_version = version.lstrip("v")
+    dest, new, old = _crs_dir(dir_version), os.path.join(work, "new"), os.path.join(work, "old")
 
     # Stock CRS uses PCRE-isms the Rust rule engine (zentinel-modsec)
     # rejects: literal `{` outside counted repetitions and `\<punct>`
     # escapes inside character classes. Normalize the extracted rules so
     # every @rx pattern parses — the rewrites are PCRE-identical too.
     try:
-        rx_subs = normalize_rx_tree(dest)
+        rx_subs = normalize_rx_tree(new)
         if rx_subs:
             logger.info("normalized %d @rx pattern(s) for the Rust rule engine in %s", rx_subs, dest)
     except Exception as exc:
         logger.warning("rx normalization skipped for %s: %s", dest, exc)
+
+    if os.path.exists(dest):
+        os.rename(dest, old)
+    os.rename(new, dest)
+
+    def put_back() -> None:
+        if os.path.exists(old):
+            shutil.rmtree(dest)
+            os.rename(old, dest)
 
     snapshot_id = _next_snapshot_id(db)
     snapshot_data = {
@@ -182,19 +223,26 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
 
     _prune_crs_snapshots(db)
 
-    applied, refusal = _activate(db, dir_version, created_by)
+    applied, refusal = _activate(db, dir_version, created_by, put_back)
     return {"ok": not refusal, "version": version, "file_hash": file_hash, "applied": applied, "error": refusal}
 
 
-def _activate(db: Session, dir_version: str, created_by: str | None) -> tuple[bool, str | None]:
+def _activate(
+    db: Session, dir_version: str, created_by: str | None, put_back: Callable[[], None] = lambda: None
+) -> tuple[bool, str | None]:
     """→ (does it run already, why it was rejected)"""
     from .config import apply_unless_pending, has_unapplied_changes
 
     previous = get_active_crs_version(db) or ""
     pending = has_unapplied_changes(db)
     set_setting(db, "crs_active_version", dir_version)
+
+    def undo() -> None:
+        put_back()
+        set_setting(db, "crs_active_version", previous)
+
     return apply_unless_pending(
-        db, pending, lambda: set_setting(db, "crs_active_version", previous),
+        db, pending, undo,
         created_by=created_by, comment=f"Auto-apply: CRS {dir_version}")
 
 
@@ -320,7 +368,7 @@ def get_crs_status(db: Session) -> dict[str, Any]:
 
     if active:
         dest = _crs_dir(active)
-        files_exist = os.path.exists(dest)
+        files_exist = os.path.exists(dest) and _crs_problem(dest) is None
         return {
             "mode": "filesystem",
             "active_version": active,

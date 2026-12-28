@@ -95,7 +95,7 @@ export default function PoliciesTab({ data, health, onAdd, onVersions, onRefresh
                   {exceptions > 0 && <div className="mt-1 text-xs"><Link to={`/waf?tab=exceptions&policy=${p.id}`} className={LINK}>{t('pages:waf.policies.exceptions', { number: exceptions })}</Link></div>}
                   {/* The one about the CRS is above the table. */}
                   {problemsOf(p, data).filter((problem) => problem !== 'crsMissing').map((problem) => (
-                    <Problem key={problem}>{t(`pages:waf.problems.${problem}`)}{problem === 'remoteFailed' && ` ${p.rule_set_last_error}`}</Problem>
+                    <Problem key={problem}>{t(`pages:waf.problems.${problem}`)}{problem === 'remoteFailed' && ` ${p.rule_set_last_error}`}{problem === 'badSignature' && ` ${p.signature_problem}`}</Problem>
                   ))}
                 </td>
                 <td className={dim}>

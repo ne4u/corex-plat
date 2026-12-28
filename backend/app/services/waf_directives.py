@@ -69,6 +69,9 @@ _CLIMBING_PATH = r"[\\%]|(?:^|/)\.\.(?:[/;?#\x00-\x20]|$)"
 _CLEAR_TYPE = r"\A\s*[\w.+-]+/[\w.+-]+\s*(?:;|\z)"
 
 
+# Older rows have the older names.
+_CRS_NAMES = ("coraza", "owasp-crs", "crs")
+
 # The rules that make the exceptions. Not where people number their own
 # signatures: an exception for those would turn off other exceptions.
 _EXCEPTION_ID_MIN = 4_000_000_000
@@ -642,9 +645,12 @@ def _app_directives(
     # blocked; the policy agent gets the action beside these directives and
     # decides with it what becomes of the request.
     engine = _safe_token(primary.engine) or "On"
-    paranoia = max(1, min(4, int(primary.paranoia_level or 1)))
-    inbound = int(primary.inbound_anomaly_threshold or 5)
-    outbound = int(primary.outbound_anomaly_threshold or 4)
+    # Only a policy with the CRS shows a sensitivity and scores. Those of another
+    # are the default, and would replace what was chosen for the CRS.
+    scored = next((r for r in rules if r.rule_set in _CRS_NAMES), primary)
+    paranoia = max(1, min(4, int(scored.paranoia_level or 1)))
+    inbound = int(scored.inbound_anomaly_threshold or 5)
+    outbound = int(scored.outbound_anomaly_threshold or 4)
 
     # CRS 3 reads the first of these variables, CRS 4 the others.
     levels = ("paranoia_level", "blocking_paranoia_level", "detection_paranoia_level")
@@ -708,7 +714,7 @@ def _app_directives(
     # image did, so the coraza.conf-recommended body-access directives are
     # emitted inline and a missing download degrades to a comment rather
     # than an Include that fails the whole profile load.
-    with_crs = [r for r in rules if r.rule_set in ("coraza", "owasp-crs", "crs")]
+    with_crs = [r for r in rules if r.rule_set in _CRS_NAMES]
     if with_crs:
         from .crs_downloader import _agent_crs_path, _crs_dir, get_active_crs_version
 
@@ -723,14 +729,12 @@ def _app_directives(
             lines.append("# OWASP CRS rule set selected but not installed — download a version under WAF Signatures > OWASP CRS")
 
     # Remote rule sets: Include downloaded .conf files from the shared volume.
-    from .rule_set_downloader import _agent_include_path, _rule_file_path
+    from .rule_set_downloader import agent_path, rule_file
 
     for i, r in enumerate(rules, 1):
         if r.rule_set == "remote" and r.rule_set_url:
-            abs_path = _rule_file_path(r.name)
-            if os.path.exists(abs_path):
-                agent_path = _agent_include_path(r.name)
-                lines.extend(_only_for([r], [f"Include {agent_path}"], 2 * i))
+            if path := rule_file(r):
+                lines.extend(_only_for([r], [f"Include {agent_path(path)}"], 2 * i))
             else:
                 lines.append(_comment(f"Remote rule set '{r.name}' not yet downloaded from {r.rule_set_url}"))
 

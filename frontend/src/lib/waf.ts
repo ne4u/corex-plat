@@ -20,6 +20,8 @@ export interface WafPolicy {
   rule_set_update_interval_hours: number
   rule_set_last_updated_at: string | null
   rule_set_last_error: string | null
+  /** Why one of its signatures does nothing. */
+  signature_problem?: string | null
   engine: Engine
   paranoia_level: number
   inbound_anomaly_threshold: number
@@ -159,7 +161,7 @@ export const isPathStart = (text: string) =>
 /** Which bodies are checked. A list with one that is no type would check them all. */
 export const isTypeList = (text: string) => splitList(text, /,/).every((type) => /^[a-z\d.+-]+(\/[a-z\d.+-]*)?\**$/i.test(type))
 
-export type PolicyProblem = 'crsMissing' | 'noSignatures' | 'remoteFailed' | 'remoteMissing' | 'noRedirect' | 'badPath' | 'badTypes' | 'noListener'
+export type PolicyProblem = 'crsMissing' | 'noSignatures' | 'remoteFailed' | 'remoteMissing' | 'badSignature' | 'noRedirect' | 'badPath' | 'badTypes' | 'noListener'
 export function problemsOf(policy: WafPolicy, data: WafData): PolicyProblem[] {
   const problems: PolicyProblem[] = []
   if (policy.rule_set === 'crs' && data.crs && !data.crs.files_present) problems.push('crsMissing')
@@ -168,6 +170,7 @@ export function problemsOf(policy: WafPolicy, data: WafData): PolicyProblem[] {
     if (policy.rule_set_last_error) problems.push('remoteFailed')
     else if (!policy.rule_set_last_updated_at) problems.push('remoteMissing')
   }
+  if (policy.signature_problem) problems.push('badSignature')
   if (modeOf(policy) === 'block' && policy.action === 'redirect' && !policy.redirect_url) problems.push('noRedirect')
   if (policy.path_pattern && !isPathStart(policy.path_pattern.trim())) problems.push('badPath')
   if (policy.content_types && !isTypeList(policy.content_types)) problems.push('badTypes')

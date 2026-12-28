@@ -2142,6 +2142,7 @@
       "noSignatures": "It has no signatures, so it checks nothing.",
       "remoteFailed": "The last download of its signatures failed:",
       "remoteMissing": "Its signatures are not downloaded yet, so it checks nothing.",
+      "badSignature": "One of its signatures does nothing.",
       "noRedirect": "There is no address to redirect to, so requests are refused.",
       "badPath": "Its path cannot be used, so it checks all paths.",
       "badTypes": "Its content types cannot be used, so it checks all bodies.",

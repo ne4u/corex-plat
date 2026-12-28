@@ -164,6 +164,14 @@ class WafRuleResponse(_WafRuleFields):
 
     model_config = ConfigDict(from_attributes=True)
 
+    @computed_field
+    @property
+    def signature_problem(self) -> str | None:
+        """Why one of its own or downloaded signatures does nothing."""
+        from ..services.waf_signatures import policy_signature_problem
+
+        return policy_signature_problem(self)
+
 
 class WafRuleReorder(BaseModel):
     ordered_ids: list[int]

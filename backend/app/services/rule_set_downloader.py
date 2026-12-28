@@ -9,6 +9,7 @@ container to include.
 import hashlib
 import logging
 import os
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from ..models.models import WafRule
 from .config import apply_unless_pending, get_config_status, has_unapplied_changes, invalidate_config_status
 from .rx_normalize import normalize_rx_text
 from .scheduler import PeriodicTask
+from .waf_signatures import has_signatures
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -31,16 +33,57 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def _rule_file_path(rule_name: str) -> str:
-    """Return the absolute filesystem path for a rule's downloaded .conf file."""
-    safe_name = "".join(c for c in rule_name if c.isalnum() or c in "-_") or "rule"
-    return os.path.join(os.path.abspath(settings.CUSTOM_RULES_DIR), f"{safe_name}.conf")
+def _rule_file_path(rule: WafRule) -> str:
+    """Where the signatures of a policy are saved. Not under its name: that can
+    change, and two can be alike without their special characters."""
+    return os.path.join(os.path.abspath(settings.CUSTOM_RULES_DIR), f"policy.{rule.id}.conf")
 
 
-def _agent_include_path(rule_name: str) -> str:
-    """Return the path as seen from inside the policy-agent container."""
-    safe_name = "".join(c for c in rule_name if c.isalnum() or c in "-_") or "rule"
-    return f"/app/data/custom-rules/{safe_name}.conf"
+def rule_file(rule: WafRule) -> str | None:
+    """The file with the signatures of a policy, if they were downloaded."""
+    path = _rule_file_path(rule)
+    if os.path.exists(path):
+        # A policy that got the ID of a deleted one has nothing of its own yet.
+        if rule.rule_set_last_updated_at is None and _is_from_elsewhere(rule, path):
+            return None
+        return path
+    if rule.rule_set_last_updated_at is None:
+        return None
+    # From before, when it was named after the policy. The agent reads that one
+    # until the next Apply, so it stays.
+    safe_name = "".join(c for c in rule.name if c.isalnum() or c in "-_") or "rule"
+    old = os.path.join(os.path.dirname(path), f"{safe_name}.conf")
+    if not os.path.exists(old):
+        return None
+    try:
+        shutil.copyfile(old, path + ".new")
+        os.replace(path + ".new", path)
+    except OSError as exc:
+        logger.warning("Could not copy %s to %s: %s", old, path, exc)
+        return old
+    return path
+
+
+def agent_path(path: str) -> str:
+    """The path as seen from inside the policy-agent container."""
+    return f"/app/data/custom-rules/{os.path.basename(path)}"
+
+
+_SOURCE = "# Downloaded for "
+
+
+def _source(rule: WafRule) -> str:
+    """Says where the signatures are from. Not the URL, which can have a password in it."""
+    asked = f"{rule.rule_set_url}\n{(rule.rule_set_sha256 or '').lower()}"
+    return _SOURCE + hashlib.sha256(asked.encode()).hexdigest()
+
+
+def _is_from_elsewhere(rule: WafRule, path: str) -> bool:
+    """Whether a file is from before the policy got another URL, such as that of a saved version."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        first = f.readline().rstrip("\n")
+    # Older files do not say it.
+    return first.startswith(_SOURCE) and first != _source(rule)
 
 
 # SHA256 of the content that was rejected, by rule id: the updater does not try it again.
@@ -61,7 +104,7 @@ def download_rule_set(db: Session, rule: WafRule, created_by: str = "system", re
         return {"ok": False, "error": rule.rule_set_last_error, "applied": False}
 
     # Write to the shared volume
-    path = Path(_rule_file_path(rule.name))
+    path = Path(_rule_file_path(rule))
     old = path.read_bytes() if path.exists() else None
     digest = hashlib.sha256(content).hexdigest()
     if content != old:
@@ -116,11 +159,18 @@ def _fetch(db: Session, rule: WafRule) -> bytes | None:
             logger.warning("SHA256 mismatch for rule set '%s'", rule.name)
             return None
 
+    if not has_signatures(content):
+        # An empty file, or a page that says what went wrong.
+        rule.rule_set_last_error = "There are no signatures in the file"
+        db.commit()
+        logger.warning("No signatures in the rule set for '%s'", rule.name)
+        return None
+
     # Normalize PCRE-isms the Rust rule engine rejects (see crs_downloader)
     content, rx_subs = normalize_rx_text(content)
     if rx_subs:
         logger.info("normalized %d @rx pattern(s) for the Rust rule engine in '%s'", rx_subs, rule.name)
-    return content.encode("utf-8")
+    return f"{_source(rule)}\n{content}".encode()
 
 
 class RuleSetUpdater(PeriodicTask):
@@ -163,9 +213,9 @@ class RuleSetUpdater(PeriodicTask):
         )
 
         for rule in rules:
-            file_exists = os.path.exists(_rule_file_path(rule.name))
-            if not file_exists:
-                # First download
+            path = rule_file(rule)
+            if path is None or _is_from_elsewhere(rule, path):
+                # First download from there
                 download_rule_set(db, rule, retry=False)
                 continue
 

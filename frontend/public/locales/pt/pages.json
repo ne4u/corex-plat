@@ -1556,6 +1556,7 @@
       "noSignatures": "Não tem assinaturas, por isso não verifica nada.",
       "remoteFailed": "O último download das assinaturas desta política falhou:",
       "remoteMissing": "As assinaturas desta política ainda não foram baixadas, por isso ela não verifica nada.",
+      "badSignature": "Uma das assinaturas desta política não faz nada.",
       "noRedirect": "Não há endereço para o redirecionamento, por isso as solicitações são recusadas.",
       "badPath": "O caminho desta política não pode ser usado, por isso ela verifica todos os caminhos.",
       "badTypes": "Os tipos de conteúdo desta política não podem ser usados, por isso ela verifica todos os corpos.",

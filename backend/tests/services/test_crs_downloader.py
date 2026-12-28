@@ -368,6 +368,7 @@ def test_get_crs_status_filesystem_mode(db, tmp_path, monkeypatch):
     monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
     d = os.path.join(str(tmp_path), "4.0.0")
     os.makedirs(d)
+    crs_downloader._extract_zip(_make_crs_zip(), d)
     set_setting(db, "crs_active_version", "4.0.0")
 
     status = get_crs_status(db)
@@ -422,3 +423,54 @@ def test_download_crs_replaces_existing_directory(db, tmp_path, monkeypatch):
     assert not os.path.exists(os.path.join(d, "old-stuff"))
     # New CRS files should be present
     assert os.path.exists(os.path.join(d, "rules", "REQUEST-901-INITIALIZATION.conf"))
+
+
+def _download(db, content: bytes, pending: bool = True, tag: str = "v4.0.0"):
+    api_resp = MagicMock(status_code=200)
+    api_resp.json.return_value = _mock_github_response(tag)
+    with (patch("app.services.crs_downloader.requests.get", side_effect=[api_resp, MagicMock(content=content)]),
+          patch("app.services.config.has_unapplied_changes", return_value=pending)):
+        return download_crs(db)
+
+
+def _files(root) -> dict[str, str]:
+    return {str(p.relative_to(root)): p.read_text() for p in root.rglob("*") if p.is_file()}
+
+
+def test_a_failed_download_keeps_the_version_in_use(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
+    assert _download(db, _make_crs_zip())["ok"]
+    before = _files(tmp_path)
+    broken = MagicMock(side_effect=OSError("No space left on device"))
+    assert "Extraction failed" in _download(db, b"<html>Bad gateway</html>")["error"]
+    with patch.object(crs_downloader, "_extract_zip", broken):
+        assert "No space left" in _download(db, _make_crs_zip())["error"]
+    assert _files(tmp_path) == before
+    assert get_crs_status(db)["files_present"] is True
+
+
+def test_a_refused_apply_brings_the_files_back(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
+    assert _download(db, _make_crs_zip())["ok"]
+    before = _files(tmp_path)
+    refused = {"rejected": True, "message": "the agent does not load it"}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(_make_crs_zip())) as old, zipfile.ZipFile(buf, "w") as new:
+        for name in old.namelist():
+            new.writestr(name, old.read(name) + b"# another file\n")
+    with patch("app.services.angie.apply_config", return_value=refused):
+        res = _download(db, buf.getvalue(), pending=False)
+    assert res["ok"] is False and res["error"] == "the agent does not load it"
+    assert _files(tmp_path) == before
+
+
+def test_a_download_with_other_folders_is_not_used(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(_make_crs_zip())) as old, zipfile.ZipFile(buf, "w") as new:
+        for name in old.namelist():
+            new.writestr(name.replace("/rules/", "/rules/request/"), old.read(name))
+    res = _download(db, buf.getvalue())
+    assert res["ok"] is False and "REQUEST-901" in res["error"]
+    assert get_crs_status(db)["mode"] == "none"
+    assert os.listdir(tmp_path) == []

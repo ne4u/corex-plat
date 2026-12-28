@@ -966,7 +966,8 @@ def _make_crs_zip_bytes(version: str = "4.0.0") -> bytes:
     with zipfile.ZipFile(buf, "w") as zf:
         top = f"coreruleset-{version}-minimal"
         zf.writestr(f"{top}/crs-setup.conf.example", "# CRS setup\n")
-        zf.writestr(f"{top}/rules/REQUEST-901.conf", "# rule\n")
+        zf.writestr(f"{top}/rules/REQUEST-901-INITIALIZATION.conf", "# rule\n")
+        zf.writestr(f"{top}/rules/REQUEST-949-BLOCKING-EVALUATION.conf", "# rule\n")
     return buf.getvalue()
 
 
@@ -1409,3 +1410,31 @@ def test_an_unknown_comparison_is_refused(client, db, field):
     setattr(old, field, "endsWith")
     db.commit()
     assert client.get("/api/v1/waf-exceptions").json()[0]["problem"] is None
+
+
+def test_signatures_that_do_nothing_are_refused(client, db):
+    bad = 'SecRulle ARGS "@rx evil" "id:1,phase:2,deny"'
+    good = 'SecRule ARGS "@rx evil" "id:1,phase:2,block"'
+    assert client.post("/api/v1/waf-rules", json={"name": "a", "rule_set": "custom", "sec_rules": bad}).status_code == 400
+    rid = client.post("/api/v1/waf-rules", json={"name": "a", "rule_set": "custom", "sec_rules": good}).json()["id"]
+    assert client.put(f"/api/v1/waf-rules/{rid}", json={"sec_rules": bad}).status_code == 400
+    # `block` works alone, but not next to the CRS.
+    res = client.put(f"/api/v1/waf-rules/{rid}", json={"rule_set": "crs"})
+    assert res.status_code == 400 and "deny" in res.json()["detail"]
+
+
+def test_an_old_policy_with_a_bad_signature_can_be_changed_and_says_so(client, db):
+    bad = 'SecRule ARGS "@rx (?=a)b" "id:1,phase:2,deny"'
+    rule = make_waf_rule(db, name="old", rule_set="custom", sec_rules=bad)
+    res = client.put(f"/api/v1/waf-rules/{rule.id}", json={"enabled": False, "sec_rules": bad})
+    assert res.status_code == 200
+    assert "never matches" in res.json()["signature_problem"]
+    assert "never matches" in client.get("/api/v1/waf-rules").json()[0]["signature_problem"]
+
+
+def test_an_imported_remote_policy_is_not_downloaded_yet(client, db):
+    rule = {"name": "feed", "rule_set": "remote", "rule_set_url": "https://example.com/a",
+            "rule_set_last_updated_at": "2026-01-01T00:00:00", "rule_set_last_error": "old"}
+    assert client.post("/api/v1/waf/rules/import", json={"rules": [rule]}).status_code == 200
+    got = client.get("/api/v1/waf-rules").json()[0]
+    assert got["rule_set_last_updated_at"] is None and got["rule_set_last_error"] is None

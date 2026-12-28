@@ -49,6 +49,7 @@ describe('policies', () => {
     expect(problems({ rule_set: 'custom', sec_rules: ' ' })).toEqual(['noSignatures'])
     expect(problems({ rule_set: 'remote' })).toEqual(['remoteMissing'])
     expect(problems({ rule_set: 'remote', rule_set_last_error: '404' })).toEqual(['remoteFailed'])
+    expect(problems({ signature_problem: 'The WAF does not know “SecRulle”' })).toEqual(['badSignature'])
     expect(problems({ action: 'redirect' })).toEqual(['noRedirect'])
     expect(problems({ path_pattern: '^/a' })).toEqual(['badPath'])
     expect(problems({ content_types: 'json; charset' })).toEqual(['badTypes'])
