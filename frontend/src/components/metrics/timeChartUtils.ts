@@ -21,3 +21,9 @@ export function tooltipRows(entries: readonly TooltipEntry[], limit = TOOLTIP_RO
 export function timeTicks(times: string[], format: (time: string) => string): string[] {
   return times.filter((time, i) => i === 0 || format(time) !== format(times[i - 1]))
 }
+
+/** The number of the point that is nearest to `x`, for points from one end of the plot to the other. */
+export function pointAt(x: number, plot: { x: number; width: number }, count: number): number {
+  const share = plot.width > 0 ? (x - plot.x) / plot.width : 0
+  return Math.round(Math.min(1, Math.max(0, share)) * (count - 1))
+}

@@ -42,7 +42,7 @@ def test_plaintext_force_https_listener_does_not_proxy_backend(db):
     cfg = angie.generate_config(db)
 
     assert "proxy_pass  http://plain_force_backend;" not in cfg
-    assert "return  301 https://$host$request_uri;" in cfg
+    assert "error_page  590  =301  https://$host$request_uri;" in cfg
 
 
 def test_tcp_listener_emits_selected_cipher_suite(db, tmp_path):

@@ -1516,6 +1516,14 @@ pub(crate) fn visitor_scheme(req: &Request) -> Option<&str> {
         .or_else(|| req.get("scheme"))
 }
 
+/// Set if Angie answers with a redirect of its own whoever is not stopped here,
+/// so that no application gets the request: "https" on a listener that sends
+/// everything to HTTPS, "rule" for a redirect (`_checked_redirect_body` in
+/// backend/app/services/angie.py).
+pub(crate) fn redirected(req: &Request) -> Option<&str> {
+    var_of(req, "redirect").filter(|kind| !kind.is_empty())
+}
+
 pub(crate) fn src_ip(req: &Request) -> Option<std::net::IpAddr> {
     req.get_ip("src-ip").or_else(|| req.get("src-ip")?.parse().ok())
 }

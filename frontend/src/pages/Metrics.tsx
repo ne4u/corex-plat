@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Activity, Shield, Gauge, ListChecks } from 'lucide-react'
 import { metrics } from '../services/api'
@@ -7,8 +7,10 @@ import BandwidthOverview from '../components/metrics/BandwidthOverview'
 import LiveStatus from '../components/metrics/LiveStatus'
 import { PALETTE } from '../components/metrics/palette'
 import TimeChart, { type ChartSeries } from '../components/metrics/TimeChart'
+import TimeWindowPicker from '../components/metrics/TimeWindowPicker'
 import WafOverview from '../components/metrics/WafOverview'
 import ZoneMetrics from '../components/metrics/ZoneMetrics'
+import { isFixed, keepLoading, windowParams, windowSeconds, type FixedWindow, type TimeWindow } from '../lib/timeWindow'
 
 interface MetricPoint {
   time: string
@@ -21,15 +23,6 @@ interface MetricPoint {
   stick_tables?: Record<string, number>
   stick_table_sizes?: Record<string, number>
 }
-
-const RANGES = [
-  { label: '5m', seconds: 300 },
-  { label: '15m', seconds: 900 },
-  { label: '1h', seconds: 3600 },
-  { label: '6h', seconds: 21600 },
-  { label: '1d', seconds: 86400 },
-  { label: '7d', seconds: 604800 },
-]
 
 function fmtBytesRate(bps: number): string {
   if (bps >= 1e9) return (bps / 1e9).toFixed(2) + ' GB/s'
@@ -113,7 +106,11 @@ const PROCESS_METRICS: ChartDef[] = [
 
 export default function Metrics() {
   const { t } = useTranslation(['pages', 'common'])
-  const [range, setRange] = useState(300)
+  // The last one is on. Below it are those to go back to.
+  const [windows, setWindows] = useState<TimeWindow[]>([{ seconds: 300 }])
+  const timeWindow = windows[windows.length - 1]
+  const range = windowSeconds(timeWindow)
+  const select = useCallback((window: FixedWindow) => setWindows((now) => [...now, window]), [])
   const [tab, setTab] = useState<'dataplane' | 'waf' | 'bandwidth' | 'status'>('dataplane')
   const [data, setData] = useState<MetricPoint[]>([])
   const [loading, setLoading] = useState(false)
@@ -123,28 +120,31 @@ export default function Metrics() {
 
   useEffect(() => {
     if (tab !== 'dataplane') return
+    // An answer for the window before must not replace that of this one.
+    let current = true
     const load = async () => {
       setLoading(true)
       setError(null)
-      const to = new Date().toISOString()
-      const from = new Date(Date.now() - range * 1000).toISOString()
+      const { from, to } = windowParams(timeWindow)
       try {
         const res = await metrics.get(from, to)
-        setData(res.data.data || [])
+        if (current) setData(res.data.data || [])
       } catch (err: any) {
+        if (!current) return
         const msg = err?.response?.data?.detail || err?.message || t('pages:metrics.failedToLoadMetrics')
         setError(msg)
         console.error('Metrics fetch error:', err)
       } finally {
-        setLoading(false)
+        if (current) setLoading(false)
       }
     }
-    load()
-    const id = setInterval(load, 30000)
-    return () => clearInterval(id)
-  }, [range, tab, t])
+    const stop = keepLoading(timeWindow, load)
+    return () => {
+      current = false
+      stop()
+    }
+  }, [timeWindow, tab, t])
 
-  const rangeLabel = RANGES.find((r) => r.seconds === range)?.label ?? ''
   const latest = data[data.length - 1]
 
   const proxyNames = useMemo(() => {
@@ -170,6 +170,7 @@ export default function Metrics() {
         format={m.format === 'bytes' ? fmtBytesRate : (v) => `${fmtNumber(v)}${/^[a-z]/i.test(unit) ? ' ' : ''}${unit}`}
         domain={m.yDomain}
         range={range}
+        onSelect={select}
       />
     )
   }
@@ -184,6 +185,7 @@ export default function Metrics() {
         series={series}
         format={format}
         range={range}
+        onSelect={select}
       />
     )
   }
@@ -196,19 +198,14 @@ export default function Metrics() {
           <h2 className="text-2xl font-bold">{t('pages:metrics.title')}</h2>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {tab !== 'status' && RANGES.map((opt) => (
-            <button
-              key={opt.seconds}
-              onClick={() => setRange(opt.seconds)}
-              className={`px-2 py-1 text-xs rounded ${
-                range === opt.seconds
-                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                  : 'bg-muted text-muted-foreground border border-subtle hover:bg-subtle'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+          {tab !== 'status' && (
+            <TimeWindowPicker
+              value={timeWindow}
+              onPreset={(preset) => setWindows([preset])}
+              onCustom={select}
+              onBack={windows.length > 1 ? () => setWindows(windows.slice(0, -1)) : undefined}
+            />
+          )}
           {loading && tab === 'dataplane' && <span className="text-xs text-muted-foreground">{t('pages:metrics.loading')}</span>}
           {wafLoading && tab === 'waf' && <span className="text-xs text-muted-foreground">{t('pages:metrics.loading')}</span>}
           {bandwidthLoading && tab === 'bandwidth' && <span className="text-xs text-muted-foreground">{t('pages:metrics.loading')}</span>}
@@ -239,7 +236,7 @@ export default function Metrics() {
 
           {!loading && !error && data.length === 0 && (
             <div className="rounded-lg border shadow-sm p-4 border-amber-500/30 bg-amber-500/10 text-amber-400 text-sm">
-              <p>{t('pages:metrics.noData')}</p>
+              <p>{t(isFixed(timeWindow) ? 'pages:metrics.window.noData' : 'pages:metrics.noData')}</p>
             </div>
           )}
 
@@ -257,7 +254,7 @@ export default function Metrics() {
           <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.systemMetrics')}</h3>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {PROCESS_METRICS.map(renderChart)}
-            <ZoneMetrics samples={data} range={range} />
+            <ZoneMetrics samples={data} range={range} onSelect={select} />
           </div>
 
           <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.sections.perProxy')}</h3>
@@ -277,11 +274,11 @@ export default function Metrics() {
       )}
 
       {tab === 'waf' && (
-        <WafOverview range={range} rangeLabel={rangeLabel} onLoadingChange={setWafLoading} />
+        <WafOverview timeWindow={timeWindow} onSelect={select} onLoadingChange={setWafLoading} />
       )}
 
       {tab === 'bandwidth' && (
-        <BandwidthOverview range={range} rangeLabel={rangeLabel} onLoadingChange={setBandwidthLoading} />
+        <BandwidthOverview timeWindow={timeWindow} onSelect={select} onLoadingChange={setBandwidthLoading} />
       )}
     </div>
   )

@@ -13,6 +13,8 @@ so model output is treated as untrusted too. The validator:
   ``'unsafe-*'`` / ``'strict-dynamic'`` keywords outright;
 * refuses to re-add origins the recommender held back (known bad, critical
   risk, first seen after the baseline);
+* only narrows a source to a path that covers everything the site was seen
+  loading from it, as models make up paths;
 * labels each suggestion as tightening or loosening the policy, and whether
   an added origin was ever observed on the site.
 """
@@ -28,7 +30,6 @@ import time
 from collections import deque
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
 
 from sqlalchemy.orm import Session
 
@@ -38,9 +39,10 @@ from .page_protect_recommend import _window, recommend_policy, source_origin
 logger = logging.getLogger(__name__)
 
 MAX_ORIGINS = 150
+MAX_PATHS = 5  # per origin
 MAX_INLINE_SAMPLES = 10
 MAX_SUGGESTIONS = 40
-REVIEWS_PER_HOUR = 20  # per process; each review is one model call
+REVIEWS_PER_HOUR = 20  # per process; each review is one model call, or two if the first answer is unusable
 
 KINDS = ("remove_source", "narrow_source", "add_source", "add_directive", "note")
 SEVERITIES = ("info", "low", "medium", "high")
@@ -98,7 +100,9 @@ _SYSTEM_PROMPT = (
     "- Prefer removing origins that look unrelated to the site's purpose, single-client, high risk or suspicious; "
     "narrowing a broad CDN origin to the path the site uses; and well-known companion origins a vendor needs "
     "(say so in the reason).\n"
+    "- Narrow a source only to a path that covers all paths in its evidence. Never make up a path.\n"
     "- Use directive names without -elem/-attr suffixes.\n"
+    "- At most 20 suggestions, the most important first. Each reason is one short sentence.\n"
     'Respond with one JSON object: {"summary": 1-3 sentences, "suggestions": [ {"kind": one of '
     + ", ".join(f'"{k}"' for k in KINDS)
     + ', "directive": string, "source": string (the existing or new source; omitted for add_directive and note), '
@@ -137,13 +141,6 @@ def reset_rate_limit() -> None:
 # ---------------------------------------------------------------------------
 # Input
 # ---------------------------------------------------------------------------
-
-
-def _path_of(url: str) -> str:
-    try:
-        return (urlsplit(url).path or "/")[:120]
-    except ValueError:
-        return ""
 
 
 def _inline_samples(db: Session, backend_names: list[str] | None) -> list[dict[str, str]]:
@@ -195,7 +192,8 @@ def build_review_input(db: Session, draft: dict[str, list[str]], recommendation:
                     "flags": item.get("flags", []),
                     "category": item.get("category"),
                     "risk_level": item.get("risk_level"),
-                    "sample_path": _path_of(item.get("sample_url") or ""),
+                    "paths": [p[:120] for p in item.get("paths", [])[:MAX_PATHS]],
+                    "path_count": len(item.get("paths", [])),
                 }
             )
     observed.sort(key=lambda o: (bool(o["flags"]), o["occurrences"]), reverse=True)
@@ -264,6 +262,11 @@ def _overlaps(host: str, hosts: set[str]) -> bool:
     return any(h and (host == h or host.endswith("." + h) or h.endswith("." + host)) for h in hosts)
 
 
+def _covers(source_path: str, path: str) -> bool:
+    """Whether a source with ``source_path`` allows ``path``."""
+    return path.startswith(source_path) if source_path.endswith("/") else path == source_path
+
+
 def _host_of_source(source: str) -> str:
     parsed = parse_host_source(source)
     return parsed["domain"] if parsed else ""
@@ -279,13 +282,14 @@ def validate_review(
 
     ``is_bad_host`` rejects additions on known-bad domains that were never observed (so never held back).
     """
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not data.keys() & {"summary", "suggestions"}:
         raise PolicyReviewError("The AI review returned an unusable result.", 502)
     summary = _clean_text(data.get("summary"), 1000)
     raw = data.get("suggestions")
     raw = raw if isinstance(raw, list) else []
 
     observed_hosts = {_host_of_source(item["origin"]) for items in recommendation["sources"].values() for item in items}
+    paths = {(d, item["origin"]): item.get("paths", []) for d, items in recommendation["sources"].items() for item in items}
     held_back = {(h["directive"], h["origin"]) for h in recommendation["held_back"]}
     held_hosts = {_host_of_source(h["origin"]) for h in recommendation["held_back"]}
 
@@ -293,7 +297,7 @@ def validate_review(
     seen: set[tuple[Any, ...]] = set()
     rejected = 0
     for item in raw[: MAX_SUGGESTIONS * 2]:
-        suggestion = _validate_one(item, draft, observed_hosts, held_back, held_hosts, is_bad_host)
+        suggestion = _validate_one(item, draft, observed_hosts, paths, held_back, held_hosts, is_bad_host)
         if suggestion is None:
             rejected += 1
             continue
@@ -312,6 +316,7 @@ def _validate_one(
     item: Any,
     draft: dict[str, list[str]],
     observed_hosts: set[str],
+    paths: dict[tuple[str, str], list[str]],
     held_back: set[tuple[str, str]],
     held_hosts: set[str],
     is_bad_host: Callable[[str], bool] | None,
@@ -363,6 +368,10 @@ def _validate_one(
         # exact resource, so only a directory (or no path) can be narrowed.
         base = old["path"] or "/"
         if not same_origin or not base.endswith("/") or len(new["path"]) <= len(base) or not new["path"].startswith(base):
+            return None
+        origin = f"{old['scheme']}://{old['host']}{old['domain']}" + (f":{old['port']}" if old["port"] else "")
+        used = [p for p in paths.get((directive, origin), []) if p.startswith(base)]
+        if not used or not all(_covers(new["path"], p) for p in used):
             return None
         out["replacement"] = replacement
         out["effect"] = "tightens"

@@ -151,7 +151,9 @@ impl Captcha {
         url_override: Option<&str>,
         mode: ChallengeMode,
     ) -> Challenge {
-        if self.cv_valid(req).await {
+        // A listener that only redirects to HTTPS does not serve the page. The
+        // one that the visitor is sent to asks for it.
+        if crate::modules::rules::redirected(req) == Some("https") || self.cv_valid(req).await {
             // captcha_cookie_valid → http-request allow parity.
             return Challenge::Solved;
         }
@@ -185,7 +187,7 @@ impl Captcha {
 }
 
 pub enum Challenge {
-    /// `_cv` cookie validated — bypass the rest of the pipeline.
+    /// `_cv` cookie validated, or nothing to solve here: this rule is settled.
     Solved,
     /// 302 redirect to the challenge page (carries ?cid=<token>).
     Verdict(Box<Verdict>),

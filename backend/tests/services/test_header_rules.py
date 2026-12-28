@@ -249,7 +249,7 @@ def test_the_backend_is_only_looked_up_early_for_answers_without_it(db, sites):
     db.add(Redirect(name="old", source="/blog/old", target="/blog/new", type="permanent"))
     db.flush()
     cfg = angie.generate_config(db)
-    assert cfg.index("# site of backend rule") < cfg.index("return 301")
+    assert cfg.index("# site of backend rule") < cfg.index("goto @cx_redirect_301")
 
 
 def test_of_two_rules_for_a_header_the_more_specific_one_is_sent(db, sites):

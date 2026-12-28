@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Gauge } from 'lucide-react'
 import { cache } from '../../services/api'
+import { isFixed, keepLoading, windowLength, windowParams, windowSeconds, type FixedWindow, type TimeWindow } from '../../lib/timeWindow'
 import { cn } from '../../lib/utils'
 import { formatBytes } from './liveStatusUtils'
 import TimeChart from './TimeChart'
@@ -44,9 +45,9 @@ function ShareBar({ saved, width = 100, className }: { saved: Shares; width?: nu
   )
 }
 
-export default function BandwidthOverview({ range, rangeLabel, onLoadingChange }: {
-  range: number
-  rangeLabel: string
+export default function BandwidthOverview({ timeWindow, onSelect, onLoadingChange }: {
+  timeWindow: TimeWindow
+  onSelect: (window: FixedWindow) => void
   onLoadingChange?: (loading: boolean) => void
 }) {
   const { t } = useTranslation('pages')
@@ -55,15 +56,12 @@ export default function BandwidthOverview({ range, rangeLabel, onLoadingChange }
   const [all, setAll] = useState(false)
 
   useEffect(() => {
-    // An answer for the range before must not replace that of this one.
+    // An answer for the window before must not replace that of this one.
     let current = true
     const load = async () => {
       onLoadingChange?.(true)
       try {
-        const res = await cache.metrics({
-          from: new Date(Date.now() - range * 1000).toISOString(),
-          to: new Date().toISOString(),
-        })
+        const res = await cache.metrics({ ...windowParams(timeWindow) })
         if (!current) return
         setData(res.data)
         setFailed(false)
@@ -75,13 +73,12 @@ export default function BandwidthOverview({ range, rangeLabel, onLoadingChange }
         if (current) onLoadingChange?.(false)
       }
     }
-    load()
-    const id = setInterval(load, 30000)
+    const stop = keepLoading(timeWindow, load)
     return () => {
       current = false
-      clearInterval(id)
+      stop()
     }
-  }, [range, onLoadingChange])
+  }, [timeWindow, onLoadingChange])
 
   const series = useMemo(() => METHODS.map((m) => ({ key: m.key, label: t(`metrics.bandwidth.${m.name}`), color: m.color })), [t])
   const points = useMemo(() => (data?.snapshots ?? []).map((s) => ({ time: s.timestamp, values: Object.fromEntries(METHODS.map((m) => [m.key, s[m.key]])) })), [data])
@@ -103,7 +100,7 @@ export default function BandwidthOverview({ range, rangeLabel, onLoadingChange }
             <Gauge className="h-5 w-5 text-emerald-400" />
             <h3 className="text-lg font-semibold text-secondary-foreground">{t('metrics.bandwidthSaved')}</h3>
           </div>
-          <p className="text-sm text-muted-foreground">{t('metrics.noBandwidthMetrics')}</p>
+          <p className="text-sm text-muted-foreground">{t(isFixed(timeWindow) ? 'metrics.window.noData' : 'metrics.noBandwidthMetrics')}</p>
         </div>
       </div>
     )
@@ -120,7 +117,7 @@ export default function BandwidthOverview({ range, rangeLabel, onLoadingChange }
       {failure}
       <section className="grid gap-6 rounded-lg border border-border bg-card p-5 shadow-sm lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <div>
-          <p className="text-sm text-muted-foreground">{t('metrics.bandwidth.totalSaved')} · {rangeLabel}</p>
+          <p className="text-sm text-muted-foreground">{t('metrics.bandwidth.totalSaved')} · {windowLength(timeWindow)}</p>
           <p className="mt-1 text-4xl font-bold tabular-nums text-emerald-400">{formatBytes(total)}</p>
           <p className="mt-2 text-xs text-muted-foreground">{t(total > 0 ? 'metrics.bandwidth.totalHint' : 'metrics.bandwidth.nothing')}</p>
         </div>
@@ -154,7 +151,8 @@ export default function BandwidthOverview({ range, rangeLabel, onLoadingChange }
           domain={[0, 'auto']}
           stacked
           height={260}
-          range={range}
+          range={windowSeconds(timeWindow)}
+          onSelect={onSelect}
         />
       )}
 

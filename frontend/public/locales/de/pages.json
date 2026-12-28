@@ -502,6 +502,16 @@
     },
     "chart": {
       "more": "+{{n}} weitere"
+    },
+    "window": {
+      "custom": "Benutzerdefiniert",
+      "title": "Benutzerdefiniertes Zeitfenster",
+      "from": "Von",
+      "to": "Bis",
+      "invalid": "Der Beginn muss vor dem Ende und in der Vergangenheit liegen.",
+      "hint": "Oder ziehen Sie mit der Maus über ein Diagramm, um dort ein Zeitfenster auszuwählen.",
+      "back": "Zurück zum vorherigen Zeitfenster",
+      "noData": "Keine Daten für dieses Zeitfenster. Ältere Metriken werden nach einiger Zeit gelöscht."
     }
   },
   "auditLogs": {

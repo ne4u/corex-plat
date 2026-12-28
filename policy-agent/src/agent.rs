@@ -1716,7 +1716,7 @@ impl PolicyAgent {
 
         // API discovery: record every in-scope request (denied and
         // unauthenticated included) once the verdict is known.
-        let mut disc = if rt.discovery.enabled() {
+        let mut disc = if rt.discovery.enabled() && rules::redirected(req).is_none() {
             let opted = var_of(req, "api_armor").is_some_and(|v| v == "1" || v == "true");
             if rt.discovery.scope_all() || rt.armor.gated(req, opted) {
                 rt.discovery.begin(
@@ -1937,6 +1937,9 @@ impl PolicyAgent {
         armor: &mut Option<ArmorData>,
     ) -> Verdict {
         let listener = Self::listener_id(req);
+        // API Armor, agent governance and business logic protect applications,
+        // and none gets this request. A redirected login is no login either.
+        let redirected = rules::redirected(req).is_some();
         let mut skip_ratelimit = false;
         let mut skip_waf = false;
 
@@ -1993,7 +1996,7 @@ impl PolicyAgent {
         let listener_opted = var_of(req, "api_armor").is_some_and(|v| v == "1" || v == "true");
         let mut claim_headers: Vec<(String, String)> = Vec::new();
         let mut strip_headers: Vec<String> = Vec::new();
-        *armor = if rt.armor.gated(req, listener_opted) {
+        *armor = if !redirected && rt.armor.gated(req, listener_opted) {
             let cut = cut_body(rt, req).is_some();
             if cut || rt.armor.body_oversize(req) {
                 let msg = match cut {
@@ -2143,7 +2146,7 @@ impl PolicyAgent {
             // not keep rejecting requests after parsing is turned off.
             use crate::modules::armor::fingerprint as fp;
             let cfg = &rt.raw.req_fp;
-            let inspect_body = cfg.enabled && cfg.parse_body;
+            let inspect_body = cfg.enabled && cfg.parse_body && !redirected;
             let body_len = crate::modules::request_body_len(req);
             let oversize = inspect_body && cfg.max_body_bytes > 0 && body_len > cfg.max_body_bytes;
             if oversize && cfg.enforce_max_body && fp::is_fp_body(req) {
@@ -2177,7 +2180,7 @@ impl PolicyAgent {
         {
             strip_headers.push(corex_identity::assertion::HEADER.to_string());
         }
-        let governed = rt
+        let governed = !redirected && rt
             .raw
             .governance
             .http_governed(listener, crate::modules::armor::request_backend_id(req));
@@ -2235,7 +2238,8 @@ impl PolicyAgent {
 
         // 1.59 business logic: before risk and security rules, so an
         //    `allow` rule cannot skip it.
-        let plan = beside(req.body.len(), || rt.logic.plan(req, listener, self.bans.any_logic()));
+        let plan = beside(req.body.len(), || rt.logic.plan(req, listener, self.bans.any_logic()))
+            .filter(|_| !redirected);
         let wanted = Self::wanted(rt, req, listener, plan.as_ref(), armor_data.as_ref());
         let mut caller = self.logins.lookup(rt.valkey.as_ref(), wanted).await;
         rate_who.login = caller.user_key();
@@ -6568,6 +6572,65 @@ mod tests {
         agent.limits.clear_all();
         assert_eq!(visit("").await, asked, "until the duration is over");
         assert_eq!(visit("_cv=solved").await, passes);
+    }
+
+    /// Angie sent redirects without asking, so a scanner got its 301 each time,
+    /// whatever the limits said. What Angie asks now must not be challenged on a
+    /// listener that only redirects to HTTPS: it does not serve that page.
+    #[tokio::test]
+    async fn a_redirect_keeps_to_rules_and_limits() {
+        for (kind, challenged) in [("https", "allow"), ("rule", "redirect"), ("", "redirect")] {
+            let agent = ruled_agent(None, &events_path(), json!({"rate_limits": [{
+                "id": 1, "name": "301s", "enabled": true, "limit_type": "response_code", "match_status_code": 301,
+                "events": 2, "window_secs": 60, "duration_secs": 300, "action": "block",
+            }]}));
+            let visit = async |uri: &str| {
+                let (mut request, mut response) = exchange("a", "1-1", uri, "");
+                response.fields.insert("status".into(), http_response(301).fields["status"].clone());
+                for req in [&mut request, &mut response] {
+                    set_var(req, "redirect", kind);
+                }
+                let v = agent.handle(&request).await;
+                if v.action == "allow" {
+                    agent.handle(&response).await;
+                }
+                (v.action.to_string(), v.status)
+            };
+            let refused = |status| ("deny".to_string(), Some(status));
+            assert_eq!(visit("/challenge").await.0, challenged, "{kind}");
+            assert_eq!(visit("/challenge?q=evil").await, match kind {
+                "https" => refused(403),
+                _ => ("redirect".into(), Some(302)),
+            }, "the challenge must not switch off what comes after it");
+            assert_eq!(visit("/?q=evil").await, refused(403), "{kind}");
+            for _ in 0..3 {
+                visit("/").await;
+            }
+            assert_eq!(visit("/").await, refused(429), "{kind}");
+        }
+    }
+
+    /// Neither is there an application to protect, nor does it answer: a
+    /// redirected login is no login.
+    #[tokio::test]
+    async fn a_redirect_is_not_checked_for_an_application() {
+        let armor = PolicyAgent::new(serde_json::from_value(json!({"api_armor": {"enabled": true, "auth_policies": [{
+            "id": 1, "name": "web", "enabled": true, "auth_type": "jwt", "on_failure": "block", "jwt_secret": "s3cret",
+        }]}})).unwrap(), None).unwrap();
+        let logic = PolicyAgent::new(logic_bundle("block"), None).unwrap();
+        let governed = PolicyAgent::new(governed_bundle().0, None).unwrap();
+        for kind in ["https", "rule", ""] {
+            let expected = if kind.is_empty() { "deny" } else { "allow" };
+            let mut req = logic_request("bob", None::<&str>);
+            set_var(&mut req, "redirect", kind);
+            assert_eq!(armor.handle(&req).await.action, expected, "API Armor, {kind}");
+            let mut req = logic_request("bob", Some("alice"));
+            set_var(&mut req, "redirect", kind);
+            assert_eq!(logic.handle(&req).await.action, expected, "business logic, {kind}");
+            let mut req = governed_request("nobody", "/v1/x");
+            set_var(&mut req, "redirect", kind);
+            assert_eq!(governed.handle(&req).await.action, expected, "agent governance, {kind}");
+        }
     }
 
     /// Limits that count responses or WAF hits refused requests whatever their

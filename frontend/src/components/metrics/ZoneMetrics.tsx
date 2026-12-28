@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { FixedWindow } from '../../lib/timeWindow'
 import { formatBytes } from './liveStatusUtils'
 import TimeChart, { type ChartPoint } from './TimeChart'
 import UsageBar from './UsageBar'
@@ -14,7 +15,7 @@ const AGENT = [
 ]
 
 /** Only what is worth a look over time. The Status tab lists all memory zones. */
-export default function ZoneMetrics({ samples, range }: { samples: ZoneSample[]; range: number }) {
+export default function ZoneMetrics({ samples, range, onSelect }: { samples: ZoneSample[]; range: number; onSelect: (window: FixedWindow) => void }) {
   const { t } = useTranslation('pages')
   const agent = useMemo(() => {
     const names = tablesInUse('agent:', samples)
@@ -32,10 +33,10 @@ export default function ZoneMetrics({ samples, range }: { samples: ZoneSample[];
   return (
     <>
       {agent.length > 0 && (
-        <TimeChart title={t('metrics.zones.agentTitle')} points={points} series={agent} legend domain={[0, 'auto']} range={range} />
+        <TimeChart title={t('metrics.zones.agentTitle')} points={points} series={agent} legend whole domain={[0, 'auto']} range={range} onSelect={onSelect} />
       )}
       {caches.length > 0 && (
-        <TimeChart title={t('metrics.zones.cacheTitle')} points={points} series={caches} legend format={formatBytes} domain={[0, 'auto']} range={range} />
+        <TimeChart title={t('metrics.zones.cacheTitle')} points={points} series={caches} legend format={formatBytes} domain={[0, 'auto']} range={range} onSelect={onSelect} />
       )}
       {full.length > 0 && (
         <section className="space-y-2 rounded-lg border border-amber-500/30 bg-card p-4 shadow-sm lg:col-span-2">

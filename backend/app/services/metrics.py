@@ -355,7 +355,16 @@ def get_metrics(
     }
 
     points: list[dict[str, Any]] = []
-    prev_snapshot: MetricSnapshot | None = None
+    # The sample before the window. Without it, the rates of the first point are 0.
+    prev_snapshot = (
+        db.query(MetricSnapshot)
+        .filter(
+            MetricSnapshot.captured_at < start,
+            MetricSnapshot.captured_at >= start - timedelta(seconds=settings.METRICS_SAMPLE_INTERVAL_SECONDS * 2),
+        )
+        .order_by(MetricSnapshot.captured_at.desc())
+        .first()
+    )
     for ts in sorted(bucket_ids):
         entry = bucket_ids[ts]
         first = full_by_id.get(entry["first_id"])

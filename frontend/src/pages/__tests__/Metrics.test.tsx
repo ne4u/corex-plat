@@ -1,12 +1,13 @@
 /// <reference types="vitest/globals" />
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { vi } from 'vitest'
 import Metrics from '../Metrics'
-import { timeTicks, tooltipRows } from '../../components/metrics/timeChartUtils'
+import { pointAt, timeTicks, tooltipRows } from '../../components/metrics/timeChartUtils'
+import { fixedWindow, windowBetween, windowLength } from '../../lib/timeWindow'
 import { nearlyFullZones, tablesInUse, type ZoneSample } from '../../components/metrics/zoneUtils'
 
 const h = vi.hoisted(() => ({ get: vi.fn(), cache: vi.fn() }))
@@ -119,13 +120,90 @@ describe('bandwidth saved', () => {
   })
 })
 
+describe('custom time window', () => {
+  const openForm = async () => {
+    await userEvent.click(screen.getByRole('button', { name: 'Custom' }))
+    return within(screen.getByRole('dialog', { name: 'Custom time window' }))
+  }
+  const fill = (form: ReturnType<typeof within>, from: string, to: string) => {
+    fireEvent.change(form.getByLabelText('From'), { target: { value: from } })
+    fireEvent.change(form.getByLabelText('To'), { target: { value: to } })
+  }
+  // The zone of the browser, as nothing else is set.
+  const iso = (local: string) => new Date(local).toISOString()
+
+  it('loads the window once on each tab, and goes back to the one before', async () => {
+    h.cache.mockResolvedValue(answer(saved(0, 0, 0, 0)))
+    render(<Metrics />)
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(1))
+    const form = await openForm()
+    fill(form, '2026-01-05T10:00', '2026-01-05T11:30')
+    await userEvent.click(form.getByRole('button', { name: 'Apply' }))
+
+    const window = [iso('2026-01-05T10:00'), iso('2026-01-05T11:30')]
+    await waitFor(() => expect(h.get).toHaveBeenLastCalledWith(...window))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button', { name: '5m' })).toHaveAttribute('aria-pressed', 'false')
+    expect(await screen.findByText(/^No data for this time window/)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /bandwidth/i }))
+    expect(h.cache).toHaveBeenLastCalledWith({ from: window[0], to: window[1] })
+    expect(await screen.findByText(/1h 30m/)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Back to the previous time window' }))
+    expect(screen.getByRole('button', { name: '5m' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: 'Back to the previous time window' })).toBeNull()
+  })
+
+  it.each([
+    ['2026-01-05T11:00', '2026-01-05T10:00'],
+    ['2026-01-05T11:00', ''],
+    ['2999-01-01T00:00', '2999-01-02T00:00'],
+  ])('refuses %s to %s', async (from, to) => {
+    render(<Metrics />)
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(1))
+    const form = await openForm()
+    fill(form, from, to)
+    await userEvent.click(form.getByRole('button', { name: 'Apply' }))
+    expect(form.getByRole('alert')).toBeInTheDocument()
+    expect(h.get).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes both ends of what is selected in a chart', () => {
+    const times = ['2026-01-05T10:00:00+00:00', '2026-01-05T10:05:00+00:00', '2026-01-05T10:10:00+00:00', '2026-01-05T10:25:00+00:00']
+    const ms = (time: string) => Date.parse(`2026-01-05T${time}:00Z`)
+    const expected = { from: ms('10:05'), to: ms('10:15') }
+    expect(windowBetween(times, times[1], times[2])).toEqual(expected)
+    expect(windowBetween(times, times[2], times[1])).toEqual(expected)
+    expect(windowBetween(times, times[1], times[1])).toBeNull()
+    // The last point can stand for a time that is not over yet.
+    expect(windowBetween(times, times[0], times[3], ms('10:27'))).toEqual({ from: ms('10:00'), to: ms('10:27') })
+  })
+
+  it('finds the point below the mouse, also from outside of the chart', () => {
+    const plot = { x: 70, width: 400 }
+    expect([0, 70, 119, 121, 470, 900].map((x) => pointAt(x, plot, 5))).toEqual([0, 0, 0, 1, 4, 4])
+    expect(pointAt(100, { x: 0, width: 0 }, 5)).toBe(0)
+  })
+
+  it('has at least a minute', () => {
+    expect(fixedWindow(1_000_000, 1_020_000, 9_000_000)).toEqual({ from: 980_000, to: 1_040_000 })
+    expect(fixedWindow(1_000_000, 1_020_000, 1_020_000)).toEqual({ from: 960_000, to: 1_020_000 })
+  })
+
+  it('has a short name for its length', () => {
+    expect([300, 3600, 86400, 604800, 5400, 97200, 90_060].map((seconds) => windowLength({ seconds })))
+      .toEqual(['5m', '1h', '1d', '7d', '1h 30m', '1d 3h', '1d 1h'])
+  })
+})
+
 describe('metrics locales', () => {
   const dir = join(process.cwd(), 'public', 'locales')
   const keys = (value: unknown, prefix = ''): string[] =>
     value && typeof value === 'object' ? Object.entries(value).flatMap(([k, v]) => keys(v, `${prefix}.${k}`)) : [prefix]
   const read = (lang: string) => {
-    const { zones, chart, bandwidth } = JSON.parse(readFileSync(join(dir, lang, 'pages.json'), 'utf-8')).metrics
-    return keys({ zones, chart, bandwidth }).sort()
+    const { zones, chart, bandwidth, window } = JSON.parse(readFileSync(join(dir, lang, 'pages.json'), 'utf-8')).metrics
+    return keys({ zones, chart, bandwidth, window }).sort()
   }
   it.each(readdirSync(dir))('%s has the same keys as English', (lang) => expect(read(lang)).toEqual(read('en')))
 })

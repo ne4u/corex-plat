@@ -502,6 +502,16 @@
     },
     "chart": {
       "more": "+{{n}} mais"
+    },
+    "window": {
+      "custom": "Personalizado",
+      "title": "Período personalizado",
+      "from": "De",
+      "to": "Até",
+      "invalid": "O início deve ser anterior ao fim e estar no passado.",
+      "hint": "Ou arraste sobre um gráfico para selecionar um período nele.",
+      "back": "Voltar ao período anterior",
+      "noData": "Não há dados para este período. As métricas antigas são excluídas depois de algum tempo."
     }
   },
   "auditLogs": {

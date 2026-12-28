@@ -681,6 +681,16 @@
     },
     "chart": {
       "more": "+{{n}} more"
+    },
+    "window": {
+      "custom": "Custom",
+      "title": "Custom time window",
+      "from": "From",
+      "to": "To",
+      "invalid": "The start must be before the end, and in the past.",
+      "hint": "Or drag across a chart to select a time window there.",
+      "back": "Back to the previous time window",
+      "noData": "No data for this time window. Older metrics are deleted after a while."
     }
   },
   "auditLogs": {

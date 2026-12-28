@@ -89,3 +89,23 @@ def test_get_metrics_single_snapshot_uses_sample_interval(db):
     # With no first row, rates are 0 (no delta). The point still has process info.
     assert points[0]["process"]["current_connections"] == 1
     assert points[0]["frontend"]["responses_rate"] == 0.0
+
+
+def test_the_first_point_has_a_rate(db):
+    """From the sample before the window. One from long ago is no help."""
+    start = datetime(2026, 1, 5, 10, 0)
+    interval = metrics.settings.METRICS_SAMPLE_INTERVAL_SECONDS
+    for seconds, total in ((-interval * 50, "0"), (-interval + 5, "100"), (5, "160")):
+        db.add(MetricSnapshot(
+            captured_at=start + timedelta(seconds=seconds),
+            process_info={},
+            stats=[_fe_row("fe1", hrsp_2xx=total, bin="0", bout="0")],
+        ))
+    db.commit()
+
+    [point] = metrics.get_metrics(db, start, start + timedelta(minutes=1), step=60)
+    assert point["frontend"]["responses_rate"] == 60 / interval
+
+    earlier = start - timedelta(seconds=interval)
+    [point] = metrics.get_metrics(db, earlier, earlier + timedelta(seconds=10), step=60)
+    assert point["frontend"]["responses_rate"] == 0.0

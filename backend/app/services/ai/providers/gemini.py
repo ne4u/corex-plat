@@ -9,11 +9,11 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from .base import (
+    Answer,
     Event,
     Message,
     ProviderAdapter,
     ProviderError,
-    extract_json_object,
     http_client,
     iter_sse_data,
     raise_for_status,
@@ -192,22 +192,25 @@ class GeminiAdapter(ProviderAdapter):
             yield c
         yield {"type": "done", "stop_reason": stop_reason}
 
-    async def complete_json(self, system: str, user: str, model: str) -> dict[str, Any]:
-        body = {
+    async def _complete(self, system: str, user: str, model: str, *, json_mode: bool) -> Answer:
+        body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"responseMimeType": "application/json"},
         }
+        if json_mode:
+            body["generationConfig"] = {"responseMimeType": "application/json"}
         url = f"{GEMINI_BASE_URL}/models/{quote(model, safe='')}:generateContent"
         async with http_client() as client:
             resp = await client.post(url, headers=self._headers(), json=body)
             await raise_for_status(resp)
             data = resp.json()
         try:
-            parts = data["candidates"][0]["content"]["parts"]
-        except (KeyError, IndexError, TypeError) as exc:
+            candidate = data["candidates"][0]
+            # No parts if the thoughts used up the output limit.
+            parts = (candidate.get("content") or {}).get("parts") or []
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ProviderError("Unexpected Gemini response shape") from exc
-        return extract_json_object("".join(p.get("text", "") for p in parts if not p.get("thought")))
+        return Answer("".join(p.get("text", "") for p in parts if not p.get("thought")), candidate.get("finishReason"))
 
     async def list_models(self) -> list[str]:
         async with http_client() as client:

@@ -502,6 +502,16 @@
     },
     "chart": {
       "more": "+{{n}} altri"
+    },
+    "window": {
+      "custom": "Personalizzato",
+      "title": "Intervallo di tempo personalizzato",
+      "from": "Da",
+      "to": "A",
+      "invalid": "L'inizio deve precedere la fine ed essere nel passato.",
+      "hint": "Oppure trascina su un grafico per selezionare lì un intervallo.",
+      "back": "Torna all'intervallo precedente",
+      "noData": "Nessun dato per questo intervallo. Le metriche meno recenti vengono eliminate dopo un certo periodo."
     }
   },
   "auditLogs": {

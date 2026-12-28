@@ -11,11 +11,11 @@ from uuid import uuid4
 import httpx
 
 from .base import (
+    Answer,
     Event,
     Message,
     ProviderAdapter,
     ProviderError,
-    extract_json_object,
     http_client,
     iter_sse_data,
     parse_arguments,
@@ -33,6 +33,11 @@ async def _payloads(resp: httpx.Response) -> AsyncIterator[str]:
         return
     async for data in iter_sse_data(resp):
         yield data
+
+
+def _error_detail(error: Any) -> str:
+    detail = error.get("message") or json.dumps(error) if isinstance(error, dict) else str(error)
+    return detail[:500]
 
 
 class OpenAIAdapter(ProviderAdapter):
@@ -124,8 +129,7 @@ class OpenAIAdapter(ProviderAdapter):
                         continue
                     error = chunk.get("error")
                     if error:
-                        detail = error.get("message") or json.dumps(error) if isinstance(error, dict) else str(error)
-                        raise ProviderError(f"Provider error: {detail[:500]}")
+                        raise ProviderError(f"Provider error: {_error_detail(error)}")
                     for choice in chunk.get("choices") or []:
                         delta = choice.get("delta") or choice.get("message") or {}
                         if delta.get("content"):
@@ -156,12 +160,12 @@ class OpenAIAdapter(ProviderAdapter):
             }
         yield {"type": "done", "stop_reason": stop_reason}
 
-    async def complete_json(self, system: str, user: str, model: str) -> dict[str, Any]:
+    async def _complete(self, system: str, user: str, model: str, *, json_mode: bool) -> Answer:
         body: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }
-        if self.base_url is None or self._is_azure():
+        if json_mode and (self.base_url is None or self._is_azure()):
             body["response_format"] = {"type": "json_object"}
         async with http_client() as client:
             resp = await client.post(
@@ -170,10 +174,16 @@ class OpenAIAdapter(ProviderAdapter):
             await raise_for_status(resp)
             data = resp.json()
         try:
-            text = data["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError, TypeError) as exc:
+            choice = data["choices"][0]
+            text = choice["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+            if isinstance(data, dict) and data.get("error"):
+                raise ProviderError(f"Provider error: {_error_detail(data['error'])}") from exc
             raise ProviderError("Unexpected completion response shape") from exc
-        return extract_json_object(text)
+        if isinstance(text, list):
+            # Parts, where the thoughts of a reasoning model have their own type.
+            text = "".join(p.get("text") or "" for p in text if isinstance(p, dict) and p.get("type") == "text")
+        return Answer(text, choice.get("finish_reason"))
 
     def _models_url(self) -> str:
         url = self._url("/models")

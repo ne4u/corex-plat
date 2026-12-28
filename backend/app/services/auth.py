@@ -145,13 +145,15 @@ def refresh_token(user: User, db: Session):
         {"sub": user.username, "role": user.role, "pwd_exp": expired},
         expires_delta=expires,
     )
-    return {"access_token": token, "token_type": "bearer"}
+    return {"access_token": token, "token_type": "bearer", "expires_in": int(expires.total_seconds())}
 
 
-def get_session_settings(user: User, db: Session):
+def get_session_settings(user: User, db: Session, token_payload: dict | None = None):
+    exp = (token_payload or {}).get("exp")
     return SessionSettingsResponse(
         timeout_minutes=_session_timeout_minutes(db),
         warning_seconds=_session_warning_seconds(db),
+        expires_in=max(0, int(exp - datetime.now(UTC).timestamp())) if exp else None,
         password_expired=is_password_expired(user, db),
         password_policy=get_password_policy(db),
     )

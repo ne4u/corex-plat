@@ -1,17 +1,11 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  Area,
-  AreaChart,
-  CartesianGrid,
   Cell,
-  Legend,
   Pie,
   PieChart,
   ResponsiveContainer,
   Tooltip,
-  XAxis,
-  YAxis,
 } from 'recharts'
 import { ArrowDown, ArrowUp, Minus, Shield } from 'lucide-react'
 import { ComposableMap, Geographies } from 'react-simple-maps'
@@ -19,7 +13,9 @@ import { wafMetrics } from '../../services/api'
 import { numericToAlpha2, alpha2ToName } from '../../countryCodes'
 import { useDateTime } from '../../contexts/DateTimeContext'
 import { formatInTzSafe, resolveTimezone } from '../../lib/dateTime'
+import { keepLoading, windowLength, windowParams, windowSeconds, type FixedWindow, type TimeWindow } from '../../lib/timeWindow'
 import { chartTooltipContentStyle, chartTooltipLabelStyle } from '../../lib/utils'
+import TimeChart from './TimeChart'
 
 export interface WafKpis {
   flagged: number
@@ -282,14 +278,13 @@ function CountryMap({ countries }: { countries: Record<string, number> }) {
 }
 
 export default function WafOverview({
-  range, rangeLabel, onLoadingChange,
+  timeWindow, onSelect, onLoadingChange,
 }: {
-  range: number
-  rangeLabel: string
+  timeWindow: TimeWindow
+  onSelect?: (window: FixedWindow) => void
   onLoadingChange?: (loading: boolean) => void
 }) {
   const { t } = useTranslation('pages')
-  const { formatTimeCompact, formatDateTimeCompact } = useDateTime()
   const [summary, setSummary] = useState<WafSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -297,8 +292,7 @@ export default function WafOverview({
     let cancelled = false
     const load = async () => {
       onLoadingChange?.(true)
-      const to = new Date().toISOString()
-      const from = new Date(Date.now() - range * 1000).toISOString()
+      const { from, to } = windowParams(timeWindow)
       try {
         const res = await wafMetrics.summary(from, to)
         if (!cancelled) {
@@ -311,23 +305,21 @@ export default function WafOverview({
         if (!cancelled) onLoadingChange?.(false)
       }
     }
-    load()
-    const id = setInterval(load, 30000)
+    const stop = keepLoading(timeWindow, load)
     return () => {
       cancelled = true
-      clearInterval(id)
+      stop()
     }
-  }, [range, onLoadingChange, t])
+  }, [timeWindow, onLoadingChange, t])
 
-  const fmtAxis = range > 86400 ? formatDateTimeCompact : formatTimeCompact
   const timeline = useMemo(
-    () => (summary?.timeline || []).map((p) => ({
-      time: fmtAxis(p.time),
-      [t('metrics.waf.series.blocked')]: p.blocked,
-      [t('metrics.waf.series.detected')]: p.detected,
-    })),
-    [summary, fmtAxis, t],
+    () => (summary?.timeline || []).map(({ time, blocked, detected }) => ({ time, values: { blocked, detected } })),
+    [summary],
   )
+  const timelineSeries = useMemo(() => [
+    { key: 'blocked', label: t('metrics.waf.series.blocked'), color: BLOCKED_COLOR },
+    { key: 'detected', label: t('metrics.waf.series.detected'), color: DETECTED_COLOR },
+  ], [t])
   const categoryLabel = (key: string) => (KNOWN_CATEGORIES.has(key) ? t(`metrics.waf.categories.${key}`) : key)
   const severityLabel = (key: string) => (KNOWN_SEVERITIES.has(key) ? t(`metrics.waf.severity.${key}`) : key)
 
@@ -370,28 +362,25 @@ export default function WafOverview({
               <p className="text-xl font-semibold tabular-nums" data-testid={`waf-kpi-${kpi.key}`}>
                 {kpi.points ? `${value}%` : value.toLocaleString()}
               </p>
-              {summary.previous_kpis && <Trend current={value} previous={summary.previous_kpis[kpi.key]} points={kpi.points} rangeLabel={rangeLabel} />}
+              {summary.previous_kpis && <Trend current={value} previous={summary.previous_kpis[kpi.key]} points={kpi.points} rangeLabel={windowLength(timeWindow)} />}
             </div>
           )
         })}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <Card title={t('metrics.waf.timeline')} className="lg:col-span-2">
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={timeline}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--color-border-subtle))" />
-                <XAxis dataKey="time" tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" minTickGap={24} />
-                <YAxis tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" allowDecimals={false} />
-                <Tooltip contentStyle={chartTooltipContentStyle} labelStyle={chartTooltipLabelStyle} />
-                <Legend wrapperStyle={{ fontSize: 10 }} />
-                <Area type="monotone" dataKey={t('metrics.waf.series.blocked')} stackId="waf" stroke={BLOCKED_COLOR} fill={BLOCKED_COLOR} fillOpacity={0.35} isAnimationActive={false} />
-                <Area type="monotone" dataKey={t('metrics.waf.series.detected')} stackId="waf" stroke={DETECTED_COLOR} fill={DETECTED_COLOR} fillOpacity={0.25} isAnimationActive={false} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </Card>
+        <TimeChart
+          title={t('metrics.waf.timeline')}
+          points={timeline}
+          series={timelineSeries}
+          domain={[0, 'auto']}
+          stacked
+          whole
+          height={256}
+          range={windowSeconds(timeWindow)}
+          onSelect={onSelect}
+          className="lg:col-span-2"
+        />
 
         <Card title={t('metrics.waf.categoriesTitle')}>
           {summary.categories.length === 0 ? <Empty /> : (

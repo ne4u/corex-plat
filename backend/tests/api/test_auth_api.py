@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.core.dependencies import get_current_user
-from app.core.security import get_password_hash, verify_password
+from app.core.security import create_access_token, get_password_hash, verify_password
 from app.main import app
 from app.models.models import Setting, User, UserPreference
 
@@ -336,6 +336,26 @@ def test_expired_password_allows_change_password(client, db):
         assert changed.status_code == 200
     finally:
         # Restore the default override
+        app.dependency_overrides[get_current_user] = lambda: User(
+            username="test-admin", role="admin", is_admin=True, hashed_password="x"
+        )
+
+
+def test_session_and_refresh_say_how_long_the_token_lasts(client, db):
+    """The browser cannot tell from ``exp`` alone, as its clock may be wrong."""
+    db.add(Setting(key="session_timeout_minutes", value="10"))
+    db.add(User(username="clock", role="admin", is_admin=True, hashed_password="x"))
+    db.commit()
+    token = create_access_token({"sub": "clock", "role": "admin"}, timedelta(seconds=90))
+    headers = {"Authorization": f"Bearer {token}"}
+    app.dependency_overrides.pop(get_current_user, None)
+    try:
+        assert 85 <= client.get("/api/v1/auth/session", headers=headers).json()["expires_in"] <= 90
+        refreshed = client.post("/api/v1/auth/refresh", headers=headers).json()
+        assert refreshed["expires_in"] == 600
+        headers = {"Authorization": f"Bearer {refreshed['access_token']}"}
+        assert 595 <= client.get("/api/v1/auth/session", headers=headers).json()["expires_in"] <= 600
+    finally:
         app.dependency_overrides[get_current_user] = lambda: User(
             username="test-admin", role="admin", is_admin=True, hashed_password="x"
         )

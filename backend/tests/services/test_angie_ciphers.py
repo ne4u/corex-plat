@@ -159,8 +159,8 @@ def test_hsts_mixed_sites_on_shared_tls_listener(db):
         r"\s+default \$sent_http_strict_transport_security;\n", cfg)
     # The redirect answers before the location of the backend could say which one it is.
     site_route = cfg.index("# site of backend rule")
-    assert cfg.index(f'set  $cx_site  "{secure.id}";') < site_route < cfg.index("return 301")
-    assert f'set  $cx_site  "{plain.id}";' in cfg[site_route:cfg.index("return 301")]
+    assert cfg.index(f'set  $cx_site  "{secure.id}";') < site_route < cfg.index("goto @cx_redirect_301")
+    assert f'set  $cx_site  "{plain.id}";' in cfg[site_route:cfg.index("goto @cx_redirect_301")]
 
 
 def test_hsts_of_a_host_is_set_once_in_its_server_block(db):
