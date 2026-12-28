@@ -473,6 +473,7 @@ def test_is_config_change_page_protect_observational():
     assert is_config_change("POST", "/api/v1/page-protect/scripts/5/reset-hash") is False
     assert is_config_change("POST", "/api/v1/page-protect/scripts/5/approve") is False
     assert is_config_change("POST", "/api/v1/page-protect/scripts/approve") is False
+    assert is_config_change("POST", "/api/v1/page-protect/scripts/ignore") is False
     assert is_config_change("PUT", "/api/v1/page-protect/alerts/settings") is False
     assert is_config_change("POST", "/api/v1/page-protect/baseline/start") is False
     assert is_config_change("POST", "/api/v1/page-protect/baseline/stop") is False

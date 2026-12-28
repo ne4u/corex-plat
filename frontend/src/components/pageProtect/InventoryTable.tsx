@@ -12,9 +12,10 @@ import {
   GroupMode, HashStatus, PageProtectScript, ScriptGroup, ScriptSortKey, SortDir, groupKey, hasChange, hashStatus, isNew,
   resourceTypeKey, splitAssetUrl,
 } from './inventory'
+import { SelectBox, Selection } from './InventorySelection'
 import { Dot, EmptyRow, SecondLine, TableCard } from './layout'
 
-const COLUMNS = 5
+const COLUMNS = 6
 
 const STATUS_STYLE: Record<HashStatus, { icon: LucideIcon; color: string; title?: string }> = {
   ignored: { icon: EyeOff, color: 'text-muted-foreground' },
@@ -68,18 +69,23 @@ interface InventoryTableProps extends InventoryActions {
   analysisEnabled: boolean
   analyzingId: number | null
   emptyText: string
+  selection: Selection
 }
 
 export function InventoryTable({
-  groups, groupMode, collapsed, onToggleGroup, sortKey, sortDir, onSort, analysisEnabled, analyzingId, emptyText, ...actions
+  groups, groupMode, collapsed, onToggleGroup, sortKey, sortDir, onSort, analysisEnabled, analyzingId, emptyText,
+  selection, ...actions
 }: InventoryTableProps) {
   const { t } = useTranslation(['pages', 'common'])
   const isEmpty = groups.every(g => g.scripts.length === 0)
+  // An asset can be in more than one group.
+  const shown = [...new Set(groups.flatMap(g => g.scripts))]
   const sort = { activeKey: sortKey, dir: sortDir, onSort }
 
   return (
-    <TableCard className="min-w-[56rem] table-fixed">
+    <TableCard className="min-w-[58rem] table-fixed">
       <colgroup>
+        <col className="w-11" />
         <col />
         <col className="w-52" />
         <col className="w-52" />
@@ -88,7 +94,10 @@ export function InventoryTable({
       </colgroup>
       <thead className="border-b border-border text-xs text-muted-foreground">
         <tr>
-          <SortHeader className="ps-4" {...sort} columns={[
+          <th className="py-2.5 ps-4">
+            {!isEmpty && <SelectBox scripts={shown} label={t('pages:pageProtect.selection.all')} {...selection} />}
+          </th>
+          <SortHeader {...sort} columns={[
             ['url', t('pages:pageProtect.scripts.tableHeaders.url')],
             ['resource_type', t('pages:pageProtect.scripts.tableHeaders.type')],
             ['source', t('pages:pageProtect.scripts.source')],
@@ -115,7 +124,7 @@ export function InventoryTable({
         return (
           <tbody key={key} className="border-b border-border last:border-0">
             {groupMode !== 'none' && (
-              <GroupHeader group={group} mode={groupMode} open={open} onToggle={() => onToggleGroup(key)} />
+              <GroupHeader group={group} mode={groupMode} open={open} onToggle={() => onToggleGroup(key)} selection={selection} />
             )}
             {open && group.scripts.map(s => (
               <AssetRow
@@ -124,6 +133,7 @@ export function InventoryTable({
                 groupMode={groupMode}
                 analysisEnabled={analysisEnabled}
                 analyzingId={analyzingId}
+                selection={selection}
                 {...actions}
               />
             ))}
@@ -173,15 +183,17 @@ function SortHeader({ columns, activeKey, dir, onSort, className }: {
   )
 }
 
-function GroupHeader({ group, mode, open, onToggle }: {
+function GroupHeader({ group, mode, open, onToggle, selection }: {
   group: ScriptGroup
   mode: GroupMode
   open: boolean
   onToggle: () => void
+  selection: Selection
 }) {
   const { t } = useTranslation('pages')
   const statusLabel = useStatusLabel()
   const Chevron = open ? ChevronDown : ChevronRight
+  const name = group.name ?? t(mode === 'backend' ? 'pageProtect.scripts.noBackend' : 'pageProtect.scripts.noDomain')
 
   // What needs a look, so a folded group cannot hide it.
   const count = (match: (s: PageProtectScript) => boolean) => group.scripts.filter(s => !s.ignored && match(s)).length
@@ -196,17 +208,18 @@ function GroupHeader({ group, mode, open, onToggle }: {
 
   return (
     <tr className="bg-muted/40">
-      <th colSpan={COLUMNS} scope="rowgroup" className="p-0 text-start font-normal">
+      <td className="ps-4">
+        <SelectBox scripts={group.scripts} label={t('pageProtect.selection.group', { name })} {...selection} />
+      </td>
+      <th colSpan={COLUMNS - 1} scope="rowgroup" className="p-0 text-start font-normal">
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="flex w-full items-center gap-2 px-4 py-2.5 text-start hover:bg-muted/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+          className="flex w-full items-center gap-2 py-2.5 pe-4 text-start hover:bg-muted/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
         >
           <Chevron className="h-4 w-4 shrink-0 text-muted-foreground rtl:-scale-x-100" />
-          <span className="truncate font-semibold">
-            {group.name ?? t(mode === 'backend' ? 'pageProtect.scripts.noBackend' : 'pageProtect.scripts.noDomain')}
-          </span>
+          <span className="truncate font-semibold">{name}</span>
           <span className="shrink-0 text-xs text-muted-foreground">
             {t('pageProtect.scripts.assetCount', { count: group.scripts.length })}
           </span>
@@ -219,11 +232,12 @@ function GroupHeader({ group, mode, open, onToggle }: {
   )
 }
 
-function AssetRow({ script: s, groupMode, analysisEnabled, analyzingId, ...actions }: InventoryActions & {
+function AssetRow({ script: s, groupMode, analysisEnabled, analyzingId, selection, ...actions }: InventoryActions & {
   script: PageProtectScript
   groupMode: GroupMode
   analysisEnabled: boolean
   analyzingId: number | null
+  selection: Selection
 }) {
   const { t } = useTranslation(['pages', 'common'])
   const { formatDateTime } = useDateTime()
@@ -295,8 +309,11 @@ function AssetRow({ script: s, groupMode, analysisEnabled, analyzingId, ...actio
   ]
 
   return (
-    <tr className="border-t border-border/60 align-top hover:bg-muted/20">
-      <td className={cn('py-3 pe-6 ps-4', s.ignored && 'opacity-60')}>
+    <tr className={cn('border-t border-border/60 align-top hover:bg-muted/20', selection.selected.has(s.id) && 'bg-primary/5')}>
+      <td className="py-3.5 ps-4">
+        <SelectBox scripts={[s]} label={t('pages:pageProtect.selection.one', { name: file })} {...selection} />
+      </td>
+      <td className={cn('py-3 pe-6', s.ignored && 'opacity-60')}>
         <div className="flex items-center gap-2">
           {/* The folder gives way first: the file name is what tells assets apart. */}
           <span className="flex min-w-0 font-mono text-[13px] leading-5" title={s.url}>

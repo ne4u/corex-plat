@@ -339,7 +339,9 @@ families:
 - Scripts: `list_page_protect_scripts`, `create_page_protect_script`,
   `update_page_protect_script`, `delete_page_protect_script`,
   `get_page_protect_script_content`, `check_page_protect_script`,
-  `check_all_page_protect_scripts`, `reset_page_protect_script_hash`.
+  `check_all_page_protect_scripts`, `reset_page_protect_script_hash`,
+  `ignore_page_protect_scripts` (several at once, `ignored: false` to stop; ignored ones are not
+  checked, raise no alerts and are left out of recommended CSP policies).
   `client_hash` / `client_hash_mismatch` on a script come from visitors'
   browsers; the browser-uploaded bodies themselves are not exposed as tools.
 - Script analysis (category, 0-100 risk score, behaviors with evidence):

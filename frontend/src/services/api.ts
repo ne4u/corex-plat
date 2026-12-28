@@ -626,6 +626,7 @@ export const pageProtect = {
     approve: (id: number, data: { hash?: string | null; client_hash?: string | null; note?: string }) =>
       api.post(`/page-protect/scripts/${id}/approve`, data),
     approveMany: (ids: number[]) => api.post('/page-protect/scripts/approve', { ids }),
+    ignoreMany: (ids: number[], ignored: boolean) => api.post('/page-protect/scripts/ignore', { ids, ignored }),
     changes: (id: number) => api.get(`/page-protect/scripts/${id}/changes`),
     pages: (id: number) => api.get(`/page-protect/scripts/${id}/pages`),
     checkAll: () => api.post('/page-protect/scripts/check-all'),
