@@ -141,6 +141,24 @@ describe('SessionManager', () => {
     expect(onLogout).toHaveBeenCalled()
   })
 
+  it.each([
+    ['refuses', async () => { throw refused(401) }],
+    ['accepts', async () => ({ data: { access_token: 'late', expires_in: 1800 } })],
+  ])('keeps the token of another tab when the server %s the old one late', async (_name, answer) => {
+    await start()
+    await pass(29 * MINUTE + 5)
+    const newer = tokenFor(30 * MINUTE)
+    refresh.mockImplementationOnce(async () => {
+      localStorage.setItem('token', newer)
+      return answer()
+    })
+    fireEvent.click(screen.getByRole('button'))
+    await pass(1)
+    expect(onLogout).not.toHaveBeenCalled()
+    expect(localStorage.getItem('token')).toBe(newer)
+    expect(popup()).not.toBeInTheDocument()
+  })
+
   it('closes the warning when another tab extended the session', async () => {
     await start()
     await pass(29 * MINUTE + 5)

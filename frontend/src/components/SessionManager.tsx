@@ -94,16 +94,18 @@ export default function SessionManager({ onLogout }: { onLogout: () => void }) {
     inFlight.current = true
     active.current = false
     setRefreshing(true)
+    const sent = localStorage.getItem('token')
+    // Another tab has extended the session or signed out: then this answer is about an old token.
+    const outdated = () => localStorage.getItem('token') !== sent
     try {
       const { data } = await auth.refresh()
-      // Signed out in the meantime: stay signed out.
-      if (!localStorage.getItem('token')) return
+      if (outdated()) return
       learnClock(data.access_token, data.expires_in)
       localStorage.setItem('token', data.access_token)
       window.dispatchEvent(new StorageEvent('storage'))
       setRemaining(secondsLeft(data.access_token))
-      setFailed(false)
     } catch (e) {
+      if (outdated()) return
       if (axios.isAxiosError(e) && e.response?.status === 401) {
         logout.current()
         return
@@ -133,6 +135,8 @@ export default function SessionManager({ onLogout }: { onLogout: () => void }) {
         return
       }
       setRemaining(left)
+      // The next warning does not start with the error of this one, whichever tab extended the session.
+      if (left > settings.warning_seconds) setFailed(false)
       // Not for every click, as each new token is a request and an entry in the audit log.
       if (active.current && timeout - left >= timeout / 10 && Date.now() >= retryAt.current) void extend()
     }
