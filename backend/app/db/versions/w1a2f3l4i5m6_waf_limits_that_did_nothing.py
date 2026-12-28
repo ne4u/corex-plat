@@ -76,7 +76,8 @@ def _none_matched(variables: str, operator: str | None, value: str) -> bool:
     operator, value = (operator or "").strip(), value.strip()
     if operator == "ipMatch":
         try:
-            return str(ipaddress.ip_address(value)) != value
+            if str(ipaddress.ip_address(value)) != value:
+                return True
         except ValueError:
             return True
     for variable in re.split(r"[|,\s]+", variables.strip()):

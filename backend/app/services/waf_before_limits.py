@@ -103,7 +103,8 @@ def _field_never_matched(zone: str, variable: str, matcher: str, value: str) -> 
 def _never_matched(variables: str, operator: str, value: str) -> bool:
     if operator == "ipMatch":
         try:
-            return str(ipaddress.ip_address(value)) != value
+            if str(ipaddress.ip_address(value)) != value:
+                return True
         except ValueError:
             return True
     for variable in re.split(r"[|,\s]+", variables):

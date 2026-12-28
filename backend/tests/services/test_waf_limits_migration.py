@@ -62,6 +62,8 @@ def test_exceptions_that_were_skipped_do_not_start_to_work(db):
     ("REMOTE_ADDR", "ipMatch", "10.0.0.0/8"),
     ("REMOTE_ADDR", "ipMatch", "10.0.0.1,10.0.0.2"),
     ("REMOTE_ADDR", "ipMatch", "2001:DB8::1"),
+    ("ARGS_POST:ip", "ipMatch", "10.0.0.1"),
+    ("REQBODY_ERROR", "ipMatch", "10.0.0.1"),
     ("REQUEST_BODY", "contains", "contact"),
     ("request_body", "regex", "contact"),
     ("REQUEST_BODY_LENGTH", "gt", "1000"),

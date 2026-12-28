@@ -353,6 +353,21 @@ def test_restore_keeps_name_place_and_switch(client, db):
     assert (restored["name"], restored["enabled"], restored["priority"]) == ("renamed", False, 0)
 
 
+@pytest.mark.parametrize("field", ["condition_operator", "matcher"])
+def test_an_old_way_to_compare_does_not_keep_an_exception_from_being_changed(client, db, field):
+    ex = make_waf_exception(db, name="old", rule_id="942100", zone="ARGS", variable="q", value="a",
+                            condition_variable="REQUEST_URI", condition_value="/a")
+    setattr(ex, field, "is")
+    db.commit()
+    url = f"/api/v1/waf-exceptions/{ex.id}"
+    saved = client.get("/api/v1/waf-exceptions").json()[0]
+    # The page sends all fields.
+    for change in ({"name": "new"}, {**saved, "name": "newer"}):
+        res = client.put(url, json=change)
+        assert (res.status_code, res.json().get(field)) == (200, "is"), res.text
+    assert client.put(url, json={field: "like"}).status_code == 400
+
+
 def test_exceptions_that_do_nothing_are_refused(client, db):
     res = client.post("/api/v1/waf-exceptions", json={"name": "ex", "action": "remove"})
     assert (res.status_code, res.json()["detail"]) == (400, "Choose the signatures that the exception is for")
