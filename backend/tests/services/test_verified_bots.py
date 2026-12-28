@@ -191,7 +191,7 @@ def test_check_request_spoofed_ua_vs_feed_ip(db, monkeypatch):
 
 
 def _raise(exc):
-    def lookup(_):
+    def lookup(*_):
         raise exc
     return lookup
 
@@ -224,6 +224,25 @@ def test_verdict_says_when_a_check_could_not_be_made(db, monkeypatch):
     monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl.googlebot.com")
     monkeypatch.setattr(vb, "_forward_lookup", _raise(socket.gaierror(socket.EAI_NONAME, "")))
     assert verdict() == "failed"
+
+
+@pytest.mark.parametrize("ip, works, verdict", [
+    ("203.0.113.9", socket.AF_INET6, "unknown"),
+    ("203.0.113.9", socket.AF_INET, "failed"),
+    ("2001:db8::9", socket.AF_INET, "unknown"),
+    ("2001:db8::9", socket.AF_INET6, "failed"),
+])
+def test_only_the_address_family_of_the_visitor_counts(db, monkeypatch, ip, works, verdict):
+    """The query for the other family may work, but it says nothing about the visitor."""
+    def getaddrinfo(host, port, family=0, *_):
+        if family not in (0, works):
+            raise socket.gaierror(socket.EAI_AGAIN, "")
+        return [(works, 0, 0, "", ("198.51.100.1" if works == socket.AF_INET else "2001:db8::1", 0))]
+
+    _bots(db, enable=("googlebot",))
+    monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl.googlebot.com")
+    monkeypatch.setattr(vb.socket, "getaddrinfo", getaddrinfo)
+    assert vb.check_request(db, "Googlebot/2.1", ip, {}, include_disabled=False)["verdict"] == verdict
 
 
 def test_verdict_without_the_list_of_a_bot_that_has_no_dns_names(db):
@@ -271,10 +290,10 @@ def test_ensure_feeds_loads_an_empty_list_again(db):
 
 def test_rdns_forward_confirm(monkeypatch):
     monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl-66-249-66-1.googlebot.com.")
-    monkeypatch.setattr(vb, "_forward_lookup", lambda host: {"66.249.66.1"})
+    monkeypatch.setattr(vb, "_forward_lookup", lambda host, version: {"66.249.66.1"})
     assert vb.check_rdns("66.249.66.1", [".googlebot.com"]) == (True, "crawl-66-249-66-1.googlebot.com", True)
     # PTR points at the right suffix but forward lookup doesn't come back
-    monkeypatch.setattr(vb, "_forward_lookup", lambda host: {"10.9.9.9"})
+    monkeypatch.setattr(vb, "_forward_lookup", lambda host, version: {"10.9.9.9"})
     assert vb.check_rdns("66.249.66.1", [".googlebot.com"])[0] is False
     # wrong suffix — attacker-controlled PTR
     monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "googlebot.com.evil.example")

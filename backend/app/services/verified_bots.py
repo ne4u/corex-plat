@@ -263,8 +263,10 @@ def _reverse_lookup(ip: str) -> str | None:
     return socket.gethostbyaddr(ip)[0]
 
 
-def _forward_lookup(host: str) -> set[str]:
-    return {ai[4][0] for ai in socket.getaddrinfo(host, None)}
+def _forward_lookup(host: str, version: int) -> set[str]:
+    """The addresses of one family, like in the agent: with both, a failed query for one of them stays unnoticed."""
+    family = socket.AF_INET6 if version == 6 else socket.AF_INET
+    return {ai[4][0] for ai in socket.getaddrinfo(host, None, family)}
 
 
 def _with_timeout(fn, *args):
@@ -296,11 +298,11 @@ def check_rdns(ip: str, suffixes: list[str]) -> tuple[bool, str | None, bool]:
         return False, None, _no_such_name(exc)
     if not host or not any(host.endswith(s) for s in suffixes):
         return False, host or None, True
+    want = ipaddress.ip_address(ip)
     try:
-        addrs = _with_timeout(_forward_lookup, host)
+        addrs = _with_timeout(_forward_lookup, host, want.version)
     except Exception as exc:
         return False, host, _no_such_name(exc)
-    want = ipaddress.ip_address(ip)
     return any(_same_ip(a, want) for a in addrs), host, True
 
 
@@ -410,7 +412,9 @@ def check_request(db: Session, user_agent: str, ip: str, headers: dict[str, str]
     - ``failed``: it only claims to,
     - ``unknown``: a check could not be made (a list has no addresses yet and
       the bot has no DNS names, the name server did not answer, or only the
-      agent can check the signature).
+      agent can check the signature). If the list is loaded and only the name
+      server does not answer, the agent counts the visit as fake, so that
+      nobody gets around that with a broken one. Here, the admin should know.
     """
     try:
         addr = ipaddress.ip_address(ip.strip())
