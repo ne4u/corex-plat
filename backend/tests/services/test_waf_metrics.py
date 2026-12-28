@@ -1,9 +1,11 @@
+import io
 import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from app.models.models import WafMetric
 from app.services import waf_metrics
 
@@ -422,3 +424,26 @@ def test_prune_waf_log_file_missing_file(temp_agent_paths, monkeypatch):
     # Don't create the log file — temp_agent_paths only sets the paths.
     removed = waf_metrics.prune_waf_log_file()
     assert removed == 0
+
+
+@pytest.mark.parametrize("block", [1, 2, 3, 7, 1 << 16])
+@pytest.mark.parametrize("content", ["", "\n", "a", "a\n", "é1\n\nbb\nccc", "é1\nbb\r\nccc\n"])
+def test_backwards_has_the_same_lines_as_forwards(content, block):
+    lines = list(waf_metrics._backwards(io.BytesIO(content.encode()), block))
+    assert lines == content.split("\n")[::-1]
+
+
+def test_latest_lines_miss_and_repeat_nothing_if_the_log_is_rotated_meanwhile(tmp_path, monkeypatch):
+    log = tmp_path / "agent.log"
+    monkeypatch.setattr(waf_metrics.settings, "POLICY_AGENT_LOG_PATH", str(log))
+    assert list(waf_metrics.latest_lines()) == []
+    log.write_text("3\n4\n")
+    (tmp_path / "agent.log.1").write_text("1\n2\n")
+    assert [x for x in waf_metrics.latest_lines() if x] == ["4", "3", "2", "1"]
+
+    lines = (x for x in waf_metrics.latest_lines() if x)
+    assert next(lines) == "4"
+    log.rename(tmp_path / "agent.log.1")
+    log.write_text("5\n")
+    assert list(lines) == ["3"]
+    assert [x for x in waf_metrics.latest_lines() if x] == ["5", "4", "3"]

@@ -3,7 +3,8 @@
 import os
 import re
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
+from itertools import islice
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -592,35 +593,52 @@ def _event_result(event: dict[str, Any], module: str) -> str:
     return "noticed" if event.get("noticed") else "wouldBlock"
 
 
+def _event_has(event: dict[str, Any], module: str, text: str) -> bool:
+    """As the search in frontend/src/components/waf/EventsTab.tsx."""
+    signatures = (event.get("rules") or [event]) if module == "waf" else []
+    values = [event.get(k) for k in ("client", "uri", "host", "unique_id", "msg")]
+    values += [one.get(k) for one in signatures for k in ("rule_id", "msg", "target")]
+    return any(text in str(value).lower() for value in values if value)
+
+
+# The log can have 100 MB if it is not rotated by lines. The page asks every 10 seconds.
+_MAX_LINES_READ = 50_000
+
+
 @router.get("/waf/logs")
 def get_waf_logs(
     limit: int = Query(100, ge=1, le=1000),
     module: EventModule | None = Query(None, description="Only events of this protection. Without it, those of all."),
     result: EventResult | None = Query(None, description="Only events with this result."),
+    listener: int | None = Query(None, description="Only events of this listener. Only those of the WAF name it."),
+    search: str = Query("", description="Only events with this in the address, path, host, ID, or signatures."),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):
     """The latest events of the WAF and the other protections, the newest first."""
-    from ...services.waf_metrics import _parse_line, _rotated_path
+    from ...services.waf_metrics import _parse_line, latest_lines
 
-    lines: list[str] = []
+    text = search.strip().lower()
+    events: list[dict[str, Any]] = []
     try:
-        # The log is short. What was in it before it was rotated is still recent.
-        for path in (_rotated_path(), get_settings().POLICY_AGENT_LOG_PATH):
-            with suppress(FileNotFoundError), open(path, encoding="utf-8", errors="replace") as f:
-                lines.extend(f)
-        events: list[dict[str, Any]] = []
-        for line in reversed(lines):
-            # Bans come in crowds. The limit is for what is asked for, or they push out the rest.
-            if len(events) == limit:
-                break
+        for line in islice(latest_lines(), _MAX_LINES_READ):
             line = line.strip()
             own = _event_module(line)
             if (module and own != module) or not (parsed := _parse_line(line)):
                 continue
-            if result and _event_result(parsed, own) != result:
+            # Not a decision, but a message of an older agent, such as that it started.
+            if parsed.get("action") in (None, "unknown"):
+                continue
+            if (
+                (result and _event_result(parsed, own) != result)
+                or (listener is not None and parsed.get("listener_id") != listener)
+                or (text and not _event_has(parsed, own, text))
+            ):
                 continue
             events.append({**parsed, "module": own, "raw": line})
+            # Bans come in crowds. The limit is for what is asked for, or they push out the rest.
+            if len(events) == limit:
+                break
         return {"events": events}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

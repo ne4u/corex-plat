@@ -574,7 +574,7 @@ describe('events', () => {
       expect(await eventRow('192.0.2.5')).toHaveTextContent('BlockedBans/shop.example · 192.0.2.5banned ip')
       expect(await eventRow('192.0.2.7')).toHaveTextContent('Blockednew_one')
       expect(await eventRow('192.0.2.1')).toHaveTextContent('BlockedWAF SignaturesScore 8, limit 5')
-      expect(asked()).toEqual([250, { module: '', result: '' }])
+      expect(asked()).toEqual([250, { module: '', result: '', listener: '', search: '' }])
       expect(screen.getByRole('columnheader', { name: 'Reason' })).toBeInTheDocument()
     })
 
@@ -590,20 +590,31 @@ describe('events', () => {
     it('can be left out, and the server is asked for just the rest', async () => {
       setup({ path: '/waf?tab=events&result=passed', events })
       await eventRow('192.0.2.6')
-      expect(asked()).toEqual([250, { module: '', result: 'passed' }])
+      expect(asked()).toEqual([250, { module: '', result: 'passed', listener: '', search: '' }])
       expect(screen.queryByRole('combobox', { name: 'Listener' })).toBeNull()
       await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Protection' }), 'WAF Signatures')
       // The WAF has no such result, so it is not a reason for an empty list.
       expect(await screen.findByText('4 of 7 shown')).toBeInTheDocument()
-      expect(asked()).toEqual([250, { module: 'waf', result: '' }])
+      expect(asked()).toEqual([250, { module: 'waf', result: '', listener: '', search: '' }])
       expect(screen.getByRole('combobox', { name: 'Listener' })).toBeInTheDocument()
     })
 
     it('have no signatures to put together', async () => {
       setup({ path: '/waf?tab=events&module=bans&view=signatures', events })
       await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(5))
-      expect(asked()).toEqual([250, { module: 'waf', result: '' }])
+      expect(asked()).toEqual([250, { module: 'waf', result: '', listener: '', search: '' }])
       expect(screen.queryByRole('combobox', { name: 'Protection' })).toBeNull()
+    })
+
+    it('are not all that the server looks for a listener or a word in', async () => {
+      setup({ path: '/waf?tab=events&module=waf&listener=7&search=942100', events })
+      await eventRow('192.0.2.1')
+      expect(asked()).toEqual([250, { module: 'waf', result: '', listener: '7', search: '942100' }])
+      const requests = api.waf.logs.mock.calls.length
+      await userEvent.type(screen.getByRole('searchbox'), '{Backspace}{Backspace} X')
+      await waitFor(() => expect(asked()).toEqual([250, { module: 'waf', result: '', listener: '7', search: '9421 x' }]))
+      // Not one for each key.
+      expect(api.waf.logs.mock.calls).toHaveLength(requests + 1)
     })
 
     it.each([
@@ -611,6 +622,10 @@ describe('events', () => {
       ['&module=waf', 'There are no WAF events yet. They show up once a request matches a signature.'],
       ['&module=waf&result=blocked', 'No results found'],
       ['&module=bans', 'No results found'],
+      ['&module=waf&listener=1', 'No results found'],
+      ['&module=waf&search=1', 'No results found'],
+      // Not a listener. The server would refuse it.
+      ['&module=waf&listener=x', 'There are no WAF events yet. They show up once a request matches a signature.'],
     ])('are not said to be missing if a filter leaves them out: %s', async (filter, text) => {
       setup({ path: `/waf?tab=events${filter}`, events: [] })
       expect(await screen.findByText(text)).toBeInTheDocument()

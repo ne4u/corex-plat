@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { ChevronRight, RefreshCw, ShieldOff } from 'lucide-react'
 import { useDateTime } from '../../contexts/DateTimeContext'
+import useDebounced from '../../hooks/useDebounced'
 import useLoad from '../../hooks/useLoad'
 import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
 import useWafWords from '../../hooks/useWafWords'
@@ -36,24 +37,30 @@ export default function EventsTab({ data, filter, onFilter, onException }: Props
   const [limit, setLimit] = useState(250)
   const grouped = filter.view === 'signatures'
   // Only the WAF has signatures, and only its events name the listener.
-  const module = grouped || filter.listener ? 'waf' : PROTECTIONS.find((one) => one === filter.module) ?? ''
+  const listener = /^\d+$/.test(filter.listener) ? filter.listener : ''
+  const module = grouped || listener ? 'waf' : PROTECTIONS.find((one) => one === filter.module) ?? ''
   const outcomes = OUTCOMES.filter((one) => !module || (module === 'waf' ? one !== 'passed' : one !== 'wouldBlock' && one !== 'noticed'))
   const result = outcomes.find((one) => one === filter.result) ?? ''
+  const text = filter.search.trim().toLowerCase()
+  const search = useDebounced(text)
   // The server filters, too: among the last 250 events of all kinds there may be none of these.
-  const load = useCallback(() => waf.logs(limit, { module, result }).then(({ data: answer }) => readEvents(answer)), [limit, module, result])
+  const load = useCallback(
+    () => waf.logs(limit, { module, result, listener, search }).then(({ data: answer }) => readEvents(answer)),
+    [limit, module, result, listener, search],
+  )
   const { data: events, error, reload } = useLoad(load)
   usePollWhenVisible(reload, 10_000)
 
-  const text = filter.search.trim().toLowerCase()
+  // As _event_has in backend/app/api/v1/waf.py.
   const shown = (events ?? []).filter((event) =>
     (!module || protectionOf(event) === module)
     && (!result || outcomeOf(event) === result)
-    && (!filter.listener || String(event.listener_id ?? '') === filter.listener)
+    && (!listener || String(event.listener_id ?? '') === listener)
     && (!text || [event.client, event.uri, event.host, event.unique_id, event.msg, ...signaturesOf(event).flatMap((s) => [s.rule_id, s.msg, s.target])]
       .some((one) => one?.toLowerCase().includes(text))))
   const watching = coverageOf(data).some(({ decides }) => decides && modeOf(decides) !== 'off')
 
-  const empty = t(events?.length || result || (module && module !== 'waf') ? 'common:table.noResults' : module ? 'pages:waf.events.empty' : 'pages:waf.events.emptyAll')
+  const empty = t(events?.length || result || listener || text || (module && module !== 'waf') ? 'common:table.noResults' : module ? 'pages:waf.events.empty' : 'pages:waf.events.emptyAll')
 
   return (
     <div className="space-y-4">
@@ -87,7 +94,7 @@ export default function EventsTab({ data, filter, onFilter, onException }: Props
           {outcomes.map((one) => <option key={one} value={one}>{t(`pages:waf.outcomes.${one}`)}</option>)}
         </select>
         {module === 'waf' && (
-          <select className="input !w-auto" aria-label={t('pages:waf.coverage.listener')} value={filter.listener} onChange={(e) => onFilter({ module, listener: e.target.value })}>
+          <select className="input !w-auto" aria-label={t('pages:waf.coverage.listener')} value={listener} onChange={(e) => onFilter({ module, listener: e.target.value })}>
             <option value="">{t('pages:rateLimits.modal.allListeners')}</option>
             {wafListeners(data.listeners).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </select>
