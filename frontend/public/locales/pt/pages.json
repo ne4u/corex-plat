@@ -1899,7 +1899,8 @@
       "redirected": "Redirecionada",
       "challenged": "Com desafio",
       "wouldBlock": "Teria sido bloqueada",
-      "noticed": "Suspeita, não bloqueada"
+      "noticed": "Suspeita, não bloqueada",
+      "passed": "Permitida"
     },
     "severity": {
       "EMERGENCY": "Emergência",
@@ -1913,6 +1914,7 @@
     },
     "events": {
       "description": "Solicitações que corresponderam a assinaturas, as mais recentes primeiro. Se uma delas estava correta, crie uma exceção só para essa assinatura, esse campo e esse caminho.",
+      "descriptionAll": "O que o WAF e as outras proteções fizeram, o mais recente primeiro. As exceções são para correspondências de assinaturas: escolha “{{name}}” para ver só essas.",
       "descriptionGrouped": "A mesma assinatura, o mesmo campo e o mesmo caminho em uma linha. Muitos endereços com a mesma detecção costumam ser visitantes normais. Muitas detecções de um só endereço costumam ser um ataque.",
       "view": "Visualização",
       "byRequest": "Por solicitação",
@@ -1920,10 +1922,13 @@
       "search": "Buscar eventos",
       "result": "Resultado",
       "allResults": "Todos os resultados",
+      "protection": "Proteção",
+      "allProtections": "Todas as proteções",
       "limit": "Número de eventos",
       "last": "Últimos {{number}}",
       "empty": "Ainda não há eventos do WAF. Eles aparecem quando uma solicitação corresponde a uma assinatura.",
-      "nothingOn": "Nada pode aparecer aqui: nenhum listener tem uma política WAF ativada.",
+      "emptyAll": "Ainda não há eventos. Eles aparecem quando uma proteção age sobre uma solicitação.",
+      "nothingOn": "Nenhum listener tem uma política WAF ativa, então nenhuma correspondência de assinatura pode aparecer aqui.",
       "time": "Hora",
       "request": "Solicitação",
       "signatures": "Assinaturas",
@@ -2015,6 +2020,18 @@
         "pass": "Deixa passar"
       },
       "logBadge": "Patch virtual"
+    },
+    "protections": {
+      "waf": "Assinaturas WAF",
+      "rules": "Regras de Segurança",
+      "ratelimit": "Limites de Taxa",
+      "bans": "Banimentos",
+      "policy": "Limites de tamanho das solicitações",
+      "armor": "API Armor",
+      "req_fp": "Impressões digitais de solicitações",
+      "logic": "Lógica de negócio",
+      "leak_watch": "Monitoramento de vazamentos",
+      "governance": "Governança de agentes"
     }
   },
   "ciphers": {

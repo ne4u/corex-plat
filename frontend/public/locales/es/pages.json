@@ -1899,7 +1899,8 @@
       "redirected": "Redirigida",
       "challenged": "Con desafío",
       "wouldBlock": "Se habría bloqueado",
-      "noticed": "Sospechosa, no bloqueada"
+      "noticed": "Sospechosa, no bloqueada",
+      "passed": "Permitida"
     },
     "severity": {
       "EMERGENCY": "Emergencia",
@@ -1913,6 +1914,7 @@
     },
     "events": {
       "description": "Solicitudes que coincidieron con firmas, las más recientes primero. Si alguna era correcta, cree una excepción solo para esa firma, ese campo y esa ruta.",
+      "descriptionAll": "Lo que hicieron el WAF y las demás protecciones, lo más reciente primero. Las excepciones son para coincidencias de firmas: elija «{{name}}» para ver solo esas.",
       "descriptionGrouped": "La misma firma, el mismo campo y la misma ruta en una fila. Muchas direcciones con la misma coincidencia suelen ser visitantes normales. Muchas coincidencias desde una sola dirección suelen ser un ataque.",
       "view": "Vista",
       "byRequest": "Por solicitud",
@@ -1920,10 +1922,13 @@
       "search": "Buscar eventos",
       "result": "Resultado",
       "allResults": "Todos los resultados",
+      "protection": "Protección",
+      "allProtections": "Todas las protecciones",
       "limit": "Número de eventos",
       "last": "Últimos {{number}}",
       "empty": "Aún no hay eventos del WAF. Aparecen cuando una solicitud coincide con una firma.",
-      "nothingOn": "Aquí no puede aparecer nada: ningún listener tiene una política WAF activada.",
+      "emptyAll": "Aún no hay eventos. Aparecen cuando una protección actúa sobre una solicitud.",
+      "nothingOn": "Ningún listener tiene una política WAF activa, así que aquí no puede aparecer ninguna coincidencia de firmas.",
       "time": "Hora",
       "request": "Solicitud",
       "signatures": "Firmas",
@@ -2015,6 +2020,18 @@
         "pass": "Deja pasar"
       },
       "logBadge": "Parche virtual"
+    },
+    "protections": {
+      "waf": "Firmas WAF",
+      "rules": "Reglas de seguridad",
+      "ratelimit": "Límites de tasa",
+      "bans": "Bloqueos de direcciones",
+      "policy": "Límites de tamaño de solicitudes",
+      "armor": "API Armor",
+      "req_fp": "Huellas de solicitudes",
+      "logic": "Lógica de negocio",
+      "leak_watch": "Vigilancia de fugas",
+      "governance": "Gobernanza de agentes"
     }
   },
   "ciphers": {

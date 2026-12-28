@@ -1,3 +1,4 @@
+import json
 import os
 import time
 from datetime import UTC, datetime
@@ -429,16 +430,73 @@ def test_waf_logs(client, temp_agent_paths):
     assert data["events"][0]["raw"] == '{"action":"deny"}'
 
 
-def test_waf_logs_have_only_what_the_waf_did(client, temp_agent_paths):
+def _write_events(path, *events):
+    with open(path, "w") as f:
+        f.writelines(json.dumps(e, separators=(",", ":")) + "\n" for e in events)
+
+
+def _uris(client, query=""):
+    res = client.get(f"/api/v1/waf/logs?{query}")
+    assert res.status_code == 200, res.text
+    return [e["uri"] for e in res.json()["events"]]
+
+
+def test_waf_logs_have_all_protections(client, temp_agent_paths):
+    """The page was empty where only bans, rate limits or rules had something to do."""
+    modules = ["waf", "rules", "ratelimit", "bans", "policy", "armor", "req_fp", "logic", "leak_watch", "governance"]
+    _write_events(temp_agent_paths["log"], *({"action": "deny", "module": m, "uri": f"/{m}"} for m in modules))
+    events = client.get("/api/v1/waf/logs").json()["events"]
+    assert [e["module"] for e in events] == modules[::-1]
+    for m in modules:
+        assert _uris(client, f"module={m}") == [f"/{m}"]
+    # A typo must not look as if nothing had happened.
+    assert client.get("/api/v1/waf/logs?module=ban").status_code == 422
+
+
+def test_waf_logs_find_what_the_waf_did_among_many_bans(client, temp_agent_paths):
     """Bans and rate limits come in crowds. They pushed out what the WAF did."""
-    waf = '{"action":"deny","module":"waf","uri":"/a","host":"example.com","detail":{"profile":"listener_7","rules":[],'
-    waf += '"score":3,"threshold":5,"noticed":true}}'
-    ban = '{"action":"deny","module":"bans","uri":"/?x=\\"module\\":\\"waf\\""}'
-    with open(temp_agent_paths["log"], "w") as f:
-        f.write("\n".join([waf.replace("/a", "/old"), waf, *[ban] * 200]))
-    (event,) = client.get("/api/v1/waf/logs?limit=1").json()["events"]
+    detail = {"profile": "listener_7", "rules": [], "score": 3, "threshold": 5, "noticed": True}
+    waf = {"action": "deny", "module": "waf", "uri": "/a", "host": "example.com", "detail": detail}
+    ban = {"action": "deny", "module": "bans", "uri": '/?x="module":"waf"'}
+    _write_events(temp_agent_paths["log"], {**waf, "uri": "/old"}, waf, *[ban] * 200)
+    (event,) = client.get("/api/v1/waf/logs?limit=1&module=waf").json()["events"]
     assert (event["uri"], event["host"], event["listener_id"]) == ("/a", "example.com", 7)
     assert (event["score"], event["threshold"], event["noticed"]) == (3, 5, True)
+    assert _uris(client, "limit=1") == [ban["uri"]]
+
+
+def test_waf_logs_find_what_was_blocked_among_many_hits_that_were_not(client, temp_agent_paths):
+    """Exceptions are made from what was blocked. Hits below the limit are far more."""
+    hit = {"action": "pass", "module": "waf", "detail": {"noticed": True}}
+    _write_events(
+        temp_agent_paths["log"],
+        {"action": "deny", "module": "waf", "uri": "/blocked"},
+        {"action": "pass", "module": "waf", "uri": "/detected"},
+        {"action": "pass", "module": "rules", "uri": "/allowed"},
+        {"action": "redirect", "module": "rules", "uri": "/moved"},
+        {"action": "challenge", "module": "ratelimit", "uri": "/asked"},
+        *[{**hit, "uri": "/hit"}] * 50,
+    )
+    found = {r: _uris(client, f"limit=2&result={r}") for r in ("blocked", "wouldBlock", "passed", "redirected", "challenged", "noticed")}
+    assert found == {
+        "blocked": ["/blocked"],
+        "wouldBlock": ["/detected"],
+        "passed": ["/allowed"],
+        "redirected": ["/moved"],
+        "challenged": ["/asked"],
+        "noticed": ["/hit", "/hit"],
+    }
+
+
+def test_waf_logs_go_on_when_the_log_is_rotated(client, temp_agent_paths):
+    """The page was empty after each rotation."""
+    log = temp_agent_paths["log"]
+    assert _uris(client) == []
+    _write_events(log + ".1", {"action": "deny", "uri": "/1"}, {"action": "deny", "uri": "/2"})
+    assert _uris(client) == ["/2", "/1"]
+    _write_events(log, {"action": "deny", "uri": "/3"})
+    assert _uris(client) == ["/3", "/2", "/1"]
+    assert _uris(client, "limit=2&module=waf") == ["/3", "/2"]
 
 
 def test_waf_logs_name_the_fields_that_matched(client, temp_agent_paths):

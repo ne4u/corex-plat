@@ -378,7 +378,8 @@ export const wafExceptions = {
 }
 
 export const waf = {
-  logs: (limit = 100) => api.get(`/waf/logs?limit=${limit}`),
+  logs: (limit = 100, { module, result }: { module?: string; result?: string } = {}) =>
+    api.get('/waf/logs', { params: { limit, module: module || undefined, result: result || undefined } }),
   health: () => api.get('/waf/health'),
   ruleVersions: {
     list: (waf_rule_id?: number) => api.get('/waf/rule-versions', { params: { waf_rule_id } }),

@@ -157,7 +157,9 @@ class Settings(BaseSettings):
     WAF_METRICS_RETENTION_DAYS: int = 7
     # Raw policy-agent.log retention (max lines kept; 0 = unlimited).
     # The log file is pruned by the WAF metrics sampler on every cycle.
-    WAF_LOG_RETENTION_LINES: int = 500
+    # Hits below the score limit alone can be 5 lines a second, and what was
+    # blocked has to stay long enough to make an exception from it.
+    WAF_LOG_RETENTION_LINES: int = 5000
 
     # WAF rule snapshot retention (per-rule max; 0 = unlimited)
     WAF_RULE_VERSION_MAX_PER_RULE: int = 10

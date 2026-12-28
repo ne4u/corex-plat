@@ -2,10 +2,9 @@
 
 import os
 import re
-from collections import deque
 from collections.abc import Iterator
-from contextlib import contextmanager
-from typing import Any
+from contextlib import contextmanager, suppress
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -570,26 +569,59 @@ def _lookup_rule_name(db: Session, rule_type: str, rule_id: int) -> str | None:
     return None
 
 
-@router.get("/waf/logs")
-def get_waf_logs(limit: int = Query(100, le=1000), user=Depends(get_current_user), _=Depends(rate_limit)):
-    from ...core.config import get_settings
-    from ...services.waf_metrics import _parse_line
+# What writes events in the policy agent, see `record` in policy-agent/src.
+EventModule = Literal[
+    "waf", "rules", "ratelimit", "bans", "policy", "armor", "req_fp", "logic", "leak_watch", "governance"
+]
+EventResult = Literal["blocked", "redirected", "challenged", "wouldBlock", "noticed", "passed"]
 
-    path = get_settings().POLICY_AGENT_LOG_PATH
-    if not os.path.exists(path):
-        return {"events": []}
+
+def _event_module(line: str) -> str:
+    found = re.search(r'"module":\s*"(\w+)"', line)
+    # Agents that were only a WAF did not say so.
+    return found[1] if found else "waf"
+
+
+def _event_result(event: dict[str, Any], module: str) -> str:
+    """As outcomeOf in frontend/src/lib/waf.ts."""
+    results = {"redirect": "redirected", "challenge": "challenged", "deny": "blocked", "drop": "blocked", "block": "blocked"}
+    if result := results.get(event.get("action") or ""):
+        return result
+    if module != "waf":
+        return "passed"
+    return "noticed" if event.get("noticed") else "wouldBlock"
+
+
+@router.get("/waf/logs")
+def get_waf_logs(
+    limit: int = Query(100, ge=1, le=1000),
+    module: EventModule | None = Query(None, description="Only events of this protection. Without it, those of all."),
+    result: EventResult | None = Query(None, description="Only events with this result."),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """The latest events of the WAF and the other protections, the newest first."""
+    from ...services.waf_metrics import _parse_line, _rotated_path
+
+    lines: list[str] = []
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            # The other modules of the agent write there, too.
-            lines = deque((x for x in f if x.strip() and not re.search(r'"module":\s*"(?!waf")', x)), maxlen=limit)
-        events = []
-        for line in lines:
+        # The log is short. What was in it before it was rotated is still recent.
+        for path in (_rotated_path(), get_settings().POLICY_AGENT_LOG_PATH):
+            with suppress(FileNotFoundError), open(path, encoding="utf-8", errors="replace") as f:
+                lines.extend(f)
+        events: list[dict[str, Any]] = []
+        for line in reversed(lines):
+            # Bans come in crowds. The limit is for what is asked for, or they push out the rest.
+            if len(events) == limit:
+                break
             line = line.strip()
-            parsed = _parse_line(line)
-            if parsed:
-                parsed["raw"] = line
-                events.append(parsed)
-        return {"events": events[::-1]}
+            own = _event_module(line)
+            if (module and own != module) or not (parsed := _parse_line(line)):
+                continue
+            if result and _event_result(parsed, own) != result:
+                continue
+            events.append({**parsed, "module": own, "raw": line})
+        return {"events": events}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

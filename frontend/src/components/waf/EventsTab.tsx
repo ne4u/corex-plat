@@ -9,7 +9,7 @@ import useWafWords from '../../hooks/useWafWords'
 import { decodeUniqueId } from '../../lib/uniqueId'
 import { cn } from '../../lib/utils'
 import { cveFromText, isVpatchRuleId } from '../../lib/vpatch'
-import { coverageOf, EventSignature, modeOf, onlyScores, Outcome, outcomeOf, pathOf, readEvents, signaturesOf, targetOf, wafListeners, WafData, WafEvent } from '../../lib/waf'
+import { coverageOf, EventSignature, modeOf, onlyScores, Outcome, outcomeOf, pathOf, Protection, PROTECTIONS, protectionOf, readEvents, signaturesOf, targetOf, wafListeners, WafData, WafEvent } from '../../lib/waf'
 import { geoip, waf } from '../../services/api'
 import { LoadState } from '../apiArmor/shared'
 import { EmptyRow, TableCard, TabHeader, Th, Warning } from '../pageProtect/layout'
@@ -18,11 +18,11 @@ import CrsMissing from './CrsMissing'
 
 const LIMITS = [100, 250, 500, 1000]
 const SHOWN = 3
-const OUTCOMES: Outcome[] = ['blocked', 'challenged', 'redirected', 'wouldBlock', 'noticed']
-const OUTCOME_VARIANT = { blocked: 'error', challenged: 'warning', redirected: 'warning', wouldBlock: 'warning', noticed: 'default' } as const
+const OUTCOMES: Outcome[] = ['blocked', 'challenged', 'redirected', 'wouldBlock', 'noticed', 'passed']
+const OUTCOME_VARIANT = { blocked: 'error', challenged: 'warning', redirected: 'warning', wouldBlock: 'warning', noticed: 'default', passed: 'default' } as const
 const SEVERITY_VARIANT: Record<string, 'error' | 'warning' | 'info'> = { EMERGENCY: 'error', ALERT: 'error', CRITICAL: 'error', ERROR: 'warning', WARNING: 'info', NOTICE: 'info' }
 
-export type EventFilter = { result: string; listener: string; search: string; view: string }
+export type EventFilter = { module: string; result: string; listener: string; search: string; view: string }
 
 interface Props {
   data: WafData
@@ -34,22 +34,33 @@ interface Props {
 export default function EventsTab({ data, filter, onFilter, onException }: Props) {
   const { t } = useTranslation(['pages', 'common'])
   const [limit, setLimit] = useState(250)
-  const load = useCallback(() => waf.logs(limit).then(({ data: answer }) => readEvents(answer)), [limit])
+  const grouped = filter.view === 'signatures'
+  // Only the WAF has signatures, and only its events name the listener.
+  const module = grouped || filter.listener ? 'waf' : PROTECTIONS.find((one) => one === filter.module) ?? ''
+  const outcomes = OUTCOMES.filter((one) => !module || (module === 'waf' ? one !== 'passed' : one !== 'wouldBlock' && one !== 'noticed'))
+  const result = outcomes.find((one) => one === filter.result) ?? ''
+  // The server filters, too: among the last 250 events of all kinds there may be none of these.
+  const load = useCallback(() => waf.logs(limit, { module, result }).then(({ data: answer }) => readEvents(answer)), [limit, module, result])
   const { data: events, error, reload } = useLoad(load)
   usePollWhenVisible(reload, 10_000)
 
   const text = filter.search.trim().toLowerCase()
   const shown = (events ?? []).filter((event) =>
-    (!filter.result || outcomeOf(event) === filter.result)
+    (!module || protectionOf(event) === module)
+    && (!result || outcomeOf(event) === result)
     && (!filter.listener || String(event.listener_id ?? '') === filter.listener)
     && (!text || [event.client, event.uri, event.host, event.unique_id, event.msg, ...signaturesOf(event).flatMap((s) => [s.rule_id, s.msg, s.target])]
       .some((one) => one?.toLowerCase().includes(text))))
-  const grouped = filter.view === 'signatures'
   const watching = coverageOf(data).some(({ decides }) => decides && modeOf(decides) !== 'off')
+
+  const empty = t(events?.length || result || (module && module !== 'waf') ? 'common:table.noResults' : module ? 'pages:waf.events.empty' : 'pages:waf.events.emptyAll')
 
   return (
     <div className="space-y-4">
-      <TabHeader title={t('pages:waf.tabs.events')} description={t(`pages:waf.events.${grouped ? 'descriptionGrouped' : 'description'}`)}>
+      <TabHeader
+        title={t('pages:waf.tabs.events')}
+        description={t(`pages:waf.events.${grouped ? 'descriptionGrouped' : module === 'waf' ? 'description' : 'descriptionAll'}`, { name: t('pages:waf.protections.waf') })}
+      >
         <SegmentedControl
           aria-label={t('pages:waf.events.view')}
           options={[{ value: '', label: t('pages:waf.events.byRequest') }, { value: 'signatures', label: t('pages:waf.events.bySignature') }]}
@@ -59,20 +70,28 @@ export default function EventsTab({ data, filter, onFilter, onException }: Props
       </TabHeader>
 
       {/* An empty list would look as if there were no attacks. */}
-      {watching ? <CrsMissing data={data} /> : (
+      {watching ? <CrsMissing data={data} /> : (!module || module === 'waf') && (
         <Warning action={<Link to="/waf" className="text-primary hover:underline">{t('pages:waf.tabs.policies')}</Link>}>{t('pages:waf.events.nothingOn')}</Warning>
       )}
 
       <div className="flex flex-wrap items-center gap-2">
         <input type="search" className="input !w-64" aria-label={t('pages:waf.events.search')} placeholder={t('pages:waf.events.search')} value={filter.search} onChange={(e) => onFilter({ search: e.target.value })} />
-        <select className="input !w-auto" aria-label={t('pages:waf.events.result')} value={filter.result} onChange={(e) => onFilter({ result: e.target.value })}>
+        {!grouped && (
+          <select className="input !w-auto" aria-label={t('pages:waf.events.protection')} value={module} onChange={(e) => onFilter({ module: e.target.value, listener: '' })}>
+            <option value="">{t('pages:waf.events.allProtections')}</option>
+            {PROTECTIONS.map((one) => <option key={one} value={one}>{t(`pages:waf.protections.${one}`)}</option>)}
+          </select>
+        )}
+        <select className="input !w-auto" aria-label={t('pages:waf.events.result')} value={result} onChange={(e) => onFilter({ result: e.target.value })}>
           <option value="">{t('pages:waf.events.allResults')}</option>
-          {OUTCOMES.map((one) => <option key={one} value={one}>{t(`pages:waf.outcomes.${one}`)}</option>)}
+          {outcomes.map((one) => <option key={one} value={one}>{t(`pages:waf.outcomes.${one}`)}</option>)}
         </select>
-        <select className="input !w-auto" aria-label={t('pages:waf.coverage.listener')} value={filter.listener} onChange={(e) => onFilter({ listener: e.target.value })}>
-          <option value="">{t('pages:rateLimits.modal.allListeners')}</option>
-          {wafListeners(data.listeners).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select>
+        {module === 'waf' && (
+          <select className="input !w-auto" aria-label={t('pages:waf.coverage.listener')} value={filter.listener} onChange={(e) => onFilter({ module, listener: e.target.value })}>
+            <option value="">{t('pages:rateLimits.modal.allListeners')}</option>
+            {wafListeners(data.listeners).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        )}
         <select className="input !w-auto" aria-label={t('pages:waf.events.limit')} value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
           {LIMITS.map((one) => <option key={one} value={one}>{t('pages:waf.events.last', { number: one })}</option>)}
         </select>
@@ -82,8 +101,8 @@ export default function EventsTab({ data, filter, onFilter, onException }: Props
 
       <LoadState loaded={!!events} error={error} onRetry={() => void reload()} />
       {events && (grouped
-        ? <Groups events={shown} none={events.length === 0} onException={onException} onOpen={(search) => onFilter({ view: '', search })} />
-        : <Requests events={shown} none={events.length === 0} data={data} onException={onException} />)}
+        ? <Groups events={shown} empty={empty} onException={onException} onOpen={(search) => onFilter({ view: '', module: 'waf', search })} />
+        : <Requests events={shown} empty={empty} module={module} data={data} onException={onException} />)}
     </div>
   )
 }
@@ -109,12 +128,13 @@ function Signature({ signature, onException }: { signature: EventSignature; onEx
   )
 }
 
-function Result({ event }: { event: WafEvent }) {
+function Result({ event, named }: { event: WafEvent; named: boolean }) {
   const { t } = useTranslation('pages')
   const outcome = outcomeOf(event)
   return (
     <>
       <Badge size="sm" variant={OUTCOME_VARIANT[outcome]} className="whitespace-nowrap">{t(`waf.outcomes.${outcome}`)}</Badge>
+      {named && <div className="mt-1 text-xs text-muted-foreground">{t(`waf.protections.${protectionOf(event)}`, { defaultValue: protectionOf(event) })}</div>}
       {event.threshold !== undefined && event.score !== undefined && (
         <div className="mt-1 text-xs text-muted-foreground">
           {/* Own signatures and virtual patches mostly do not wait for a score. */}
@@ -127,7 +147,7 @@ function Result({ event }: { event: WafEvent }) {
   )
 }
 
-function Requests({ events, none, data, onException }: { events: WafEvent[]; none: boolean; data: WafData; onException: Props['onException'] }) {
+function Requests({ events, empty, module, data, onException }: { events: WafEvent[]; empty: string; module: Protection | ''; data: WafData; onException: Props['onException'] }) {
   const { t } = useTranslation(['pages', 'common'])
   const { formatLogTimestamp } = useDateTime()
   const [open, setOpen] = useState<string | null>(null)
@@ -139,11 +159,11 @@ function Requests({ events, none, data, onException }: { events: WafEvent[]; non
           <Th>{t('pages:waf.events.time')}</Th>
           <Th>{t('pages:waf.events.result')}</Th>
           <Th>{t('pages:waf.events.request')}</Th>
-          <Th className="w-1/2">{t('pages:waf.events.signatures')}</Th>
+          <Th className="w-1/2">{t(module === 'waf' ? 'pages:waf.events.signatures' : 'pages:waf.exceptionDialog.reason')}</Th>
         </tr>
       </thead>
       <tbody>
-        {events.length === 0 && <EmptyRow colSpan={5}>{t(none ? 'pages:waf.events.empty' : 'common:table.noResults')}</EmptyRow>}
+        {events.length === 0 && <EmptyRow colSpan={5}>{empty}</EmptyRow>}
         {events.map((event, i) => {
           // Several events can be of one request, and new ones come in on top.
           const key = `${event.unique_id ?? event.time} ${events.slice(i + 1).filter((one) => one.unique_id === event.unique_id).length}`
@@ -156,7 +176,7 @@ function Requests({ events, none, data, onException }: { events: WafEvent[]; non
                   <IconButton icon={ChevronRight} className={cn('transition-transform', isOpen ? 'rotate-90' : 'rtl:rotate-180')} aria-label={t('common:actions.details')} aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : key)} />
                 </td>
                 <td className="whitespace-nowrap py-3 pe-4">{formatLogTimestamp(event.time)}</td>
-                <td className="py-3 pe-4"><Result event={event} /></td>
+                <td className="py-3 pe-4"><Result event={event} named={!module} /></td>
                 <td className="max-w-80 py-3 pe-4 [overflow-wrap:anywhere]">
                   <bdi className="line-clamp-2 font-mono text-xs" title={event.uri ?? undefined}>{event.uri || '—'}</bdi>
                   <div className="mt-1 text-xs text-muted-foreground">{[event.host, event.client].filter(Boolean).join(' · ')}</div>
@@ -192,7 +212,8 @@ function Details({ event, data }: { event: WafEvent; data: WafData }) {
     const words = await geoip.lookupAsn(event.client!).then(({ data: d }) => [d.organization, d.network, d.city, d.country].filter(Boolean).join(' · '), () => '')
     setOrigin(words || t('pages:waf.events.unknownOrigin'))
   }
-  const unnamed = signaturesOf(event).some(({ target }) => !target)
+  const signatures = signaturesOf(event)
+  const unnamed = signatures.some(({ target }) => !target)
   return (
     <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4 text-sm">
       <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 [&_dd]:[overflow-wrap:anywhere] [&_dt]:text-xs [&_dt]:text-muted-foreground">
@@ -217,7 +238,7 @@ function Details({ event, data }: { event: WafEvent; data: WafData }) {
           </div>
         )}
       </dl>
-      <p className="text-xs text-muted-foreground">{t(`pages:waf.events.${unnamed ? 'noFields' : 'firstField'}`)}</p>
+      {signatures.length > 0 && <p className="text-xs text-muted-foreground">{t(`pages:waf.events.${unnamed ? 'noFields' : 'firstField'}`)}</p>}
       {event.raw && (
         <details className="text-xs">
           <summary className="cursor-pointer text-muted-foreground">{t('pages:waf.events.raw')}</summary>
@@ -231,7 +252,7 @@ function Details({ event, data }: { event: WafEvent; data: WafData }) {
 interface Group { key: string; signature: EventSignature; path: string; event: WafEvent; hits: number; blocked: number; clients: Set<string> }
 
 /** The same signature at the same place: what one exception would be for. */
-function Groups({ events, none, onException, onOpen }: { events: WafEvent[]; none: boolean; onException: Props['onException']; onOpen: (search: string) => void }) {
+function Groups({ events, empty, onException, onOpen }: { events: WafEvent[]; empty: string; onException: Props['onException']; onOpen: (search: string) => void }) {
   const { t } = useTranslation(['pages', 'common'])
   const { formatLogTimestamp } = useDateTime()
   const groups = new Map<string, Group>()
@@ -260,7 +281,7 @@ function Groups({ events, none, onException, onOpen }: { events: WafEvent[]; non
         </tr>
       </thead>
       <tbody>
-        {rows.length === 0 && <EmptyRow colSpan={5}>{t(none ? 'pages:waf.events.empty' : 'common:table.noResults')}</EmptyRow>}
+        {rows.length === 0 && <EmptyRow colSpan={5}>{empty}</EmptyRow>}
         {rows.map((group) => (
           <tr key={group.key} className="border-b border-border align-top last:border-0">
             <td className="py-3 pe-4 ps-4"><Signature signature={group.signature} onException={() => onException(group.event, group.signature)} /></td>

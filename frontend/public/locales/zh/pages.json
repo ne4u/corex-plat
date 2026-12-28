@@ -1899,7 +1899,8 @@
       "redirected": "已重定向",
       "challenged": "已质询",
       "wouldBlock": "本会被阻止",
-      "noticed": "可疑，未阻止"
+      "noticed": "可疑，未阻止",
+      "passed": "已放行"
     },
     "severity": {
       "EMERGENCY": "紧急",
@@ -1913,6 +1914,7 @@
     },
     "events": {
       "description": "与签名匹配的请求，最新的排在最前。如果其中某个请求没有问题，请仅针对该签名、字段和路径创建例外。",
+      "descriptionAll": "WAF 和其他防护所做的处理，最新的排在最前。例外针对签名匹配：选择“{{name}}”可只查看这些事件。",
       "descriptionGrouped": "相同的签名、字段和路径合并为一行。许多地址出现相同的命中，通常是正常访问者。一个地址出现许多命中，通常是攻击。",
       "view": "视图",
       "byRequest": "按请求",
@@ -1920,10 +1922,13 @@
       "search": "搜索事件",
       "result": "结果",
       "allResults": "所有结果",
+      "protection": "防护",
+      "allProtections": "所有防护",
       "limit": "事件数量",
       "last": "最近 {{number}} 条",
       "empty": "还没有 WAF 事件。当请求与签名匹配时，事件会显示在这里。",
-      "nothingOn": "这里不会显示任何内容：没有监听器启用了 WAF 策略。",
+      "emptyAll": "还没有事件。当防护对请求进行处理时，事件会显示在这里。",
+      "nothingOn": "没有任何监听器启用了 WAF 策略，因此这里不会显示签名匹配。",
       "time": "时间",
       "request": "请求",
       "signatures": "签名",
@@ -2015,6 +2020,18 @@
         "pass": "放行"
       },
       "logBadge": "虚拟补丁"
+    },
+    "protections": {
+      "waf": "WAF 签名",
+      "rules": "安全规则",
+      "ratelimit": "速率限制",
+      "bans": "封禁",
+      "policy": "请求大小限制",
+      "armor": "API Armor",
+      "req_fp": "请求指纹",
+      "logic": "业务逻辑",
+      "leak_watch": "泄露监控",
+      "governance": "智能体治理"
     }
   },
   "ciphers": {

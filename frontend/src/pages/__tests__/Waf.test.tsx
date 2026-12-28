@@ -318,7 +318,7 @@ describe('the dialog of a policy', () => {
     expect(dialog().queryByText(/Visitors are blocked from the next Apply on/)).not.toBeInTheDocument()
     await pick(/^Block/)
     expect(dialog().getByText(/Visitors are blocked from the next Apply on. Uploads over 1 MB are refused then, too/)).toBeInTheDocument()
-    expect(dialog().getByRole('link', { name: 'See what it would block' })).toHaveAttribute('href', '/waf?tab=events&result=wouldBlock')
+    expect(dialog().getByRole('link', { name: 'See what it would block' })).toHaveAttribute('href', '/waf?tab=events&module=waf&result=wouldBlock')
     await pick(/^3 – Very strict/)
     expect(dialog().getByText(/^More signatures will match/)).toBeInTheDocument()
     set('Block from score', '40')
@@ -533,7 +533,7 @@ describe('events', () => {
   const eventRow = async (address: string) => (await screen.findByText(new RegExp(`· ${address}$`))).closest('tr') as HTMLElement
 
   it('says what came of each request, with its score and what matched where', async () => {
-    setup({ path: '/waf?tab=events' })
+    setup({ path: '/waf?tab=events&module=waf' })
     expect(await eventRow('192.0.2.1')).toHaveTextContent('2026-01-01T00:00:00.000ZBlockedScore 8, limit 5/shop/comment?x=1shop.example · 192.0.2.1942100 SQL InjectionCriticalin the field “comment”')
     expect(await eventRow('192.0.2.2')).toHaveTextContent('Suspicious, not blockedScore 5, limit 10')
     expect(await eventRow('192.0.2.3')).toHaveTextContent('Would have been blockedScore 5, limit 5')
@@ -558,12 +558,67 @@ describe('events', () => {
     expect(screen.getByText('1 of 4 shown')).toBeInTheDocument()
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Result' }), '')
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Listener' }), '')
+    expect(screen.getByRole('combobox', { name: 'Protection' })).toHaveValue('waf')
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'accept HEADER' } })
     expect(await screen.findByText('1 of 4 shown')).toBeInTheDocument()
   })
 
+  describe('of the other protections', () => {
+    const ban = { time: '1767225700', module: 'bans', unique_id: 'E', action: 'deny', msg: 'banned ip', client: '192.0.2.5', uri: '/', host: 'shop.example' }
+    const allow = { ...ban, module: 'rules', unique_id: 'F', action: 'pass', msg: 'allow', rule_id: '7', client: '192.0.2.6' }
+    const events = [ban, allow, { ...ban, module: 'new_one', client: '192.0.2.7' }, ...EVENTS.map((event) => ({ ...event, module: 'waf' }))]
+    const asked = () => api.waf.logs.mock.lastCall
+
+    it('are there, too, and say which it was', async () => {
+      setup({ path: '/waf?tab=events', events })
+      expect(await eventRow('192.0.2.5')).toHaveTextContent('BlockedBans/shop.example · 192.0.2.5banned ip')
+      expect(await eventRow('192.0.2.7')).toHaveTextContent('Blockednew_one')
+      expect(await eventRow('192.0.2.1')).toHaveTextContent('BlockedWAF SignaturesScore 8, limit 5')
+      expect(asked()).toEqual([250, { module: '', result: '' }])
+      expect(screen.getByRole('columnheader', { name: 'Reason' })).toBeInTheDocument()
+    })
+
+    it('would not have been blocked if they let something through, and are nothing to make an exception from', async () => {
+      setup({ path: '/waf?tab=events', events })
+      const rule = await eventRow('192.0.2.6')
+      expect(rule).toHaveTextContent('Let throughSecurity Rules')
+      expect(within(rule).queryByRole('button', { name: 'Make exception' })).toBeNull()
+      await click('Details', within(rule))
+      expect(screen.queryByText(/^Each signature names the first field/)).toBeNull()
+    })
+
+    it('can be left out, and the server is asked for just the rest', async () => {
+      setup({ path: '/waf?tab=events&result=passed', events })
+      await eventRow('192.0.2.6')
+      expect(asked()).toEqual([250, { module: '', result: 'passed' }])
+      expect(screen.queryByRole('combobox', { name: 'Listener' })).toBeNull()
+      await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Protection' }), 'WAF Signatures')
+      // The WAF has no such result, so it is not a reason for an empty list.
+      expect(await screen.findByText('4 of 7 shown')).toBeInTheDocument()
+      expect(asked()).toEqual([250, { module: 'waf', result: '' }])
+      expect(screen.getByRole('combobox', { name: 'Listener' })).toBeInTheDocument()
+    })
+
+    it('have no signatures to put together', async () => {
+      setup({ path: '/waf?tab=events&module=bans&view=signatures', events })
+      await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(5))
+      expect(asked()).toEqual([250, { module: 'waf', result: '' }])
+      expect(screen.queryByRole('combobox', { name: 'Protection' })).toBeNull()
+    })
+
+    it.each([
+      ['', 'There are no events yet. They show up once a protection acts on a request.'],
+      ['&module=waf', 'There are no WAF events yet. They show up once a request matches a signature.'],
+      ['&module=waf&result=blocked', 'No results found'],
+      ['&module=bans', 'No results found'],
+    ])('are not said to be missing if a filter leaves them out: %s', async (filter, text) => {
+      setup({ path: `/waf?tab=events${filter}`, events: [] })
+      expect(await screen.findByText(text)).toBeInTheDocument()
+    })
+  })
+
   it.each([
-    ['no policy is on', { policies: [policy(1, 'off', { engine: 'Off' })] }, 'Nothing can show up here: no listener has a WAF policy that is on.'],
+    ['no policy is on', { policies: [policy(1, 'off', { engine: 'Off' })] }, 'No listener has a WAF policy that is on, so no hits of signatures can show up here.'],
     ['there are no signatures', { crs: { files_present: false } }, 'The OWASP CRS is not installed, so policies that use it find no attacks.'],
   ])('does not look as if there were no attacks if %s', async (_, options, text) => {
     setup({ path: '/waf?tab=events', events: [], ...options })

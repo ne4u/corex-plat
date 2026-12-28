@@ -153,12 +153,15 @@ describe('events', () => {
   it('says what came of a request', () => {
     expect(['deny', 'drop', 'redirect', 'challenge', 'pass'].map((action) => outcomeOf({ action }))).toEqual(['blocked', 'blocked', 'redirected', 'challenged', 'wouldBlock'])
     expect(outcomeOf({ action: 'pass', noticed: true })).toBe('noticed')
+    expect(outcomeOf({ action: 'pass', module: 'waf' })).toBe('wouldBlock')
+    expect(['pass', 'deny'].map((action) => outcomeOf({ action, module: 'rules' }))).toEqual(['passed', 'blocked'])
   })
 
   it('names the signature of an older agent', () => {
     expect(signaturesOf({ rule_id: '942100', msg: 'SQL' })).toEqual([{ rule_id: '942100', msg: 'SQL', severity: null }])
     expect(signaturesOf({ rule_id: '942100', rules: [{ rule_id: '1', msg: null, severity: null }] })).toHaveLength(1)
     expect(signaturesOf({})).toEqual([])
+    expect(signaturesOf({ rule_id: '7', module: 'logic' })).toEqual([])
   })
 
   it('knows signatures that only add up', () => expect(['949110', '959100', '980130', '942100', '9491100', null].map(onlyScores)).toEqual([true, true, true, false, false, false]))
