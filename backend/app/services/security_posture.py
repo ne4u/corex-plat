@@ -42,15 +42,29 @@ _OLD_TLS = re.compile(r"\bTLSv1(?:\.[01])?(?![.\d])")
 
 
 def _risk(
-    area: str, kind: str, severity: str, items: Iterable[str | None], count: int | None = None
+    area: str,
+    kind: str,
+    severity: str,
+    items: Iterable[str | None],
+    count: int | None = None,
+    item_count: int | None = None,
 ) -> list[dict[str, Any]]:
-    """No risk without anything it is about."""
+    """No risk without anything it is about. ``item_count`` is for one that counts something else than its items."""
     names = [name or "" for name in items]
     total = len(names) if count is None else count
     if not total:
         return []
     shown = list(dict.fromkeys(name for name in names if name))[:MAX_ITEMS]
-    return [{"area": area, "kind": kind, "severity": severity, "count": total, "items": shown}]
+    return [
+        {
+            "area": area,
+            "kind": kind,
+            "severity": severity,
+            "count": total,
+            "items": shown,
+            "item_count": total if item_count is None else item_count,
+        }
+    ]
 
 
 def _is_http(listener: Listener) -> bool:
@@ -139,8 +153,16 @@ def certificate_level(cert: Certificate, now: datetime) -> str:
     return "soon" if left <= (window * 2 / 3 if renews else window) else "ok"
 
 
-def _covered(names: list[str], others: set[str]) -> bool:
-    return bool(names) and all(name in others or f"*.{name.partition('.')[2]}" in others for name in names)
+def _served_certificates(listener: Listener, db: Session) -> list[Certificate]:
+    """The attached certificates that visitors can get, as the generator picks them."""
+    from .angie import _leaf_key_algorithm, _listener_cert_groups, _listener_cert_records
+
+    records = _listener_cert_records(listener, db)
+    if not _is_http(listener):
+        # The config has all of them. Angie takes the last one of each key type, even an expired one.
+        return list({_leaf_key_algorithm(cert, pem, key): cert for cert, pem, key in records}.values())
+    served = {pem for _, pairs in _listener_cert_groups(listener, db) for pem, _ in pairs}
+    return [cert for cert, pem, _ in records if pem in served]
 
 
 def _old_tls(listener: Listener, db: Session) -> bool:
@@ -161,25 +183,21 @@ def _is_loopback(address: str | None) -> bool:
 def _tls(
     db: Session, listeners: list[Listener], sites: list[Listener], routes: dict[int, set[int]]
 ) -> list[dict[str, Any]]:
-    from .angie import _cert_sni_names, _listener_cert_records
-
     now = utcnow()
     levels: dict[str, dict[int, str]] = {"expired": {}, "urgent": {}, "soon": {}}
     missing, old = [], []
     for listener in listeners:
         if not listener.ssl_enabled:
             continue
-        certs = [cert for cert, _, _ in _listener_cert_records(listener, db)]
+        certs = _served_certificates(listener, db)
         if not certs:
             missing.append(listener.name)
             continue
         if _old_tls(listener, db):
             old.append(listener.name)
-        # Visitors get a certificate that is still good, if another one has the same names.
-        good = {name for cert in certs if certificate_level(cert, now) == "ok" for name in _cert_sni_names(cert)}
         for cert in certs:
             level = certificate_level(cert, now)
-            if level != "ok" and not _covered(_cert_sni_names(cert), good):
+            if level != "ok":
                 levels[level][cert.id] = cert.name
 
     backends = {b.id: b for b in db.query(Backend).all()}
@@ -275,11 +293,13 @@ def _access(db: Session) -> list[dict[str, Any]]:
         .order_by(User.username)
         .all()
     )
+    # 429: more tries than allowed. A 401 can also mean that only the two-factor code is missing, which the
+    # audit log does not tell. It stays in: whoever gets that answer knows the password.
     failed = (
         db.query(AuditEvent.ip_address, func.count(AuditEvent.id).label("n"))
         .filter(
             AuditEvent.action == "login",
-            AuditEvent.status_code == 401,
+            AuditEvent.status_code.in_((401, 429)),
             AuditEvent.created_at >= utcnow() - timedelta(hours=24),
         )
         .group_by(AuditEvent.ip_address)
@@ -295,6 +315,7 @@ def _access(db: Session) -> list[dict[str, Any]]:
             "high" if total >= MANY_FAILED_LOGINS else "medium",
             [ip for ip, _ in failed],
             total if total >= FAILED_LOGINS else 0,
+            len(failed),
         ),
     ]
 

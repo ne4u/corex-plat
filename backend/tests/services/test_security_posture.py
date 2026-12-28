@@ -185,6 +185,36 @@ def test_an_expired_certificate_with_a_good_replacement_is_no_risk(db, certifica
     assert "certificate_expired" not in kinds(db)
 
 
+def test_a_replacement_that_expires_soon_is_the_one_to_report(db, certificate):
+    fields = {"sans": "a.example.com", "key_type": "rsa2048", "provider": "custom", "auto_renew": False}
+    tls_listener(db, certificate("old", days=-2, **fields), certificate("new", days=3, **fields))
+    found = kinds(db)
+    assert "certificate_expired" not in found
+    assert found["certificate_expiring"]["items"] == ["new"]
+
+
+def test_certificates_that_visitors_still_get_are_reported(db, certificate):
+    # The exact name wins over the wildcard until it has expired.
+    soon = certificate("exact", sans="a.example.com", days=3, provider="custom", auto_renew=False)
+    tls_listener(db, soon, certificate("wildcard", sans="*.example.com"), name="a")
+    # Clients without ECDSA get the RSA certificate.
+    rsa = certificate("rsa", sans="b.example.com", key_type="rsa2048", days=-2)
+    tls_listener(db, rsa, certificate("ec", sans="b.example.com", key_type="ecdsa256"), name="b", port=8443)
+    found = kinds(db)
+    assert found["certificate_expiring"]["items"] == ["exact"]
+    assert found["certificate_expired"]["items"] == ["rsa"]
+
+
+@pytest.mark.parametrize(("last", "expired"), [("old", True), ("new", False)])
+def test_a_tcp_listener_serves_its_last_certificate(db, certificate, last, expired):
+    certs = {
+        name: certificate(name, sans="a.example.com", key_type="rsa2048", days=days)
+        for name, days in (("old", -2), ("new", 60))
+    }
+    tls_listener(db, *sorted(certs.values(), key=lambda cert: cert.name == last), mode="tcp", protocol="tcp")
+    assert ("certificate_expired" in kinds(db)) is expired
+
+
 def test_tls_without_certificate_files(db, certificate):
     cert = certificate()
     cert.cert_path = "/nowhere/cert.pem"
@@ -252,6 +282,7 @@ def test_api_findings(db):
         "severity": "high",
         "count": 2,
         "items": ["second", "first"],
+        "item_count": 2,
     }
 
 
@@ -306,10 +337,15 @@ def test_accounts_are_for_admins(db):
 
 
 def test_failed_logins(db):
-    def fail(times, ip, age=timedelta()):
+    def fail(times, ip, age=timedelta(), status=401):
         db.add_all(
             AuditEvent(
-                action="login", method="POST", path="/login", status_code=401, ip_address=ip, created_at=utcnow() - age
+                action="login",
+                method="POST",
+                path="/auth/token",
+                status_code=status,
+                ip_address=ip,
+                created_at=utcnow() - age,
             )
             for _ in range(times)
         )
@@ -321,8 +357,21 @@ def test_failed_logins(db):
     found = kinds(db, is_admin=True)["failed_logins"]
     assert (found["severity"], found["count"]) == ("medium", 49)
     assert found["items"] == ["198.51.100.2", "198.51.100.1"]
-    fail(60, "198.51.100.2")
-    assert kinds(db, is_admin=True)["failed_logins"]["severity"] == "high"
+    # Those that came too fast to be checked count, too. Good ones do not.
+    fail(60, "198.51.100.2", status=429)
+    fail(500, "198.51.100.3", status=200)
+    found = kinds(db, is_admin=True)["failed_logins"]
+    assert (found["severity"], found["count"], found["item_count"]) == ("high", 109, 2)
+
+
+def test_failed_logins_from_many_addresses(db):
+    db.add_all(
+        AuditEvent(action="login", method="POST", path="/auth/token", status_code=401, ip_address=f"198.51.100.{n}")
+        for n in range(40)
+        for _ in range(2)
+    )
+    found = kinds(db, is_admin=True)["failed_logins"]
+    assert (found["count"], found["item_count"], len(found["items"])) == (80, 40, MAX_ITEMS)
 
 
 def test_the_worst_comes_first(db, certificate):

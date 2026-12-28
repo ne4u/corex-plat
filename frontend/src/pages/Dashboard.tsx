@@ -71,6 +71,11 @@ type ServerRow = {
   bytes_out_rate: number
 }
 type ServerSortKey = keyof ServerRow
+
+// Not those that Angie reports as draining, busy, checking or recovering: that is on purpose, or passes.
+const DOWN = ['DOWN', 'UNAVAILABLE', 'UNHEALTHY']
+const isDown = (row: ServerRow) => DOWN.includes(row.status)
+
 type SortDir = 'asc' | 'desc'
 
 export default function Dashboard() {
@@ -264,8 +269,8 @@ export default function Dashboard() {
   }
 
   const sortedServerRows = (() => {
-    // Until a column is chosen, those that need a look come first.
-    if (!serverSortKey) return [...serverRows].sort((a, b) => Number(a.status === 'UP') - Number(b.status === 'UP'))
+    // Until a column is chosen, those that are down come first.
+    if (!serverSortKey) return [...serverRows].sort((a, b) => Number(isDown(b)) - Number(isDown(a)))
     const dir = serverSortDir === 'asc' ? 1 : -1
     return [...serverRows].sort((a, b) => {
       const va = a[serverSortKey]
@@ -281,7 +286,7 @@ export default function Dashboard() {
   const siteConfigured = setup
     ? hasConfiguredSite(setup.listeners, setup.backends, setup.rules)
     : false
-  const serversUp = serverRows.filter((row) => row.status === 'UP').length
+  const serversUp = serverRows.filter((row) => !isDown(row)).length
   const quickSiteRunning = quickSiteSession.phase === 'running'
   const inlineSessionActive = quickSiteSession.surface === 'inline' && quickSiteSession.phase !== 'idle'
 
@@ -624,7 +629,7 @@ export default function Dashboard() {
                     <td>{row.server}</td>
                     <td>
                       <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-                        row.status === 'UP' ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'
+                        isDown(row) ? 'bg-red-500/20 text-red-400' : row.status === 'UP' ? 'bg-green-500/20 text-green-400' : 'bg-amber-500/20 text-amber-400'
                       }`}>
                         {row.status}
                       </span>

@@ -382,7 +382,7 @@ describe('Dashboard', () => {
     const getRowBackends = () =>
       Array.from(document.querySelectorAll('tbody tr')).map((tr) => tr.querySelector('td')?.textContent)
 
-    // Until a column is chosen, those that are not up come first.
+    // Until a column is chosen, those that are down come first.
     expect(getRowBackends()).toEqual(['beta', 'alpha', 'gamma'])
 
     // Sort by Backend (string): asc then desc
@@ -401,5 +401,32 @@ describe('Dashboard', () => {
     expect(getRowBackends()).toEqual(['alpha', 'gamma', 'beta'])
     fireEvent.click(rtimeBtn)
     expect(getRowBackends()).toEqual(['beta', 'gamma', 'alpha'])
+  })
+
+  test('a drained or busy server is not down', async () => {
+    const row = { scur: 0, rtime_ms: 5, requests_rate: 0, bytes_in_rate: 0, bytes_out_rate: 0 }
+    const show = (servers: Record<string, string>) => vi.mocked(api.metrics.get).mockImplementation(() => Promise.resolve({
+      data: {
+        data: [{
+          frontend: {},
+          servers: { app: Object.fromEntries(Object.entries(servers).map(([name, status]) => [name, { ...row, status }])) },
+        }],
+      },
+    }) as any)
+    const names = () => Array.from(document.querySelectorAll('tbody tr')).map((tr) => tr.querySelectorAll('td')[1].textContent)
+
+    show({ ok: 'UP', drained: 'DRAINING', full: 'BUSY' })
+    const { unmount } = renderDashboard()
+    const tile = await screen.findByRole('link', { name: /Servers up/ })
+    await waitFor(() => expect(tile).toHaveTextContent('3/3'))
+    expect(tile.querySelector('.text-red-400')).toBeNull()
+    expect(names()).toEqual(['ok', 'drained', 'full'])
+    unmount()
+
+    show({ ok: 'UP', drained: 'DRAINING', failing: 'UNAVAILABLE', sick: 'UNHEALTHY' })
+    renderDashboard()
+    await waitFor(() => expect(screen.getByRole('link', { name: /Servers up/ })).toHaveTextContent('2/4'))
+    expect(screen.getByRole('link', { name: /Servers up/ }).querySelector('.text-red-400')).not.toBeNull()
+    expect(names()).toEqual(['failing', 'sick', 'ok', 'drained'])
   })
 })

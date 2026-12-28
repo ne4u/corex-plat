@@ -18,6 +18,7 @@ def test_risks(client, db):
         "severity": "high",
         "count": 1,
         "items": ["open"],
+        "item_count": 1,
     }
     assert body["areas"] == {"waf": "risk", "tls": "risk", "api": "off", "pages": "off", "access": "risk"}
 

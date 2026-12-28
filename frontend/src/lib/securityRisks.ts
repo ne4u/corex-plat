@@ -7,9 +7,10 @@ export interface SecurityRisk {
   area: RiskArea
   kind: string
   severity: Severity
-  /** All it is about. `items` names only the first ones. */
   count: number
+  /** The first names of what it is about, and how many there are in all. */
   items: string[]
+  item_count: number
 }
 
 export interface SecurityRisks {
@@ -47,7 +48,5 @@ export const riskLink = (kind: string) => LINKS[kind] ?? '/'
 /** The names that fit on a card, and how many more there are. */
 export function namesOf(risk: SecurityRisk, max = 2) {
   const names = risk.items.slice(0, max).map((name) => name.replace(/^https?:\/\//, ''))
-  // Its count is that of the sign-ins, the names are addresses.
-  const total = risk.kind === 'failed_logins' ? risk.items.length : risk.count
-  return { names, more: names.length ? Math.max(0, total - names.length) : 0 }
+  return { names, more: names.length ? Math.max(0, risk.item_count - names.length) : 0 }
 }

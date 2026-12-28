@@ -10,6 +10,8 @@ class SecurityRisk(BaseModel):
     count: int
     # The first few names of what it is about: listeners, certificates, users …
     items: list[str] = []
+    # How many names there are in all. Only differs from `count` where that counts events, like sign-ins.
+    item_count: int
 
 
 class SecurityRisksResponse(BaseModel):

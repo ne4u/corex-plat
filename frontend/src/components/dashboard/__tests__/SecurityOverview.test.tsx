@@ -20,7 +20,7 @@ vi.mock('../../wizard/ProtectSiteWizard', () => ({
 }))
 vi.mock('../AttackChart', () => ({ default: () => <div>chart</div> }))
 
-const risk = (kind: string, severity: SecurityRisk['severity'], items: string[] = [], count = items.length || 1): SecurityRisk => ({ area: 'waf', kind, severity, count, items })
+const risk = (kind: string, severity: SecurityRisk['severity'], items: string[] = [], count = items.length || 1, item_count = count): SecurityRisk => ({ area: 'waf', kind, severity, count, items, item_count })
 const kpis = { flagged: 12, blocked: 9, detected: 3, block_share: 75, unique_clients: 4, unique_rules: 2, countries: 2 }
 const summary = {
   kpis,
@@ -113,7 +113,7 @@ test('without any WAF policy, the card opens the wizard', async () => {
 })
 
 test('names on a card', () => {
-  expect(namesOf(risk('failed_logins', 'medium', ['198.51.100.1', '198.51.100.2', '198.51.100.3'], 49)).more).toBe(1)
+  expect(namesOf(risk('failed_logins', 'medium', ['198.51.100.1', '198.51.100.2', '198.51.100.3'], 80, 40)).more).toBe(38)
   expect(namesOf(risk('script_new', 'low', [], 4))).toEqual({ names: [], more: 0 })
 })
 
