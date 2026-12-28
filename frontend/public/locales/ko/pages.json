@@ -9,12 +9,12 @@
     "configApplyFailed": "설정 적용 실패",
     "applyFailed": "적용 실패",
     "statCards": {
-      "cpuLoad": "CPU 부하",
-      "memoryUsage": "메모리 사용량",
       "currentConnections": "현재 연결",
       "totalRps": "초당 총 요청",
       "totalThroughput": "총 처리량",
-      "bandwidthSaved24h": "절약된 대역폭 (24시간)"
+      "bandwidthSaved24h": "절약된 대역폭 (24시간)",
+      "serverErrors": "서버 오류 (5xx)",
+      "serversUp": "작동 중인 서버"
     },
     "tableHeaders": {
       "name": "이름",
@@ -53,7 +53,8 @@
       "confirmRestartService": "{{service}}를 재시작하시겠습니까? 서비스가 잠시 중단됩니다.",
       "confirmRestartUnhealthy": "비정상 서비스를 모두 재시작하시겠습니까({{services}})?",
       "serviceRestarted": "{{service}} 재시작됨",
-      "serviceRestartFailed": "{{service}} 재시작 실패"
+      "serviceRestartFailed": "{{service}} 재시작 실패",
+      "servicesDown": "중단된 서비스: {{number}}"
     },
     "serverTableHeaders": {
       "backend": "백엔드",
@@ -75,7 +76,120 @@
     "configRevertedSuccessfully": "구성이 되돌려졌습니다.",
     "configRevertFailed": "되돌리기 실패",
     "revertFailed": "되돌리기 실패",
-    "noServerData": "서버 데이터가 없습니다."
+    "noServerData": "서버 데이터가 없습니다.",
+    "traffic": "트래픽",
+    "security": {
+      "title": "보안",
+      "openRisks": "미해결 위험",
+      "noRisks": "미해결 위험 없음",
+      "failed": "보안 위험을 확인하지 못했습니다.",
+      "basis": "설정은 아직 적용되지 않았더라도 저장된 상태를 기준으로 확인합니다.",
+      "fine": "문제 없음: {{areas}}",
+      "off": "꺼져 있어 확인하지 않음: {{areas}}",
+      "showAll": "{{total}}개 모두 보기",
+      "showFewer": "간단히 보기",
+      "areas": {
+        "tls": "인증서 및 TLS",
+        "lists": "위협 피드",
+        "access": "계정"
+      },
+      "risks": {
+        "listener_without_waf": {
+          "title": "WAF가 없는 사이트",
+          "text": "이 사이트로 오는 요청에서 공격을 찾는 WAF 정책이 없습니다."
+        },
+        "waf_without_signatures": {
+          "title": "시그니처가 없는 WAF",
+          "text": "정책이 켜져 있지만 공격을 찾을 수단이 없습니다."
+        },
+        "waf_not_blocking": {
+          "title": "WAF가 탐지만 함",
+          "text": "공격이 기록되지만 여전히 원본 서버에 도달합니다."
+        },
+        "waf_update_failed": {
+          "title": "오래된 WAF 규칙",
+          "text": "규칙 세트의 마지막 업데이트가 실패했습니다."
+        },
+        "no_rate_limit": {
+          "title": "요청 제한 없음",
+          "text": "비밀번호 추측이나 요청 폭주를 막는 것이 없습니다."
+        },
+        "certificate_expired": {
+          "title": "만료된 인증서",
+          "text": "브라우저가 방문자에게 경고하거나 사이트를 열지 않습니다."
+        },
+        "tls_without_certificate": {
+          "title": "인증서가 없는 HTTPS",
+          "text": "인증서 파일이 없어 연결이 암호화되지 않습니다."
+        },
+        "certificate_expiring": {
+          "title": "곧 만료되는 인증서",
+          "text": "브라우저가 방문자에게 경고하기 전에 갱신하거나 교체하세요."
+        },
+        "old_tls": {
+          "title": "이전 TLS 버전 허용됨",
+          "text": "TLS 1.0과 1.1에는 알려진 약점이 있습니다. 1.2 이상만 허용하세요."
+        },
+        "plain_http": {
+          "title": "HTTPS가 없는 사이트",
+          "text": "통신 경로에 있는 누구나 비밀번호와 쿠키를 읽을 수 있습니다."
+        },
+        "upstream_not_verified": {
+          "title": "원본 인증서 미확인",
+          "text": "원본 서버로의 연결은 암호화되지만 coreX는 누가 응답하는지 확인하지 않습니다."
+        },
+        "api_data_exposed": {
+          "title": "로그인 없이 노출된 개인 데이터",
+          "text": "이 엔드포인트가 로그인하지 않은 클라이언트에 개인 데이터를 보냈습니다."
+        },
+        "api_findings": {
+          "title": "검토할 API 발견 항목",
+          "text": "API 아머가 엔드포인트에서 약점을 찾았습니다."
+        },
+        "script_changed": {
+          "title": "변경된 스크립트",
+          "text": "페이지의 스크립트가 이전과 다릅니다. 이유를 알고 있는지 확인하세요."
+        },
+        "script_high_risk": {
+          "title": "고위험 스크립트",
+          "text": "분석 결과 페이지의 스크립트에서 위험한 코드를 찾았습니다."
+        },
+        "script_new": {
+          "title": "검토할 새 스크립트",
+          "text": "아직 아무도 이 스크립트를 승인하지 않았습니다."
+        },
+        "feed_failing": {
+          "title": "업데이트되지 않는 위협 피드",
+          "text": "목록에 오래된 항목이 남아 있고 새로운 위협이 빠져 있습니다."
+        },
+        "admin_without_2fa": {
+          "title": "2단계 인증이 없는 관리자",
+          "text": "비밀번호 하나만 도난당해도 coreX를 빼앗길 수 있습니다."
+        },
+        "failed_logins": {
+          "title": "로그인 실패 다수",
+          "text": "누군가 coreX 비밀번호를 추측하고 있을 수 있습니다. 지난 24시간 동안의 횟수입니다."
+        }
+      },
+      "attacks": {
+        "blocked": "차단된 공격 (24시간)",
+        "detected": "탐지됨, 차단 안 됨 (24시간)",
+        "sources": "공격자 IP (24시간)",
+        "countries": "국가: {{number}}",
+        "trend": "전날 대비 {{change}}",
+        "same": "전날과 같음",
+        "title": "지난 24시간 동안 WAF가 찾은 공격",
+        "types": "가장 많은 유형",
+        "series": {
+          "blocked": "차단됨",
+          "detected": "탐지만 됨"
+        },
+        "otherTypes": {
+          "custom": "자체 시그니처",
+          "other": "기타"
+        }
+      }
+    }
   },
   "logs": {
     "tabs": {

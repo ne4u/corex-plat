@@ -25,8 +25,12 @@ vi.mock('../../services/api', () => ({
       servers: { total: 1, healthy: 1, unhealthy: 0, unknown: 0 },
     },
   } })),
+  getSecurityRisks: vi.fn(() => Promise.resolve({ data: { risks: [], areas: {} } })),
   metrics: {
     get: vi.fn(() => Promise.resolve({ data: { data: [] } })),
+  },
+  wafMetrics: {
+    summary: vi.fn(() => Promise.reject(new Error('no WAF events here'))),
   },
   cache: {
     metrics: vi.fn(() => Promise.resolve({ data: { summary: { total_bandwidth_saved: 0 } } })),
@@ -143,6 +147,20 @@ describe('Dashboard', () => {
     expect(screen.getByTitle('Configuration rejected: DLP rule cards: invalid regex')).toContainElement(status)
     // Restarted, it would have no configuration at all.
     expect(screen.queryByRole('button', { name: /Restart unhealthy/i })).not.toBeInTheDocument()
+  })
+
+  test('says at the top how many services are down', async () => {
+    const base = (await (api.getSystemHealth as any)()).data
+    ;(api.getSystemHealth as any).mockImplementationOnce(() => Promise.resolve({
+      data: { ...base, database: { available: false, error: 'timeout' }, vector: { running: false } },
+    }))
+    const first = renderDashboard()
+    expect(await screen.findByRole('link', { name: 'Services down: 2' })).toHaveAttribute('href', '#system-health')
+    first.unmount()
+
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('Vector')).toBeInTheDocument())
+    expect(screen.queryByText(/Services down/)).not.toBeInTheDocument()
   })
 
   test('hides MCP health rows and their restart when the MCP gateway sidecar is not deployed', async () => {
@@ -357,9 +375,15 @@ describe('Dashboard', () => {
 
     renderDashboard()
     await waitFor(() => expect(screen.getByText('srv-1')).toBeInTheDocument())
+    // Above the table: how many are up, and the sum of the requests.
+    expect(screen.getByRole('link', { name: /Servers up/ })).toHaveTextContent('2/3')
+    expect(screen.getByRole('link', { name: /Total RPS/ })).toHaveTextContent('12.0')
 
     const getRowBackends = () =>
       Array.from(document.querySelectorAll('tbody tr')).map((tr) => tr.querySelector('td')?.textContent)
+
+    // Until a column is chosen, those that are down come first.
+    expect(getRowBackends()).toEqual(['beta', 'alpha', 'gamma'])
 
     // Sort by Backend (string): asc then desc
     const backendBtn = screen.getByRole('button', { name: 'Backend' })
@@ -377,5 +401,32 @@ describe('Dashboard', () => {
     expect(getRowBackends()).toEqual(['alpha', 'gamma', 'beta'])
     fireEvent.click(rtimeBtn)
     expect(getRowBackends()).toEqual(['beta', 'gamma', 'alpha'])
+  })
+
+  test('a drained or busy server is not down', async () => {
+    const row = { scur: 0, rtime_ms: 5, requests_rate: 0, bytes_in_rate: 0, bytes_out_rate: 0 }
+    const show = (servers: Record<string, string>) => vi.mocked(api.metrics.get).mockImplementation(() => Promise.resolve({
+      data: {
+        data: [{
+          frontend: {},
+          servers: { app: Object.fromEntries(Object.entries(servers).map(([name, status]) => [name, { ...row, status }])) },
+        }],
+      },
+    }) as any)
+    const names = () => Array.from(document.querySelectorAll('tbody tr')).map((tr) => tr.querySelectorAll('td')[1].textContent)
+
+    show({ ok: 'UP', drained: 'DRAINING', full: 'BUSY' })
+    const { unmount } = renderDashboard()
+    const tile = await screen.findByRole('link', { name: /Servers up/ })
+    await waitFor(() => expect(tile).toHaveTextContent('3/3'))
+    expect(tile.querySelector('.text-red-400')).toBeNull()
+    expect(names()).toEqual(['ok', 'drained', 'full'])
+    unmount()
+
+    show({ ok: 'UP', drained: 'DRAINING', failing: 'UNAVAILABLE', sick: 'UNHEALTHY' })
+    renderDashboard()
+    await waitFor(() => expect(screen.getByRole('link', { name: /Servers up/ })).toHaveTextContent('2/4'))
+    expect(screen.getByRole('link', { name: /Servers up/ }).querySelector('.text-red-400')).not.toBeNull()
+    expect(names()).toEqual(['failing', 'sick', 'ok', 'drained'])
   })
 })

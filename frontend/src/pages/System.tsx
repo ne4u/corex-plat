@@ -14,30 +14,31 @@ import SystemPolicyAgent from './SystemPolicyAgent'
 import SystemHostDefense from './SystemHostDefense'
 import SystemAi from './SystemAi'
 
-type SystemTab = 'settings' | 'users' | 'features' | 'ai' | 'snapshots' | 'tables' | 'policyAgent' | 'hostDefense' | 'valkey' | 'ha'
+const TABS = [
+  { id: 'settings', icon: SettingsIcon },
+  { id: 'users', icon: UsersIcon },
+  { id: 'features', icon: Flag },
+  { id: 'ai', icon: Bot },
+  { id: 'snapshots', icon: History },
+  { id: 'tables', icon: TableIcon },
+  { id: 'policyAgent', icon: Shield },
+  { id: 'hostDefense', icon: ShieldAlert },
+  { id: 'valkey', icon: Database },
+  { id: 'ha', icon: Activity },
+] as const
+type SystemTab = typeof TABS[number]['id']
 
 export default function System() {
   const { t } = useTranslation(['pages', 'common'])
   // Other pages link to a tab.
   const [params] = useSearchParams()
-  const [tab, setTab] = useState<SystemTab>(params.get('tab') === 'hostDefense' ? 'hostDefense' : 'settings')
+  const [tab, setTab] = useState<SystemTab>(TABS.find(({ id }) => id === params.get('tab'))?.id ?? 'settings')
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold flex items-center gap-2"><SettingsIcon className="h-5 w-5 text-primary" /> {t('pages:system.title')}</h1>
 
       <Tabs
-        tabs={[
-          { id: 'settings', label: t('pages:system.tabs.settings'), icon: SettingsIcon },
-          { id: 'users', label: t('pages:system.tabs.users'), icon: UsersIcon },
-          { id: 'features', label: t('pages:system.tabs.features'), icon: Flag },
-          { id: 'ai', label: t('pages:system.tabs.ai'), icon: Bot },
-          { id: 'snapshots', label: t('pages:system.tabs.snapshots'), icon: History },
-          { id: 'tables', label: t('pages:system.tabs.tables'), icon: TableIcon },
-          { id: 'policyAgent', label: t('pages:system.tabs.policyAgent'), icon: Shield },
-          { id: 'hostDefense', label: t('pages:system.tabs.hostDefense'), icon: ShieldAlert },
-          { id: 'valkey', label: t('pages:system.tabs.valkey'), icon: Database },
-          { id: 'ha', label: t('pages:system.tabs.ha'), icon: Activity },
-        ]}
+        tabs={TABS.map(({ id, icon }) => ({ id, label: t(`pages:system.tabs.${id}`), icon }))}
         active={tab}
         onChange={(id) => setTab(id as SystemTab)}
       />

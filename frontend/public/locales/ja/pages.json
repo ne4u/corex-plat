@@ -9,12 +9,12 @@
     "configApplyFailed": "設定適用に失敗",
     "applyFailed": "適用に失敗",
     "statCards": {
-      "cpuLoad": "CPU負荷",
-      "memoryUsage": "メモリ使用量",
       "currentConnections": "現在の接続数",
       "totalRps": "総RPS",
       "totalThroughput": "総スループット",
-      "bandwidthSaved24h": "節約帯域幅 (24時間)"
+      "bandwidthSaved24h": "節約帯域幅 (24時間)",
+      "serverErrors": "サーバーエラー (5xx)",
+      "serversUp": "稼働中のサーバー"
     },
     "tableHeaders": {
       "name": "名前",
@@ -53,7 +53,8 @@
       "confirmRestartService": "{{service}} を再起動しますか？サービスは一時的に中断します。",
       "confirmRestartUnhealthy": "異常なサービスをすべて再起動しますか（{{services}}）？",
       "serviceRestarted": "{{service}} を再起動しました",
-      "serviceRestartFailed": "{{service}} の再起動に失敗しました"
+      "serviceRestartFailed": "{{service}} の再起動に失敗しました",
+      "servicesDown": "停止中のサービス: {{number}}"
     },
     "serverTableHeaders": {
       "backend": "バックエンド",
@@ -75,7 +76,120 @@
     "configRevertedSuccessfully": "設定が復元されました。",
     "configRevertFailed": "復元失敗",
     "revertFailed": "復元失敗",
-    "noServerData": "サーバーデータがありません。"
+    "noServerData": "サーバーデータがありません。",
+    "traffic": "トラフィック",
+    "security": {
+      "title": "セキュリティ",
+      "openRisks": "未対応のリスク",
+      "noRisks": "未対応のリスクはありません",
+      "failed": "セキュリティリスクを確認できませんでした。",
+      "basis": "設定は、まだ適用されていなくても、保存された内容で確認されます。",
+      "fine": "問題なし: {{areas}}",
+      "off": "オフのため未確認: {{areas}}",
+      "showAll": "{{total}}件すべて表示",
+      "showFewer": "表示を減らす",
+      "areas": {
+        "tls": "証明書とTLS",
+        "lists": "脅威フィード",
+        "access": "アカウント"
+      },
+      "risks": {
+        "listener_without_waf": {
+          "title": "WAFのないサイト",
+          "text": "これらへのリクエストに攻撃がないか調べるWAFポリシーがありません。"
+        },
+        "waf_without_signatures": {
+          "title": "シグネチャのないWAF",
+          "text": "ポリシーは有効ですが、攻撃を見つける手段がありません。"
+        },
+        "waf_not_blocking": {
+          "title": "WAFが検出のみ",
+          "text": "攻撃は記録されますが、オリジンサーバーに届きます。"
+        },
+        "waf_update_failed": {
+          "title": "WAFルールが古い",
+          "text": "ルールセットの前回の更新に失敗しました。"
+        },
+        "no_rate_limit": {
+          "title": "レート制限なし",
+          "text": "パスワードの推測や大量のリクエストを抑えるものがありません。"
+        },
+        "certificate_expired": {
+          "title": "期限切れの証明書",
+          "text": "ブラウザーが訪問者に警告するか、サイトを開きません。"
+        },
+        "tls_without_certificate": {
+          "title": "証明書のないHTTPS",
+          "text": "証明書ファイルがないため、接続が暗号化されていません。"
+        },
+        "certificate_expiring": {
+          "title": "まもなく期限切れの証明書",
+          "text": "ブラウザーが訪問者に警告する前に、更新または交換してください。"
+        },
+        "old_tls": {
+          "title": "古いTLSバージョンを許可",
+          "text": "TLS 1.0と1.1には既知の弱点があります。1.2以降のみを許可してください。"
+        },
+        "plain_http": {
+          "title": "HTTPSのないサイト",
+          "text": "通信経路上の誰でもパスワードやCookieを読み取れます。"
+        },
+        "upstream_not_verified": {
+          "title": "オリジンの証明書が未検証",
+          "text": "オリジンサーバーへの接続は暗号化されていますが、coreXは応答する相手を確認していません。"
+        },
+        "api_data_exposed": {
+          "title": "サインインなしで個人データを送信",
+          "text": "これらのエンドポイントは、サインインしていないクライアントに個人データを送信しました。"
+        },
+        "api_findings": {
+          "title": "確認が必要なAPIの検出結果",
+          "text": "APIアーマーがエンドポイントの弱点を見つけました。"
+        },
+        "script_changed": {
+          "title": "変更されたスクリプト",
+          "text": "ページのスクリプトが以前と異なります。理由を把握しているか確認してください。"
+        },
+        "script_high_risk": {
+          "title": "高リスクのスクリプト",
+          "text": "分析により、ページのスクリプトに危険なコードが見つかりました。"
+        },
+        "script_new": {
+          "title": "確認が必要な新しいスクリプト",
+          "text": "これらのスクリプトはまだ誰も承認していません。"
+        },
+        "feed_failing": {
+          "title": "脅威フィードが更新されていません",
+          "text": "リストには古い項目が残り、新しい脅威が含まれていません。"
+        },
+        "admin_without_2fa": {
+          "title": "二要素認証のない管理者",
+          "text": "パスワードが1つ盗まれるだけでcoreXを乗っ取られます。"
+        },
+        "failed_logins": {
+          "title": "多数のサインイン失敗",
+          "text": "誰かがcoreXのパスワードを推測している可能性があります。過去24時間の件数です。"
+        }
+      },
+      "attacks": {
+        "blocked": "ブロックした攻撃 (24時間)",
+        "detected": "検出のみ、未ブロック (24時間)",
+        "sources": "攻撃元IP (24時間)",
+        "countries": "国: {{number}}",
+        "trend": "前日比 {{change}}",
+        "same": "前日と同じ",
+        "title": "過去24時間にWAFが検出した攻撃",
+        "types": "多い種類",
+        "series": {
+          "blocked": "ブロック",
+          "detected": "検出のみ"
+        },
+        "otherTypes": {
+          "custom": "独自のシグネチャ",
+          "other": "その他"
+        }
+      }
+    }
   },
   "logs": {
     "tabs": {

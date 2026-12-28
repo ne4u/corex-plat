@@ -9,12 +9,12 @@
     "configApplyFailed": "配置应用失败",
     "applyFailed": "应用失败",
     "statCards": {
-      "cpuLoad": "CPU 负载",
-      "memoryUsage": "内存使用",
       "currentConnections": "当前连接数",
       "totalRps": "总 RPS",
       "totalThroughput": "总吞吐量",
-      "bandwidthSaved24h": "节省的带宽 (24小时)"
+      "bandwidthSaved24h": "节省的带宽 (24小时)",
+      "serverErrors": "服务器错误 (5xx)",
+      "serversUp": "正常运行的服务器"
     },
     "tableHeaders": {
       "name": "名称",
@@ -53,7 +53,8 @@
       "confirmRestartService": "重启 {{service}}？服务将短暂中断。",
       "confirmRestartUnhealthy": "重启所有异常服务（{{services}}）？",
       "serviceRestarted": "{{service}} 已重启",
-      "serviceRestartFailed": "重启 {{service}} 失败"
+      "serviceRestartFailed": "重启 {{service}} 失败",
+      "servicesDown": "已停止的服务：{{number}}"
     },
     "serverTableHeaders": {
       "backend": "后端",
@@ -75,7 +76,120 @@
     "configRevertedSuccessfully": "配置已回滚。",
     "configRevertFailed": "回滚失败",
     "revertFailed": "回滚失败",
-    "noServerData": "无可用服务器数据。"
+    "noServerData": "无可用服务器数据。",
+    "traffic": "流量",
+    "security": {
+      "title": "安全",
+      "openRisks": "未解决的风险",
+      "noRisks": "没有未解决的风险",
+      "failed": "无法检查安全风险。",
+      "basis": "设置按已保存的内容检查，即使尚未应用。",
+      "fine": "未发现问题：{{areas}}",
+      "off": "因已关闭而未检查：{{areas}}",
+      "showAll": "显示全部 {{total}} 项",
+      "showFewer": "收起",
+      "areas": {
+        "tls": "证书和 TLS",
+        "lists": "威胁源",
+        "access": "账户"
+      },
+      "risks": {
+        "listener_without_waf": {
+          "title": "没有 WAF 的站点",
+          "text": "没有 WAF 策略在发往这些站点的请求中查找攻击。"
+        },
+        "waf_without_signatures": {
+          "title": "WAF 没有签名",
+          "text": "策略已启用，但没有可用来发现攻击的内容。"
+        },
+        "waf_not_blocking": {
+          "title": "WAF 仅检测",
+          "text": "攻击会被记录，但仍会到达源服务器。"
+        },
+        "waf_update_failed": {
+          "title": "WAF 规则已过时",
+          "text": "规则集的上次更新失败。"
+        },
+        "no_rate_limit": {
+          "title": "没有速率限制",
+          "text": "没有任何机制减缓密码猜测或大量请求。"
+        },
+        "certificate_expired": {
+          "title": "已过期的证书",
+          "text": "浏览器会警告访问者，或者不打开该站点。"
+        },
+        "tls_without_certificate": {
+          "title": "HTTPS 没有证书",
+          "text": "证书文件缺失，因此连接未加密。"
+        },
+        "certificate_expiring": {
+          "title": "即将过期的证书",
+          "text": "请在浏览器警告访问者之前续期或更换。"
+        },
+        "old_tls": {
+          "title": "允许旧版 TLS",
+          "text": "TLS 1.0 和 1.1 存在已知弱点。请仅允许 1.2 及更新版本。"
+        },
+        "plain_http": {
+          "title": "没有 HTTPS 的站点",
+          "text": "传输途中的任何人都能读取密码和 Cookie。"
+        },
+        "upstream_not_verified": {
+          "title": "未验证源服务器证书",
+          "text": "到源服务器的连接已加密，但 coreX 不检查是谁在应答。"
+        },
+        "api_data_exposed": {
+          "title": "未登录即可获取个人数据",
+          "text": "这些端点向未登录的客户端发送了个人数据。"
+        },
+        "api_findings": {
+          "title": "待审查的 API 发现",
+          "text": "API 防护在您的端点中发现了弱点。"
+        },
+        "script_changed": {
+          "title": "已更改的脚本",
+          "text": "您页面上的脚本与之前不同。请确认您知道原因。"
+        },
+        "script_high_risk": {
+          "title": "高风险脚本",
+          "text": "分析在您页面的脚本中发现了有风险的代码。"
+        },
+        "script_new": {
+          "title": "待审查的新脚本",
+          "text": "还没有人批准这些脚本。"
+        },
+        "feed_failing": {
+          "title": "威胁源未更新",
+          "text": "列表保留旧条目，缺少新的威胁。"
+        },
+        "admin_without_2fa": {
+          "title": "未启用双重验证的管理员",
+          "text": "一个被盗的密码就足以控制 coreX。"
+        },
+        "failed_logins": {
+          "title": "大量登录失败",
+          "text": "可能有人在猜测 coreX 密码。统计范围为过去 24 小时。"
+        }
+      },
+      "attacks": {
+        "blocked": "已阻止的攻击 (24小时)",
+        "detected": "检测到但未阻止 (24小时)",
+        "sources": "攻击者 IP (24小时)",
+        "countries": "国家/地区：{{number}}",
+        "trend": "较前一天 {{change}}",
+        "same": "与前一天相同",
+        "title": "WAF 在过去 24 小时内发现的攻击",
+        "types": "最常见的类型",
+        "series": {
+          "blocked": "已阻止",
+          "detected": "仅检测"
+        },
+        "otherTypes": {
+          "custom": "自定义签名",
+          "other": "其他"
+        }
+      }
+    }
   },
   "logs": {
     "tabs": {
