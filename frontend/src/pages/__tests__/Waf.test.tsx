@@ -59,7 +59,7 @@ const EXCEPTIONS = [
 ]
 const sql = { rule_id: '942100', severity: 'CRITICAL', msg: 'SQL Injection', target: 'ARGS:comment' }
 const EVENTS = [
-  { time: '1767225600', unique_id: 'A', action: 'deny', rule_id: '942100', client: '192.0.2.1', uri: '/shop/comment?x=1', host: 'shop.example', listener_id: 7, score: 8, threshold: 5, rules: [sql, { rule_id: '920300', severity: 'WARNING', msg: 'No Accept header', target: null }], raw: 'the line' },
+  { time: '1767225600', unique_id: 'A', ja4: 't13d1516h2', action: 'deny', rule_id: '942100', client: '192.0.2.1', uri: '/shop/comment?x=1', host: 'shop.example', listener_id: 7, score: 8, threshold: 5, rules: [sql, { rule_id: '920300', severity: 'WARNING', msg: 'No Accept header', target: null }], raw: 'the line' },
   { time: '1767225500', unique_id: 'B', action: 'pass', noticed: true, client: '192.0.2.2', uri: '/shop/comment', host: 'shop.example', listener_id: 7, score: 5, threshold: 10, rules: [sql] },
   { time: '1767225400', unique_id: 'C', action: 'pass', client: '192.0.2.3', uri: '/v1/a', host: 'api.example', listener_id: 8, score: 5, threshold: 5, rules: [sql] },
   { time: '1767225300', unique_id: 'D', action: 'deny', client: '192.0.2.4', uri: '/', host: 'shop.example', listener_id: 7, score: 0, threshold: 5, rules: [{ rule_id: '9800000', severity: 'CRITICAL', msg: 'Next.js bypass (CVE-2025-29927)', target: null }] },
@@ -335,6 +335,34 @@ describe('the dialog of a policy', () => {
     expect(dialog().getByText(/^On web, another policy decides \(shop\)/)).toBeInTheDocument()
   })
 
+  it('says where its limit for clients applies although another one decides', async () => {
+    const LIMIT = /Its limit for clients that hit the WAF again and again does apply/
+    const limited = policy(3, 'feed', { rate_enabled: true })
+    const { unmount } = setup({ policies: [POLICIES[0], POLICIES[1], limited] })
+    expect(await row('feed')).toHaveTextContent(LIMIT)
+    await click('Edit', await inRow('feed'))
+    expect(dialog().getByText(LIMIT)).toBeInTheDocument()
+    await tick(/^Stop clients that hit the WAF again and again/)
+    expect(dialog().queryByText(LIMIT)).not.toBeInTheDocument()
+    unmount()
+    setup({ policies: [policy(1, 'shop', { listener_id: 7, rate_enabled: true }), policy(2, 'test', { listener_id: 8, rate_enabled: true }), limited] })
+    expect(await row('feed')).not.toHaveTextContent(LIMIT)
+  })
+
+  it('shows the older settings of a limit only where they are in use', async () => {
+    const usual = { rate_enabled: true, rate_action: 'block', rate_consistency: 'strict', rate_algorithm: 'sliding' }
+    setup({ policies: [policy(1, 'shop', { ...usual, rate_action: 'challenge', rate_algorithm: 'gcra' }), policy(2, 'plain', usual)] })
+    await click('Edit', await inRow('plain'))
+    expect(dialog().queryByRole('combobox', { name: 'When there are more' })).not.toBeInTheDocument()
+    await click('Cancel', dialog())
+    await click('Edit', await inRow('shop'))
+    expect(dialog().getByRole('combobox', { name: 'How to count' })).toHaveValue('gcra')
+    expect(dialog().queryByRole('combobox', { name: 'With several policy agents' })).not.toBeInTheDocument()
+    await choose('When there are more', 'Block')
+    await save()
+    expect(api.wafRules.update).toHaveBeenCalledWith(1, expect.objectContaining({ rate_action: 'block', rate_consistency: 'strict', rate_algorithm: 'gcra' }))
+  })
+
   it('keeps what it does not show', async () => {
     setup()
     await click('Edit', await inRow('shop'))
@@ -365,6 +393,21 @@ describe('saved versions of a policy', () => {
     expect(ask).toHaveBeenCalledWith(expect.stringContaining('Go back to “before”?'))
     expect(api.waf.ruleVersions.restore).toHaveBeenCalledWith(1, 3)
     await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'The settings of “before” are back.' })))
+  })
+
+  // One from before the update can have a limit that did nothing when it was saved.
+  it('says what one would leave unchecked', async () => {
+    setup()
+    api.waf.ruleVersions.list.mockResolvedValue({ data: [
+      { id: 3, version: 'before', created_at: '2026-01-01', created_by: null, snapshot: { path_pattern: '/api/*', content_types: 'text/xml' } },
+      { id: 4, version: 'older', created_at: '2026-01-01', created_by: null, snapshot: { path_pattern: '/', content_types: null } },
+    ] })
+    await click('Saved versions', await inRow('shop'))
+    expect((await dialog().findByText('before')).closest('li')).toHaveTextContent('Only paths that start with /api/Only bodies of the content types text/xml')
+    expect(dialog().getByText('older').closest('li')).not.toHaveTextContent('Only')
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await userEvent.click(dialog().getAllByRole('button', { name: 'Go back to it' })[0])
+    expect(ask).toHaveBeenCalledWith(expect.stringMatching(/Go back to “before”[^]*Only paths that start with \/api\//))
   })
 
   it('can keep more of them', async () => {
@@ -592,8 +635,11 @@ describe('events', () => {
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Result' }), '')
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Listener' }), '')
     expect(screen.getByRole('combobox', { name: 'Protection' })).toHaveValue('waf')
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'accept HEADER' } })
-    expect(await screen.findByText('1 of 4 shown')).toBeInTheDocument()
+    for (const word of ['accept HEADER', 'warning', 'T13d']) {
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: word } })
+      expect(await screen.findByText('1 of 4 shown')).toBeInTheDocument()
+      expect(await eventRow('192.0.2.1')).toBeInTheDocument()
+    }
   })
 
   describe('of the other protections', () => {
@@ -767,6 +813,12 @@ describe('virtual patches', () => {
     ask.mockReturnValue(true)
     await click('Turn on all critical ones (detect only)')
     expect(api.waf.vpatches.bulk).toHaveBeenCalledWith({ severities: ['critical'], enabled: true, mode: 'detect', only_off: true })
+  })
+
+  it('links to the events of all its signatures', async () => {
+    setup({ path: '/waf?tab=vpatches' })
+    api.waf.vpatches.list.mockResolvedValue({ data: { packs: [{ ...PACK, rule_ids: [9800010, 9800011] }], rule_id_range: [9800000, 9849999] } })
+    expect(within(await patch()).getByRole('link', { name: '4' })).toHaveAttribute('href', '/waf?tab=events&module=waf&search=980001')
   })
 
   it('marks all as seen', async () => {

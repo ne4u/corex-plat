@@ -604,8 +604,8 @@ def _event_result(event: dict[str, Any], module: str) -> str:
 def _event_has(event: dict[str, Any], module: str, text: str) -> bool:
     """As the search in frontend/src/components/waf/EventsTab.tsx."""
     signatures = (event.get("rules") or [event]) if module == "waf" else []
-    values = [event.get(k) for k in ("client", "uri", "host", "unique_id", "msg")]
-    values += [one.get(k) for one in signatures for k in ("rule_id", "msg", "target")]
+    values = [event.get(k) for k in ("client", "uri", "host", "unique_id", "msg", "ja4")]
+    values += [one.get(k) for one in signatures for k in ("rule_id", "msg", "target", "severity")]
     return any(text in str(value).lower() for value in values if value)
 
 
@@ -619,7 +619,7 @@ def get_waf_logs(
     module: EventModule | None = Query(None, description="Only events of this protection. Without it, those of all."),
     result: EventResult | None = Query(None, description="Only events with this result."),
     listener: int | None = Query(None, description="Only events of this listener. Only those of the WAF name it."),
-    search: str = Query("", description="Only events with this in the address, path, host, ID, or signatures."),
+    search: str = Query("", description="Only events with this in the address, path, host, ID, TLS fingerprint (JA4), or signatures."),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):

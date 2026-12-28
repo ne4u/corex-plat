@@ -2127,6 +2127,7 @@
       "onlyPath": "Only paths that start with {{path}}",
       "onlyTypes": "Only bodies of the content types {{types}}",
       "onlyAdds": "{{names}} decides. This policy only adds its signatures and exceptions.",
+      "limitApplies": "Its limit for clients that hit the WAF again and again does apply, as no policy before it has one.",
       "plusOwn": "plus own signatures",
       "download": "Download the signatures again",
       "downloaded": "Downloaded {{time}}",

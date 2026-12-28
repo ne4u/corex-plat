@@ -1541,6 +1541,7 @@
       "onlyPath": "Solo rutas que empiezan por {{path}}",
       "onlyTypes": "Solo los cuerpos de los tipos de contenido {{types}}",
       "onlyAdds": "Decide: {{names}}. Esta política solo añade sus firmas y excepciones.",
+      "limitApplies": "Su límite para clientes que chocan una y otra vez con el WAF sí se aplica, porque ninguna política anterior tiene uno.",
       "plusOwn": "más firmas propias",
       "download": "Descargar de nuevo las firmas",
       "downloaded": "Descargadas: {{time}}",

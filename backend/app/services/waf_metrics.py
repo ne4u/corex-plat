@@ -151,6 +151,9 @@ def _extract_from_match(match: dict[str, Any], time: Any = None, level: Any = No
         "unique_id": _stringify(match.get("unique_id")),
         "host": _stringify(match.get("host")),
     }
+    # For all requests of one program, whatever address and name it uses.
+    if ja4 := match.get("ja4"):
+        parsed["ja4"] = _stringify(ja4)
     # The policy agent writes one line per request, with the rules behind it.
     detail = match.get("detail")
     profile = detail.get("profile") if isinstance(detail, dict) else None

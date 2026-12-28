@@ -56,7 +56,7 @@ export default function EventsTab({ data, filter, onFilter, onException }: Props
     (!module || protectionOf(event) === module)
     && (!result || outcomeOf(event) === result)
     && (!listener || String(event.listener_id ?? '') === listener)
-    && (!text || [event.client, event.uri, event.host, event.unique_id, event.msg, ...signaturesOf(event).flatMap((s) => [s.rule_id, s.msg, s.target])]
+    && (!text || [event.client, event.uri, event.host, event.unique_id, event.msg, event.ja4, ...signaturesOf(event).flatMap((s) => [s.rule_id, s.msg, s.target, s.severity])]
       .some((one) => one?.toLowerCase().includes(text))))
   const watching = coverageOf(data).some(({ decides }) => decides && modeOf(decides) !== 'off')
 

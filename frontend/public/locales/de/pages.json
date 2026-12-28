@@ -1541,6 +1541,7 @@
       "onlyPath": "Nur Pfade, die mit {{path}} beginnen",
       "onlyTypes": "Nur Bodys mit den Content-Types {{types}}",
       "onlyAdds": "Es entscheidet: {{names}}. Diese Richtlinie fügt nur ihre Signaturen und Ausnahmen hinzu.",
+      "limitApplies": "Ihre Grenze für Clients, die immer wieder an der WAF hängen bleiben, gilt aber, denn keine Richtlinie davor hat eine.",
       "plusOwn": "plus eigene Signaturen",
       "download": "Signaturen erneut herunterladen",
       "downloaded": "Heruntergeladen: {{time}}",

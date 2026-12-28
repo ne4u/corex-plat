@@ -1541,6 +1541,7 @@
       "onlyPath": "Solo i percorsi che iniziano con {{path}}",
       "onlyTypes": "Solo il corpo dei tipi di contenuto {{types}}",
       "onlyAdds": "Policy che decide: {{names}}. Questa aggiunge soltanto le sue firme ed eccezioni.",
+      "limitApplies": "Il suo limite per i client fermati di continuo dal WAF vale comunque, perché nessuna policy prima di essa ne ha uno.",
       "plusOwn": "+ firme personalizzate",
       "download": "Scarica di nuovo le firme",
       "downloaded": "Scaricate: {{time}}",

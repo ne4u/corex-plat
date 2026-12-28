@@ -1541,6 +1541,7 @@
       "onlyPath": "仅限以 {{path}} 开头的路径",
       "onlyTypes": "仅限内容类型 {{types}} 的正文",
       "onlyAdds": "由 {{names}} 决定。此策略只添加其签名和例外。",
+      "limitApplies": "但它对反复触发 WAF 的客户端的限制仍然生效，因为排在它前面的策略都没有设置限制。",
       "plusOwn": "另加自定义签名",
       "download": "重新下载签名",
       "downloaded": "下载于 {{time}}",

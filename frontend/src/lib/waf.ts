@@ -96,6 +96,8 @@ export interface WafEvent {
   client?: string | null
   uri?: string | null
   host?: string | null
+  /** The TLS fingerprint of the client. */
+  ja4?: string | null
   listener_id?: number
   rules?: EventSignature[]
   score?: number
@@ -153,6 +155,10 @@ export const coverageOf = ({ listeners, policies }: Pick<WafData, 'listeners' | 
     const [decides = null, ...adds] = policiesFor(listener, policies)
     return { listener, decides, adds }
   })
+
+/** Whether the client limit of a policy applies somewhere that another one decides: the first that has one counts. */
+export const limitsBeside = (policy: WafPolicy, orders: WafPolicy[][]) =>
+  orders.some((order) => order[0] !== policy && order.find((one) => one === policy || one.rate_enabled) === policy)
 
 /** What the start of a path has to look like for the backend, which else checks every path. */
 export const isPathStart = (text: string) =>

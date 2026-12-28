@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { DEFAULT_HEADER } from '../../lib/rateLimits'
 import { cn } from '../../lib/utils'
-import { Engine, HitAction, isPathStart, isTypeList, Mode, modeOf, policiesFor, wafListeners, WafData, WafPolicy } from '../../lib/waf'
+import { Engine, HitAction, isPathStart, isTypeList, limitsBeside, Mode, modeOf, policiesFor, wafListeners, WafData, WafPolicy } from '../../lib/waf'
 import { DurationInput, Field, MoreOptions, Section } from '../businessLogic/fields'
 import FormDialog from '../FormDialog'
 import { Problem, Warning } from '../pageProtect/layout'
@@ -64,6 +64,13 @@ interface Props {
   onClose: () => void
 }
 
+/** Settings of the limit that new policies do without. The first option is the usual one. */
+const OLDER = [
+  { field: 'rate_action', label: 'action', words: 'actions', options: ['block', 'challenge'] },
+  { field: 'rate_algorithm', label: 'algorithm', words: 'algorithms', options: ['sliding', 'gcra'] },
+  { field: 'rate_consistency', label: 'consistency', words: 'consistencies', options: ['strict', 'local'] },
+] as const
+
 export default function PolicyDialog({ data, policy, start, isNew, onSave, onClose }: Props) {
   const { t } = useTranslation(['pages', 'common'])
   const id = useId()
@@ -97,6 +104,8 @@ export default function PolicyDialog({ data, policy, start, isNew, onSave, onClo
   const [key, setKey] = useState(row.rate_key)
   const [header, setHeader] = useState(row.rate_header ?? '')
   const [lasts, setLasts] = useState(row.rate_duration_seconds)
+  // From older versions. Offered only where one of them is in use.
+  const [older, setOlder] = useState({ rate_action: row.rate_action, rate_consistency: row.rate_consistency, rate_algorithm: row.rate_algorithm })
 
   const edges = wafListeners(data.listeners)
   const passes = mode === 'detect' || (mode === 'block' && (action === 'allow' || action === 'log'))
@@ -132,7 +141,7 @@ export default function PolicyDialog({ data, policy, start, isNew, onSave, onClo
       rate_enabled: rate, rate_events: isWhole(events, 1) ? Number(events) : 100, rate_window_seconds: window || 60, rate_key: key,
       rate_header: header.trim() || null, rate_duration_seconds: lasts,
       // What the dialog does not show goes with a copy, too.
-      rate_action: row.rate_action, rate_consistency: row.rate_consistency, rate_algorithm: row.rate_algorithm,
+      ...older,
     }
   }
 
@@ -150,7 +159,7 @@ export default function PolicyDialog({ data, policy, start, isNew, onSave, onClo
         </Field>
         {overruled.length > 0 && (
           <div className="sm:col-span-2">
-            <Problem>{t('pages:waf.policyDialog.overruled', { listeners: overruled.map(({ edge }) => edge.name).join(', '), names: [...new Set(overruled.map(({ policies }) => policies[0].name))].join(', ') })}</Problem>
+            <Problem>{t('pages:waf.policyDialog.overruled', { listeners: overruled.map(({ edge }) => edge.name).join(', '), names: [...new Set(overruled.map(({ policies }) => policies[0].name))].join(', ') })}{rate && limitsBeside(me, orders.map(({ policies }) => policies)) && ` ${t('pages:waf.policies.limitApplies')}`}</Problem>
           </div>
         )}
       </div>
@@ -320,6 +329,13 @@ export default function PolicyDialog({ data, policy, start, isNew, onSave, onClo
             <Field label={t('pages:rateLimits.modal.refuseFor')} htmlFor={`${id}-lasts`} hint={lasts ? undefined : t('pages:rateLimits.modal.whileOverHint')}>
               <DurationInput id={`${id}-lasts`} optional value={lasts} onChange={setLasts} />
             </Field>
+            {OLDER.filter(({ field, options }) => row[field] !== options[0]).map(({ field, label, words, options }) => (
+              <Field key={field} label={t(`pages:rateLimits.modal.${label}`)} htmlFor={`${id}-${field}`}>
+                <select id={`${id}-${field}`} className="input" value={older[field]} onChange={(e) => setOlder({ ...older, [field]: e.target.value })}>
+                  {options.map((one) => <option key={one} value={one}>{t(`pages:rateLimits.${words}.${one}`)}</option>)}
+                </select>
+              </Field>
+            ))}
           </div>
         )}
       </MoreOptions>

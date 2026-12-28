@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { History, Plus, RefreshCw } from 'lucide-react'
 import { useDateTime } from '../../contexts/DateTimeContext'
-import { Coverage, coverageOf, modeOf, problemsOf, WafData, WafPolicy } from '../../lib/waf'
+import { Coverage, coverageOf, limitsBeside, modeOf, problemsOf, WafData, WafPolicy } from '../../lib/waf'
 import { cn } from '../../lib/utils'
 import OrderedTable, { OrderedTableProps } from '../OrderedTable'
 import { Problem, TableCard, TabHeader, Th, Warning } from '../pageProtect/layout'
@@ -108,7 +108,7 @@ export default function PoliciesTab({ data, health, onAdd, onVersions, onRefresh
                 </td>
                 <td className={dim}><Signatures policy={p} data={data} busy={table.busy} onRefresh={() => onRefresh(p)} /></td>
                 {deciders ? (
-                  <td colSpan={2} className={cn(dim, 'max-w-56 text-xs text-muted-foreground')}>{t('pages:waf.policies.onlyAdds', { names: deciders })}</td>
+                  <td colSpan={2} className={cn(dim, 'max-w-56 text-xs text-muted-foreground')}>{t('pages:waf.policies.onlyAdds', { names: deciders })}{p.rate_enabled && limitsBeside(p, covers.map(({ decides, adds }) => [decides!, ...adds])) && ` ${t('pages:waf.policies.limitApplies')}`}</td>
                 ) : (
                   <>
                     <td className={dim}>

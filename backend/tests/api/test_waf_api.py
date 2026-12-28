@@ -492,11 +492,11 @@ def test_waf_logs_find_a_listener_and_a_word_among_many_other_events(client, tem
     """The links of a policy that only detects, and of the hits of a virtual patch."""
     rule = {"rule_id": "9000001", "severity": "CRITICAL", "msg": "CVE-2026-1234", "target": "ARGS:Comment"}
     hit = {"action": "pass", "module": "waf", "uri": "/hit", "client_ip": "192.0.2.1", "detail": {"profile": "listener_1"}}
-    patch = {**hit, "uri": "/Patched", "detail": {"profile": "listener_2", "rules": [rule]}}
+    patch = {**hit, "uri": "/Patched", "ja4": "t13d1516h2_8daaf6152771", "detail": {"profile": "listener_2", "rules": [rule]}}
     # Only the WAF has signatures: the page does not show the ID of another rule, either.
     other = {"action": "deny", "module": "rules", "uri": "/other", "rule_id": "9000001"}
     _write_events(temp_agent_paths["log"], patch, *[hit] * 50, other)
-    for query in ("listener=2", "search=9000001", "search=cve-2026-1234", "search=args:comment", "search=%20/PATCHED%20"):
+    for query in ("listener=2", "search=9000001", "search=cve-2026-1234", "search=args:comment", "search=critical", "search=T13D1516H2", "search=%20/PATCHED%20"):
         assert _uris(client, f"limit=1&{query}") == ["/Patched"], query
     assert _uris(client, "listener=2&search=/hit") == []
     assert _uris(client, "limit=2&search=192.0.2.1") == ["/hit", "/hit"]

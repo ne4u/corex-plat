@@ -1541,6 +1541,7 @@
       "onlyPath": "Seulement les chemins qui commencent par {{path}}",
       "onlyTypes": "Seulement les corps des types de contenu {{types}}",
       "onlyAdds": "Politique qui décide : {{names}}. Celle-ci ne fait qu'ajouter ses signatures et ses exceptions.",
+      "limitApplies": "Sa limite pour les clients arrêtés sans cesse par le WAF s'applique toutefois, car aucune politique avant elle n'en a une.",
       "plusOwn": "+ signatures personnalisées",
       "download": "Télécharger à nouveau les signatures",
       "downloaded": "Téléchargées : {{time}}",

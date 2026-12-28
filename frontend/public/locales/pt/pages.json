@@ -1541,6 +1541,7 @@
       "onlyPath": "Somente caminhos que começam com {{path}}",
       "onlyTypes": "Somente os corpos dos tipos de conteúdo {{types}}",
       "onlyAdds": "Quem decide: {{names}}. Esta política apenas adiciona suas assinaturas e exceções.",
+      "limitApplies": "O limite dela para clientes barrados repetidamente pelo WAF se aplica mesmo assim, pois nenhuma política antes dela tem um.",
       "plusOwn": "mais assinaturas próprias",
       "download": "Baixar as assinaturas novamente",
       "downloaded": "Baixadas: {{time}}",
