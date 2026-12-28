@@ -79,9 +79,9 @@ describe('the list of bots', () => {
     expect(screen.getByText('2 of 5 on')).toBeInTheDocument()
   })
 
-  it('warns if real visits count as fake, and loads the IP list again', async () => {
+  it('warns if real visits cannot be told from fake ones, and loads the IP list again', async () => {
     const user = await open()
-    expect(row('GPTBot')).toHaveTextContent('Until it is, real visits count as fake, too.connection timed out')
+    expect(row('GPTBot')).toHaveTextContent('Until it is, coreX cannot tell real visits from fake ones.connection timed out')
     expect(row('GPTBot')).not.toHaveTextContent('Ready')
     await user.click(within(row('GPTBot')).getByRole('button', { name: 'Load again' }))
     expect(verifiedBots.update).toHaveBeenCalledExactlyOnceWith(3, { enabled: true })

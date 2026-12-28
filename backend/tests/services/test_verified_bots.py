@@ -291,9 +291,29 @@ def test_bundle_section_enabled_only_with_list_names(db):
     assert section["googlebot"]["rdns_suffixes"] == [".googlebot.com", ".google.com"]
     assert section["chatgpt-agent"] == {
         "slug": "chatgpt-agent", "name": "ChatGPT agent", "category": "ai_agent",
-        "ua_patterns": [], "rdns_suffixes": [], "list_names": [], "signature_agents": ["https://chatgpt.com"],
+        "ua_patterns": [], "rdns_suffixes": [], "list_names": [], "lists_missing": False,
+        "signature_agents": ["https://chatgpt.com"],
     }
-    # a disabled feed drops out of list_names
+    assert section["googlebot"]["lists_missing"] is False
+    # a disabled feed drops out of list_names, and the agent has to know
     db.query(DynamicFeed).filter_by(catalog_id="googlebot").one().enabled = False
     db.commit()
-    assert {b["slug"]: b for b in vb.bundle_section(db)}["googlebot"]["list_names"] == []
+    google = {b["slug"]: b for b in vb.bundle_section(db)}["googlebot"]
+    assert (google["list_names"], google["lists_missing"]) == ([], True)
+
+
+def test_bundle_section_says_which_bots_lack_a_list(db):
+    _bots(db, enable=("googlebot",))
+    g = db.query(VerifiedBot).filter_by(slug="googlebot").one()
+    section = lambda: {k: vb.bundle_section(db)[0][k] for k in ("list_names", "lists_missing")}
+    # Never subscribed.
+    assert section() == {"list_names": [], "lists_missing": True}
+    # One of two.
+    with _fetch_ok():
+        vb.ensure_feeds(db, g)
+    g.feed_catalog_ids = ["googlebot", "bingbot"]
+    db.commit()
+    assert section() == {"list_names": ["corex_googlebot"], "lists_missing": True}
+    with _fetch_ok():
+        vb.ensure_feeds(db, g)
+    assert section() == {"list_names": ["corex_bingbot", "corex_googlebot"], "lists_missing": False}

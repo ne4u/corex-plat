@@ -220,27 +220,37 @@ def ensure_feeds(db: Session, bot: VerifiedBot) -> list[dict[str, Any]]:
     return results
 
 
-def _feed_list_names(db: Session, feed_ids: list[str]) -> list[str]:
+def _feed_lists(db: Session, feed_ids: list[str]) -> dict[str, str]:
+    """The list of each feed that is on, by catalog id. Without the others, the bot has IP ranges that nobody checks."""
     if not feed_ids:
-        return []
-    feeds = db.query(DynamicFeed).filter(DynamicFeed.catalog_id.in_(feed_ids), DynamicFeed.list_type == "network").all()
-    list_ids = [f.target_list_id for f in feeds if f.enabled]
-    if not list_ids:
-        return []
-    return sorted(n for (n,) in db.query(NetworkList.name).filter(NetworkList.id.in_(list_ids)).all())
+        return {}
+    rows = (
+        db.query(DynamicFeed.catalog_id, NetworkList.name)
+        .join(NetworkList, NetworkList.id == DynamicFeed.target_list_id)
+        .filter(DynamicFeed.catalog_id.in_(feed_ids), DynamicFeed.list_type == "network", DynamicFeed.enabled.is_(True))
+    )
+    return {fid: name for fid, name in rows}
+
+
+def _feed_list_names(db: Session, feed_ids: list[str]) -> list[str]:
+    return sorted(set(_feed_lists(db, feed_ids).values()))
 
 
 def bundle_section(db: Session) -> list[dict[str, Any]]:
     """``verified_bots`` bundle entries — enabled bots only, feeds as list names."""
     out = []
     for b in db.query(VerifiedBot).filter(VerifiedBot.enabled.is_(True)).order_by(VerifiedBot.id).all():
+        feed_ids = list(b.feed_catalog_ids or [])
+        lists = _feed_lists(db, feed_ids)
         out.append({
             "slug": b.slug,
             "name": b.name,
             "category": b.category,
             "ua_patterns": list(b.user_agent_patterns or []),
             "rdns_suffixes": list(b.rdns_suffixes or []),
-            "list_names": _feed_list_names(db, list(b.feed_catalog_ids or [])),
+            "list_names": sorted(set(lists.values())),
+            # The agent sees by itself when one of these lists is empty, but not when one is left out.
+            "lists_missing": not lists.keys() >= set(feed_ids),
             "signature_agents": list(b.signature_agents or []),
         })
     return out

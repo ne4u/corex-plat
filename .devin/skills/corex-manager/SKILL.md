@@ -307,10 +307,11 @@ families:
   `update_verified_bot`, `delete_verified_bot`, `test_verified_bot`. Core entries ship
   disabled and only `enabled`/`notes` can change; enabling one subscribes its IP feeds.
   Verification only sets `bot.*` rule fields — it never allows traffic by itself.
-  If an IP feed did not load (`refresh_ok` false), real visits count as unverified: call
+  If an IP feed did not load (`refresh_ok` false), real visits cannot be verified: call
   `update_verified_bot` with `enabled: true` again to load it. In `test_verified_bot`, the
   `verdict` `unknown` means that a check could not be made, not that the bot is fake.
-  `bot.verification_pending` is true while a first lookup is still running; spoof rules
+  `bot.verification_pending` is true while a first lookup is still running, or as long as an
+  IP list of the bot has no addresses; spoof rules
   should use `bot.matched and not bot.verified and not bot.verification_pending`.
 
 ### Logging pipeline (Vector)
