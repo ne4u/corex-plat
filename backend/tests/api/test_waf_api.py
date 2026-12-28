@@ -366,6 +366,9 @@ def test_an_old_way_to_compare_does_not_keep_an_exception_from_being_changed(cli
         res = client.put(url, json=change)
         assert (res.status_code, res.json().get(field)) == (200, "is"), res.text
     assert client.put(url, json={field: "like"}).status_code == 400
+    # Nor can it move to the other one.
+    other = "matcher" if field == "condition_operator" else "condition_operator"
+    assert client.put(url, json={other: "is"}).status_code == 400
 
 
 def test_exceptions_that_do_nothing_are_refused(client, db):

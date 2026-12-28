@@ -129,15 +129,15 @@ def delete_waf_rule(rid: int, db: Session = Depends(get_db), user=Depends(requir
     return {"status": "ok"}
 
 
-def _check_exception(db: Session, ex: WafException, known: tuple[str | None, ...] = ()) -> None:
-    """``known``: how it compared until now."""
+def _check_exception(db: Session, ex: WafException, known: tuple[str | None, str | None] = (None, None)) -> None:
+    """``known``: how its condition and its field compared until now."""
     with db.no_autoflush:
         problem = exception_problem(ex)
         if ex.waf_rule_id is not None and not db.get(WafRule, ex.waf_rule_id):
             problem = "The WAF policy of the exception does not exist"
         # The WAF takes any other for "equals". So old ones stay as they are.
-        for operator in (ex.condition_operator, ex.matcher):
-            if operator and operator not in EXCEPTION_OPERATORS and operator not in known:
+        for operator, before in zip((ex.condition_operator, ex.matcher), known, strict=True):
+            if operator and operator not in EXCEPTION_OPERATORS and operator != before:
                 problem = f"There is no way to compare called “{operator}”"
     if problem:
         db.rollback()
