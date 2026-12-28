@@ -74,12 +74,44 @@ def _modules(cfg: str) -> list[str]:
     return re.findall(r"load_module\s+\S+/(\S+);", cfg)
 
 
-def test_module_is_loaded_instead_of_the_image_filter(db):
+def test_module_is_loaded_instead_of_those_before(db):
     _, cfg = _webp_config(db)
     modules = _modules(cfg)
     assert modules[0] == "ngx_http_xngin_module.so"
     assert modules.count("ngx_http_recode_module.so") == 1
-    assert "ngx_http_image_filter_module.so" not in modules
+    assert not re.search("brotli|zstd|image_filter", " ".join(modules))
+
+
+@pytest.mark.parametrize("directive, value, loaded", [
+    # Angie refuses the whole config if it does not know a directive.
+    ("webp_cache", "256m", True),
+    ("zstd", "on", True),
+    ("brotli_static", "on", True),
+    ("compress_threads", "4", True),
+    ("log_format", "sizes '$compress_ratio ${webp_status}'", True),
+    ("add_header", "X-Tip 'brotli on; zstd on'", False),
+    ("gzip", "on", False),
+])
+def test_module_is_loaded_for_raw_options(db, directive, value, loaded):
+    set_setting(db, "haproxy_global_options", json.dumps([{"directive": directive, "value": value}]))
+    _, cfg = _webp_config(db, options={"img_2_webp_enabled": False})
+    assert ("ngx_http_recode_module.so" in _modules(cfg)) == loaded
+
+
+def test_options_of_the_modules_before_are_left_out(db):
+    set_setting(db, "haproxy_global_options", json.dumps([
+        {"directive": "zstd_dict_file", "value": "/etc/dict"}, {"directive": "image_filter_buffer", "value": "20m"}]))
+    _, cfg = _webp_config(db, options={"img_2_webp_enabled": False})
+    assert not re.search(r"^\s*(zstd_dict_file|image_filter)", cfg, re.M)
+    assert "# left out, Angie has no such directive: zstd_dict_file /etc/dict" in cfg
+    assert "ngx_http_recode_module.so" not in _modules(cfg)
+
+
+def test_backend_that_nothing_uses(db):
+    """It is not in the config, and needs neither the module nor its memory."""
+    make_server(db, make_backend(db, name="unused", options={"img_2_webp_enabled": True}).id)
+    _, cfg = _webp_config(db, options={"img_2_webp_enabled": False})
+    assert "webp" not in cfg and "ngx_http_recode_module.so" not in _modules(cfg)
 
 
 def test_without_webp_an_older_node_still_takes_the_config(db):
@@ -136,3 +168,9 @@ def test_global_option_replaces_the_memory_for_converted_images(db):
     set_setting(db, "haproxy_global_options", json.dumps([{"directive": "webp_cache", "value": "256m"}]))
     _, cfg = _webp_config(db)
     assert re.findall(r"webp_cache\s+(.*);", cfg) == ["256m"]
+
+
+def test_what_webp_saves_is_counted(db):
+    backend, cfg = _webp_config(db)
+    assert f"metric  0cx_saved  {backend.id}.webp=$webp_saved;" in _named_block(cfg, "location / {")
+    assert cfg.count("metric_zone  0cx_saved:1m  gauge;") == 1

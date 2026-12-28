@@ -86,6 +86,14 @@ describe('Caching page metrics', () => {
     for (const label of ['Hit rate', 'Memory in use', 'Disk in use']) expect(tile(label)).toHaveTextContent('—')
   })
 
+  it('has no samples when only compression was counted', async () => {
+    const { data } = answer(null, null)
+    api.metrics.mockResolvedValue({ data: { ...data, backends: [] } })
+    show()
+    await screen.findByText(/No data for this time/)
+    expect(screen.queryByText('Hit rate')).not.toBeInTheDocument()
+  })
+
   it('shows the memory of a backend that has the disk cache on, too', async () => {
     show()
     const shop = await row('shop')

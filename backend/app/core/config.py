@@ -277,9 +277,9 @@ class Settings(BaseSettings):
     # The env var itself must be set on the haproxy service (not the backend).
     RESP_TRANSFORM_FALLBACK_KEY_ENV: str = "RESP_TRANSFORM_KEY"
 
-    # Image conversion — per-backend opt-in via ngx_http_recode_module.
-    # Performs content negotiation on the Accept header (Vary: Accept keeps
-    # WebP vs original as separate cache entries).
+    # Image conversion — per-backend opt-in via ngx_http_recode_module. It looks
+    # at the Accept header, and sets Vary: Accept. The proxy cache only has the
+    # originals.
     IMG_2_WEBP_DEFAULT_QUALITY: int = 80
     # Memory for converted images, shared by all of Angie's workers. It fills up
     # as images are converted, then the least used make room. A `webp_cache`

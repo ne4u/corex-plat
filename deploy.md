@@ -670,7 +670,8 @@ folder as the API is left alone. An Apply that a node could not take says so in
 its result, and the API log names the node and the reason.
 
 - All nodes need the Angie image from the same release as the API. An older one
-  cannot receive files.
+  cannot receive files, or refuses a config that needs a module it does not have
+  and keeps the one before.
 - Set `REMOTE_NODE_API_USER` and `REMOTE_NODE_API_PASSWORD`. Without them the
   receiver on port 9100 accepts a config from anyone who can reach it.
   `install.sh` generates them on a fresh install, and on a Swarm update when the

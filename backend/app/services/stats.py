@@ -51,7 +51,9 @@ def _fetch_status(path: str = "") -> dict[str, Any]:
     except urllib.error.HTTPError as exc:
         # HTTPError is also a response object and holds the socket until closed.
         exc.close()
-        logger.warning("angie api fetch %s failed: %s", path or "/", exc)
+        # A branch is not there while the config has nothing for it.
+        missing = exc.code == 404 and path
+        logger.log(logging.DEBUG if missing else logging.WARNING, "angie api fetch %s failed: %s", path or "/", exc)
         return {}
     except Exception as exc:
         logger.warning("angie api fetch %s failed: %s", path or "/", exc)
@@ -352,15 +354,18 @@ def get_cache_zone_stats() -> dict[str, dict[str, int]]:
     return out
 
 
-def get_lua_module_stats() -> dict[str, Any]:
-    """Bytes-saved counters from the compression/webp path.
+def get_bytes_saved() -> dict[int, dict[str, int]]:
+    """How many bytes smaller responses got since Angie started, by the ID of
+    the backend and by what did it: `compress` (zstd and brotli), `gzip` or
+    `webp`. Reloads do not reset it."""
+    from .angie import SAVED_ZONE
 
-    The HAProxy-era Rust modules reported via ``show compress-stats`` /
-    ``show webp-stats`` CLI commands. Under Angie these counters come from
-    the xngin status tree (``/status/http/xngin``) and Angie cache stats —
-    placeholder zeroes until the agent+xngin reporting lands in Phase 2.
-    """
-    return {"brotli_zstd_bytes_saved": 0, "webp_bytes_saved": 0}
+    out: dict[int, dict[str, int]] = {}
+    for key, value in _fetch_status(f"http/metric_zones/{SAVED_ZONE}/metrics").items():
+        backend_id, _, how = key.partition(".")
+        if how:
+            out.setdefault(_to_int(backend_id), {})[how] = _to_int(value)
+    return out
 
 
 # ---------------------------------------------------------------------------

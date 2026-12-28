@@ -14,6 +14,9 @@ Runs inside the angie container next to the master (only it can
 validate against the real binary and signal the master pid). Stdlib
 only — the image carries no framework.
 
+With `--update-config FILE` it only does that to a config (see
+`current_config`), for angie/entrypoint.sh.
+
 Env:
     REMOTE_NODE_API_LISTEN     host:port to bind (default 0.0.0.0:9100)
     REMOTE_NODE_API_USER       basic-auth user (empty = no auth)
@@ -67,9 +70,53 @@ SYNC_FILES = re.compile(r"[\w-][\w.-]*\.mmdb|page-protect-beacon\.js")
 MIN_FREE = 256 * 1024 * 1024
 TMP_PREFIX = ".receiver-"
 
+# What this image had before ngx_http_recode_module.so.
+OLD_MODULES = re.compile(
+    rb'^([ \t]*load_module\s+"?\S*/ngx_http_)(?:brotli_filter|brotli_static|zstd_filter|zstd_static|image_filter)'
+    rb'(_module\.so"?;).*\n', re.M)
+
 STARTED = time.time()
 
 _hashes: dict = {}  # path -> (mtime, inode, size), checksum
+# Checksum of the config here -> of the one it was made from, if that had to be
+# changed. The backend compares it with its own, and would send it for ever.
+_sent: dict = {}
+
+
+def current_config(text: bytes) -> bytes:
+    """The config with the modules of this image.
+
+    coreX writes a new one only on the next Apply. Until then Angie starts with
+    one for the image before, and a backend that is still to be updated sends
+    more of them. Angie refuses all of it if one module is missing.
+    """
+    if not OLD_MODULES.search(text):
+        return text
+    if b"/ngx_http_recode_module.so" not in text:
+        text = OLD_MODULES.sub(lambda m: m[1] + b"recode" + m[2] + b"\n" + m[0], text, count=1)
+    text = OLD_MODULES.sub(b"", text)
+    # Images went through a server on a socket, which converted them. That works
+    # with the other module, too: it takes them as they come from the backend.
+    text = re.sub(rb"^([ \t]*)image_filter\s+convert\s+webp;", rb"\1webp  on;", text, flags=re.M)
+    text = re.sub(rb"^([ \t]*)image_filter_webp_quality\s", rb"\1webp_quality ", text, flags=re.M)
+    # No module knows these any more.
+    return re.sub(rb"^[ \t]*(?:image_filter(?:_\w+)?|zstd_dict_file)\s.*\n", b"", text, flags=re.M)
+
+
+def _update_config(path: str) -> None:
+    with open(path, "rb") as f:
+        text = f.read()
+    new = current_config(text)
+    if new != text:
+        was = os.stat(path)
+        # Not for everybody to read, not even for a moment.
+        with open(os.open(path + ".start", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            f.write(new)
+            os.fchown(f.fileno(), was.st_uid, was.st_gid)
+            os.fchmod(f.fileno(), was.st_mode & 0o777)
+        os.replace(path + ".start", path)
+        sys.stderr.write(f"receiver: {path} is for an older image. It now loads ngx_http_recode_module.so "
+                         "instead of modules that are gone. The next Apply writes a new one.\n")
 
 
 def _data_dir() -> str:
@@ -335,10 +382,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"status": "ok", "shared": True})
                 return
             try:
+                config = _sha256(CONFIG_PATH)
                 self._send(200, {
                     "status": "ok",
                     "shared": False,
-                    "config": _sha256(CONFIG_PATH),
+                    "config": _sent.get(config, config),
                     "bundle": _sha256(BUNDLE_PATH),
                     "files": _policy_files(),
                 })
@@ -397,10 +445,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"status": "error", "message": "empty config"})
                 return
             tmp = CONFIG_PATH + ".receiver-new"
+            config = current_config(text)
             with _reload_lock:
                 try:
+                    _sent.clear()
+                    if config != text:
+                        _sent[hashlib.sha256(config).hexdigest()] = hashlib.sha256(text).hexdigest()
                     with open(tmp, "wb") as f:
-                        f.write(text)
+                        f.write(config)
                     ok, out = _validate(tmp)
                     result = _install(tmp) if ok else {
                         "status": "error", "rejected": True, "message": "angie -t failed", "output": out}
@@ -458,6 +510,8 @@ def _angie_version() -> str:
 
 
 def main():
+    if sys.argv[1:2] == ["--update-config"]:
+        return _update_config(sys.argv[2])
     try:
         _clean_up()
     except OSError as e:

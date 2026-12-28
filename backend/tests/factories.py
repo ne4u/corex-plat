@@ -582,6 +582,7 @@ def make_cache_metric_snapshot(
     created_at,
     haproxy_stats: dict | None = None,
     disk_cache_stats: dict | None = None,
+    bytes_saved: dict | None = None,
 ) -> CacheMetricSnapshot:
     """Insert a CacheMetricSnapshot row with an explicit timestamp.
 
@@ -593,6 +594,7 @@ def make_cache_metric_snapshot(
         backend_id=backend_id,
         haproxy_stats=haproxy_stats or {},
         disk_cache_stats=disk_cache_stats or {},
+        bytes_saved=bytes_saved or {},
     )
     db.add(snap)
     db.flush()

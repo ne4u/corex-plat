@@ -103,17 +103,18 @@ settings = get_settings()
 
 _DYNAMIC_MODULES = [
     "ngx_http_xngin_module.so",
-    "ngx_http_brotli_filter_module.so",
-    "ngx_http_brotli_static_module.so",
-    "ngx_http_zstd_filter_module.so",
     "ngx_http_geoip2_module.so",
     "ngx_http_headers_more_filter_module.so",
     "ngx_http_dynamic_limit_req_module.so",
     "ngx_http_cache_purge_module.so",
 ]
-# Only where something uses it: an HA node that still has an older image lacks
-# it, and would refuse the whole config.
+# zstd, brotli, WebP and the bytes that these and gzip save. Only for a config
+# that has one of its directives or variables, also in a raw option: an HA node
+# that still has an older image lacks it, and would refuse the whole config.
 _RECODE_MODULE = "ngx_http_recode_module.so"
+_RECODE_USED = re.compile(
+    r"^\s*(?:zstd|brotli|webp|compress)(?:_\w+)?\s"
+    r"|\$\{?(?:compress_(?:ratio|in|out|saved)|gzip_saved|webp_(?:status|saved))\b", re.M)
 
 _MODULES_DIR = "/usr/lib/angie/modules"
 
@@ -279,7 +280,8 @@ def _capture_on(db: Session | None, key: str) -> bool:
     return _truthy(_get_setting(db, key, fingerprint_toggle_default(key)))
 
 
-def generate_main_section(db: Session | None = None) -> str:
+def generate_main_section(db: Session | None = None, http: str = "") -> str:
+    """`http` is the section that the modules are for."""
     connections = angie_tuning.worker_connections(db)
     lines = [
         f"user  angie;",
@@ -298,7 +300,7 @@ def generate_main_section(db: Session | None = None) -> str:
         # opt-in. angie/entrypoint.sh turns it off on a node without them.
         lines.append("quic_bpf  on;")
     lines += ["", "# dynamic modules"]
-    modules = [*_DYNAMIC_MODULES, *([_RECODE_MODULE] if _webp_used(db) else [])]
+    modules = [*_DYNAMIC_MODULES, *([_RECODE_MODULE] if _RECODE_USED.search(http) else [])]
     lines += [f"load_module  {_MODULES_DIR}/{m};" for m in modules]
     lines.append("")
     lines.append(_block("events", "\n".join([
@@ -473,7 +475,12 @@ _LB_REFUSES: dict[str, frozenset[str]] = {
 
 # Directives of the commercial nginx, which the UI used to suggest. Angie does
 # not know them, and one is enough for it to refuse the whole config.
-UNKNOWN_DIRECTIVES = frozenset({"ntlm", "queue", "state"})
+# And those of modules that the image had before ngx_http_recode_module.
+UNKNOWN_DIRECTIVES = frozenset({
+    "ntlm", "queue", "state",
+    "zstd_dict_file", "image_filter", "image_filter_buffer", "image_filter_interlace", "image_filter_jpeg_quality",
+    "image_filter_sharpen", "image_filter_transparency", "image_filter_webp_quality",
+})
 
 
 def _render_angie_options(options: list[dict] | None) -> tuple[list[str], list[str]]:
@@ -1651,6 +1658,8 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
         lines += _emit_webp_location(backend)
     if module != "grpc":
         lines += _emit_compression_location(backend)
+    if any(_directive(line) == "metric" for line in lines):
+        lines += ctx.raw_metrics
     lines = _with_request_header_rules(lines, backend, db, ctx)
     if module != "proxy":
         lines = [_in_module(line, module) for line in lines]
@@ -1876,6 +1885,8 @@ class _GenCtx:
         # Server-level add_header lines of the listener being generated;
         # see _with_server_add_headers.
         self.server_add_headers: list[str] = []
+        # The same for `metric`, which only raw options have there.
+        self.raw_metrics: list[str] = []
         # When restore_client_ip is uniform across every backend reachable
         # from a listener that has src rules, it is emitted once at server
         # level so it runs before rewrite-phase routing. Location bodies then
@@ -2511,6 +2522,16 @@ def _compressed_types(prefixes: str) -> str:
     return " ".join(dict.fromkeys(types))
 
 
+# Adds up what each backend saves, for `stats.get_bytes_saved`. Reloads keep it.
+SAVED_ZONE = "0cx_saved"
+
+
+def _count_saved(backend: Backend, how: str) -> str:
+    """The variable is empty, and counts as 0, if a response was not made
+    smaller that way."""
+    return f"metric  {SAVED_ZONE}  {backend.id}.{how}=${how}_saved;"
+
+
 def _emit_compression_location(backend: Backend) -> list[str]:
     """The chosen algorithm, and the next best ones for browsers without it:
     Angie prefers zstd to brotli and brotli to gzip."""
@@ -2551,6 +2572,9 @@ def _emit_compression_location(backend: Backend) -> list[str]:
         # way have to know that the answer depends on Accept-Encoding: this
         # directive does that for all three.
         lines += ["gzip_proxied  any;", "gzip_vary  on;"]
+        if len(settings_of) > 1:
+            lines.append(_count_saved(backend, "compress"))
+        lines.append(_count_saved(backend, "gzip"))
     if opts.get("compression_offload"):
         # `compression offload` parity — upstream never sees the client's
         # Accept-Encoding so it can't pre-compress the response.
@@ -2573,10 +2597,6 @@ def _webp_enabled(backend: Backend) -> bool:
     return bool((backend.options or {}).get("img_2_webp_enabled")) and _proxy_module(backend) == "proxy"
 
 
-def _webp_used(db: Session | None) -> bool:
-    return db is not None and any(map(_webp_enabled, db.query(Backend)))
-
-
 def _emit_webp_location(backend: Backend) -> list[str]:
     if not _webp_enabled(backend):
         return []
@@ -2588,6 +2608,7 @@ def _emit_webp_location(backend: Backend) -> list[str]:
         "webp  on;",
         f"webp_quality  {max(0, min(100, quality))};",
         f"webp_max_length  {max(1, min(_WEBP_LARGEST, max_size))};",
+        _count_saved(backend, "webp"),
     ]
 
 
@@ -4142,6 +4163,9 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         listen_opts.append("proxy_protocol")
     listen_bind_opts, listener_section_opts = _render_angie_options(
         listener.haproxy_options)
+    ctx.raw_metrics = next(filter(None, (
+        [line for line in lines if _directive(line) == "metric"]
+        for lines in (listener_section_opts, _render_angie_options(_global_raw_options(db))[1]))), [])
     listen_opts += listen_bind_opts
     listen_opts += _backlog_opts(ctx, addr, port, listen_bind_opts)
     listen_line = (
@@ -5014,8 +5038,10 @@ def generate_http_section(db: Session) -> str:
         "server_names_hash_bucket_size  512;",
         f"server_names_hash_max_size  {max(512, 4 * ctx.most_server_names)};",
     )
-    if _webp_used(db):
+    if any("webp  on;" in block for block in listener_blocks):
         parts += unless_raw(f"webp_cache  {settings.IMG_2_WEBP_CACHE_SIZE};")
+    if any(SAVED_ZONE in block for block in listener_blocks):
+        parts.append(f"metric_zone  {SAVED_ZONE}:1m  gauge;")
     # Maps collected during server generation must precede the servers.
     if ctx.http_maps:
         # A rewrite or header rule adds the same map for each of its listeners.
@@ -5051,10 +5077,11 @@ def left_out_listeners(db: Session) -> list[str]:
 
 def generate_config(db: Session) -> str:
     validate_listeners_in_db(db)
+    http = generate_http_section(db)
     return "\n\n".join([
         *(f"# Left out: {notice}" for notice in left_out_listeners(db)),
-        generate_main_section(db),
-        generate_http_section(db),
+        generate_main_section(db, http),
+        http,
         generate_stream_section(db),
         "",
     ])

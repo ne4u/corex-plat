@@ -101,7 +101,8 @@ export default function CacheMetricsCard({ configs, data, loading, failed, range
         </div>
       </div>
 
-      {!data || snapshots.length === 0 ? (
+      {/* Snapshots can also be from backends without a cache, of what compression saves. */}
+      {!data || data.backends.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           {t(loading ? 'caching.loadingMetrics' : failed ? 'caching.metricsFailed' : 'caching.noSamples')}
         </p>

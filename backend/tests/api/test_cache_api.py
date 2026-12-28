@@ -414,6 +414,29 @@ def test_cache_metrics_counter_reset(client, db):
     assert (summary["total_haproxy_hits"], summary["total_haproxy_miss"]) == (15, 6)
 
 
+def test_cache_metrics_what_compression_and_webp_saved(client, db):
+    """How much the counters of each backend rose, and from 0 after a restart of Angie."""
+    one, two = make_backend(db, name="saved_be1"), make_backend(db, name="saved_be2")
+    _samples(db, one, (10, {"compress": 1000, "gzip": 10}), (5, {"compress": 5000, "gzip": 30}),
+             (0, {"compress": 200, "gzip": 5}), tier="bytes_saved")
+    # An older version stored the sum of all backends, under another name.
+    _samples(db, two, (10, {"brotli_zstd_bytes_saved": 9, "webp_bytes_saved": 9}), (5, {"webp": 70_000}),
+             (0, {"webp": 90_000}), tier="bytes_saved")
+    _samples(db, two, (10, _counters(0, 0, 0)), (5, _counters(1, 0, 600)))
+
+    data = _metrics(client)
+    names = ("brotli_zstd", "native_compression", "webp", "cache")
+    assert [data["summary"][f"total_{n}_bytes_saved"] for n in names] == [4200, 25, 20_000, 600]
+    assert [sum(s[f"{n}_bytes_saved"] for s in data["snapshots"]) for n in names] == [4200, 25, 20_000, 600]
+    assert data["summary"]["total_bandwidth_saved"] == 24_825
+    assert sum(s["total_bandwidth_saved"] for s in data["snapshots"]) == 24_825
+    # That is the list of the caches.
+    assert [b["backend_id"] for b in data["backends"]] == [two.id]
+
+    summary = _metrics(client, f"step=300&backend_id={one.id}")["summary"]
+    assert (summary["total_bandwidth_saved"], summary["hit_rate"]) == (4225, None)
+
+
 def test_cache_metrics_per_bucket_hit_rate(client, db):
     """Each snapshot bucket includes a per-bucket hit_rate field."""
     # Bucket 1: 80 hits, 20 misses (80%); Bucket 2: 40 hits, 60 misses (40%)

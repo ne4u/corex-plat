@@ -1,6 +1,8 @@
 """The counters of Angie's cache zones on their way into the database."""
 
+import io
 import re
+import urllib.error
 
 import pytest
 from app.models.observability import CacheMetricSnapshot
@@ -35,8 +37,8 @@ def sample(db, monkeypatch):
     monkeypatch.setattr(cache_metrics, "SessionLocal", lambda: db)
     monkeypatch.setattr(db, "close", lambda: None)
 
-    def take(tree, slabs=None):
-        answers = {"http/caches": tree, "slabs": slabs or {}}
+    def take(tree, slabs=None, saved=None):
+        answers = {"http/caches": tree, "slabs": slabs or {}, "http/metric_zones/0cx_saved/metrics": saved or {}}
         monkeypatch.setattr(stats, "_fetch_status", lambda path="": answers.get(path, {}))
         monkeypatch.setattr(stats, "get_cache_zone_stats", stats.get_cache_zone_stats.__wrapped__)
         db.query(CacheMetricSnapshot).delete()
@@ -114,3 +116,31 @@ def test_no_answer_is_not_a_reading_of_zero(db, sample):
     """The next one would count everything since Angie started."""
     _cached(db, "web", haproxy_enabled=True)
     assert sample({}) == []
+
+
+def test_what_compression_and_webp_save(db, sample):
+    """By backend, also for one without a cache."""
+    backends = [make_backend(db, name="plain"), _cached(db, "web", haproxy_enabled=True), make_backend(db, name="idle")]
+    plain, web = backends[0].id, backends[1].id
+
+    rows = sample({"0cx_cache_web": _zone(hit=(1, 10))}, saved={
+        f"{plain}.compress": 7000, f"{plain}.gzip": 50, f"{web}.webp": 1.5e12, "999.gzip": 1, "other": 3})
+
+    assert [(row.backend_id, row.bytes_saved, row.haproxy_stats) for row in rows] == [
+        (plain, {"compress": 7000, "gzip": 50}, {}),
+        (web, {"webp": 1_500_000_000_000}, _row(1, 0, 0, 10)),
+    ]
+
+
+def test_a_config_without_counters_is_no_problem(caplog, monkeypatch):
+    """Angie then answers 404, every 30 seconds."""
+    def missing(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, io.BytesIO())
+
+    monkeypatch.setattr(stats.urllib.request, "urlopen", missing)
+    with caplog.at_level("INFO"):
+        assert stats.get_bytes_saved() == {}
+        assert not caplog.records
+        # But a wrong address of the status API is one.
+        stats._fetch_status()
+        assert len(caplog.records) == 1
