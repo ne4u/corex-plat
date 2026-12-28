@@ -1,0 +1,1260 @@
+{
+  "signatures": [
+    "SecDefaultAction \"phase:1,log,auditlog,pass\"",
+    "SecDefaultAction \"phase:2,log,auditlog,pass\"",
+    "SecRule &TX:blocking_paranoia_level \"@eq 0\" \"id:901120,phase:1,pass,nolog,setvar:'tx.blocking_paranoia_level=1'\"",
+    "SecRule &TX:detection_paranoia_level \"@eq 0\" \"id:901125,phase:1,pass,nolog,setvar:'tx.detection_paranoia_level=1'\"",
+    "SecRule &TX:allowed_methods \"@eq 0\" \"id:901160,phase:1,pass,nolog,setvar:'tx.allowed_methods=GET HEAD POST OPTIONS'\"",
+    "SecRule REQUEST_HEADERS:Content-Type \"@rx ^application/json\" \"id:200001,phase:1,pass,nolog,t:none,t:lowercase,ctl:requestBodyProcessor=JSON\"",
+    "SecRule REQUEST_METHOD \"!@within %{tx.allowed_methods}\" \"id:911100,phase:1,block,t:none,msg:'Method is not allowed by policy',tag:'attack-generic',tag:'OWASP_CRS',severity:'CRITICAL',setvar:'tx.inbound_anomaly_score_pl1=+5'\"",
+    "SecRule REQUEST_COOKIES|REQUEST_HEADERS:User-Agent|ARGS_NAMES|ARGS|XML:/* \"@contains <script\" \"id:941100,phase:2,block,t:none,t:urlDecodeUni,msg:'XSS Attack Detected',tag:'attack-xss',tag:'OWASP_CRS',severity:'CRITICAL',setvar:'tx.inbound_anomaly_score_pl1=+5'\"",
+    "SecRule REQUEST_COOKIES|ARGS_NAMES|ARGS|XML:/* \"@detectSQLi\" \"id:942100,phase:2,block,t:none,t:urlDecodeUni,msg:'SQL Injection Attack Detected via libinjection',tag:'attack-sqli',tag:'OWASP_CRS',severity:'CRITICAL',setvar:'tx.inbound_anomaly_score_pl1=+5'\"",
+    "SecRule TX:DETECTION_PARANOIA_LEVEL \"@lt 2\" \"id:942014,phase:2,pass,nolog,skipAfter:END-REQUEST-942\"",
+    "SecRule ARGS \"@rx [;#]\" \"id:942430,phase:2,block,t:none,t:urlDecodeUni,msg:'Restricted SQL Character Anomaly Detection',tag:'attack-sqli',tag:'OWASP_CRS',severity:'CRITICAL',setvar:'tx.inbound_anomaly_score_pl2=+5'\"",
+    "SecMarker \"END-REQUEST-942\"",
+    "SecRule TX:BLOCKING_PARANOIA_LEVEL \"@ge 1\" \"id:949060,phase:2,pass,t:none,nolog,setvar:'tx.blocking_inbound_anomaly_score=+%{tx.inbound_anomaly_score_pl1}'\"",
+    "SecRule TX:BLOCKING_PARANOIA_LEVEL \"@ge 2\" \"id:949061,phase:2,pass,t:none,nolog,setvar:'tx.blocking_inbound_anomaly_score=+%{tx.inbound_anomaly_score_pl2}'\"",
+    "SecRule TX:BLOCKING_INBOUND_ANOMALY_SCORE \"@ge %{tx.inbound_anomaly_score_threshold}\" \"id:949110,phase:2,deny,t:none,msg:'Inbound Anomaly Score Exceeded (Total Score: %{TX.BLOCKING_INBOUND_ANOMALY_SCORE})',tag:'anomaly-evaluation',tag:'OWASP_CRS'\""
+  ],
+  "cases": [
+    {
+      "name": "no exceptions",
+      "policy": {"sec_rules": "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\""},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=1%27%20OR%20%271%27%3D%271",
+        "/a/b?x=1&q=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271"},
+        {"uri": "/", "json": "{\"a\": {\"b\": \"1' OR '1'='1\"}}"},
+        "/?q=%3Cscript%3Ealert(1)%3C/script%3E",
+        {"uri": "/", "headers": {"cookie": "sid=<script>"}},
+        {"uri": "/", "headers": {"user-agent": "<script>"}},
+        {"uri": "/", "method": "PUT"},
+        "/?own=bad"
+      ],
+      "passed": [
+        "/",
+        "/?q=hello",
+        {"uri": "/", "form": "q=hello&own=good"},
+        "/?q=a%3Bb"
+      ]
+    },
+    {
+      "name": "one field of one path",
+      "policy": {},
+      "exceptions": [
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "comment", "condition_variable": "REQUEST_FILENAME", "condition_operator": "startsWith", "condition_value": "/admin/posts"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REQUEST_FILENAME \"@beginsWith /admin/posts\" \"id:990300,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveTargetById=942100;ARGS:comment\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/admin/posts?other=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts?comment=%3Cscript%3Ealert(1)%3C/script%3E",
+        "/admin/posts?comment=ok&title=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts?comment=1%27%20OR%20%271%27%3D%271&title=1%27%20OR%20%271%27%3D%271",
+        "/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/?path=/admin/posts&comment=1%27%20OR%20%271%27%3D%271",
+        "/x/admin/posts?comment=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/login", "form": "comment=1%27%20OR%20%271%27%3D%271"},
+        "/admin/posts/../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%2e%2e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/.%2E/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/x/../../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%252e%252e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;a=b/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%5C..%5Clogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%2F..%2Flogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..?comment=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/admin/posts?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/7/edit?comment=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/admin/posts/7", "form": "title=Hi&comment=1%27%20OR%20%271%27%3D%271"},
+        "/admin/posts/a..b?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/v1.2/...?comment=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "one field of one path, by an exception with the address",
+      "policy": {},
+      "exceptions": [
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "comment", "condition_variable": "REQUEST_URI", "condition_operator": "startsWith", "condition_value": "/admin/posts"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REQUEST_URI \"@beginsWith /admin/posts\" \"id:990300,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveTargetById=942100;ARGS:comment\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts?other=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%2e%2e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/.%2E/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/x/../../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%252e%252e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;a=b/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%5C..%5Clogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%2F..%2Flogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..?comment=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/admin/posts/7?comment=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "exactly one path",
+      "policy": {},
+      "exceptions": [
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "comment", "condition_variable": "REQUEST_FILENAME", "condition_operator": "equals", "condition_value": "/admin/posts"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REQUEST_FILENAME \"@streq /admin/posts\" \"id:990300,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveTargetById=942100;ARGS:comment\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/admin/posts/?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/7?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin?comment=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/admin/posts?comment=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "a path with other letters",
+      "policy": {},
+      "exceptions": [
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "comment", "condition_variable": "REQUEST_FILENAME", "condition_operator": "equals", "condition_value": "/über uns"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REQUEST_FILENAME \"@streq /über uns\" \"id:990300,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveTargetById=942100;ARGS:comment\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/%C3%BCber%20uns/x?comment=1%27%20OR%20%271%27%3D%271",
+        "/ber%20uns?comment=1%27%20OR%20%271%27%3D%271",
+        "/%C3%BCber%2520uns?comment=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/%C3%BCber%20uns?comment=1%27%20OR%20%271%27%3D%271",
+        "/%c3%bcber+uns?other=1"
+      ]
+    },
+    {
+      "name": "one field everywhere",
+      "policy": {},
+      "exceptions": [
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "comment"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "# Unconditional exceptions",
+        "SecRuleUpdateTargetById 942100 !ARGS:comment",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?other=1%27%20OR%20%271%27%3D%271",
+        "/?comment=%3Cscript%3Ealert(1)%3C/script%3E"
+      ],
+      "passed": [
+        "/?comment=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/login", "form": "comment=1%27%20OR%20%271%27%3D%271"}
+      ]
+    },
+    {
+      "name": "fields by a pattern, and several",
+      "policy": {},
+      "exceptions": [
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "/^utm_/"},
+        {"action": "allow", "rule_id": "942100", "zone": "REQUEST_COOKIES", "variable": "cart,wishlist"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "# Unconditional exceptions",
+        "SecRuleUpdateTargetById 942100 !ARGS:/^utm_/",
+        "SecRuleUpdateTargetById 942100 !REQUEST_COOKIES:cart",
+        "SecRuleUpdateTargetById 942100 !REQUEST_COOKIES:wishlist",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=1%27%20OR%20%271%27%3D%271",
+        "/?utm=1%27%20OR%20%271%27%3D%271",
+        "/?utm_source=%3Cscript%3Ealert(1)%3C/script%3E"
+      ],
+      "passed": [
+        "/?utm_source=1%27%20OR%20%271%27%3D%271&utm_medium=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/", "headers": {"cookie": "cart=1' OR '1'='1"}}
+      ]
+    },
+    {
+      "name": "one signature on one path",
+      "policy": {},
+      "exceptions": [
+        {"action": "remove", "rule_id": "942100", "condition_variable": "REQUEST_FILENAME", "condition_operator": "startsWith", "condition_value": "/admin/posts"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REQUEST_FILENAME \"@beginsWith /admin/posts\" \"id:990300,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveById=942100\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/admin/posts?comment=%3Cscript%3Ealert(1)%3C/script%3E",
+        "/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%2e%2e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/.%2E/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/x/../../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%252e%252e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;a=b/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%5C..%5Clogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%2F..%2Flogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..?comment=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/admin/posts?comment=1%27%20OR%20%271%27%3D%271&title=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "one signature everywhere",
+      "policy": {},
+      "exceptions": [
+        {"action": "remove", "rule_id": "942100"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "# Unconditional exceptions",
+        "SecRuleRemoveById 942100",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=%3Cscript%3Ealert(1)%3C/script%3E"
+      ],
+      "passed": [
+        "/?q=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271"}
+      ]
+    },
+    {
+      "name": "a range of signatures, and an own one",
+      "policy": {"sec_rules": "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\""},
+      "exceptions": [
+        {"action": "remove", "rule_id": "942100-942999,100001"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "# Unconditional exceptions",
+        "SecRuleRemoveById 942100-942999",
+        "SecRuleRemoveById 100001",
+        "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=%3Cscript%3Ealert(1)%3C/script%3E"
+      ],
+      "passed": [
+        "/?q=1%27%20OR%20%271%27%3D%271",
+        "/?own=bad"
+      ]
+    },
+    {
+      "name": "a category for one network",
+      "policy": {},
+      "exceptions": [
+        {"action": "remove", "rule_tag": "attack-sqli", "condition_variable": "REMOTE_ADDR", "condition_operator": "ipMatch", "condition_value": "10.1.0.0/16,192.0.2.77"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REMOTE_ADDR \"@ipMatch 10.1.0.0/16,192.0.2.77\" \"id:990300,phase:1,pass,nolog,ctl:ruleRemoveByTag=attack-sqli\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/?q=1%27%20OR%20%271%27%3D%271", "ip": "10.2.0.1"},
+        {"uri": "/?q=%3Cscript%3Ealert(1)%3C/script%3E", "ip": "10.1.2.3"},
+        {"uri": "/?q=1%27%20OR%20%271%27%3D%271", "headers": {"x-forwarded-for": "10.1.2.3"}}
+      ],
+      "passed": [
+        {"uri": "/?q=1%27%20OR%20%271%27%3D%271", "ip": "10.1.2.3"}
+      ]
+    },
+    {
+      "name": "all signatures on one path",
+      "policy": {},
+      "exceptions": [
+        {"action": "remove", "condition_variable": "REQUEST_FILENAME", "condition_operator": "startsWith", "condition_value": "/admin/posts"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REQUEST_FILENAME \"@beginsWith /admin/posts\" \"id:990300,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleEngine=Off\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/login?q=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%2e%2e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/.%2E/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/x/../../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%252e%252e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;a=b/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%5C..%5Clogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%2F..%2Flogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..?comment=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/admin/posts?q=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts?q=%3Cscript%3Ealert(1)%3C/script%3E",
+        {"uri": "/admin/posts", "method": "PUT"}
+      ]
+    },
+    {
+      "name": "all signatures on one path, but virtual patches stay",
+      "policy": {"virtual_patches": true},
+      "exceptions": [
+        {"action": "remove", "condition_variable": "REQUEST_FILENAME", "condition_operator": "startsWith", "condition_value": "/admin/posts"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REQUEST_FILENAME \"@beginsWith /admin/posts\" \"id:990300,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveById=1-9799999,ctl:ruleRemoveById=9850000-4294967295\"",
+        "# coreX virtual patches (must precede rule set includes)",
+        "# Virtual patch nextjs-cve-2025-29927 r1 (block): CVE-2025-29927",
+        "# Next.js sets x-middleware-subrequest only on its own internal sub-requests,",
+        "# so the header never arrives legitimately from a client.",
+        "SecRule &REQUEST_HEADERS:x-middleware-subrequest \"@gt 0\" \\",
+        "    \"id:9800000,\\",
+        "    phase:1,\\",
+        "    deny,\\",
+        "    status:403,\\",
+        "    log,\\",
+        "    msg:'Next.js middleware authorization bypass attempt (CVE-2025-29927)',\\",
+        "    severity:CRITICAL,\\",
+        "    tag:'corex-vpatch',\\",
+        "    tag:'CVE-2025-29927',\\",
+        "    ver:'corex-vpatch/1'\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/login?q=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/admin/posts", "headers": {"x-middleware-subrequest": "middleware"}},
+        {"uri": "/", "headers": {"x-middleware-subrequest": "middleware"}},
+        "/admin/posts/../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%2e%2e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/.%2E/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/x/../../login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/%252e%252e/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..;a=b/login?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%5C..%5Clogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..%2F..%2Flogin?comment=1%27%20OR%20%271%27%3D%271",
+        "/admin/posts/..?comment=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/admin/posts?q=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/admin/posts", "form": "q=%3Cscript%3Ealert(1)%3C/script%3E"}
+      ]
+    },
+    {
+      "name": "depending on what the body says",
+      "policy": {},
+      "exceptions": [
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "text", "condition_variable": "ARGS_POST:form", "condition_operator": "equals", "condition_value": "contact"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule ARGS_POST:form \"@streq contact\" \"id:990300,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942100;ARGS:text\"",
+        "SecRule ARGS_POST:form \"@streq contact\" \"id:990301,phase:2,pass,nolog,ctl:ruleRemoveTargetById=942100;ARGS:text\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        {"uri": "/", "form": "form=login&text=1%27%20OR%20%271%27%3D%271"},
+        {"uri": "/", "form": "text=1%27%20OR%20%271%27%3D%271"}
+      ],
+      "passed": [
+        {"uri": "/", "form": "form=contact&text=1%27%20OR%20%271%27%3D%271"},
+        {"uri": "/?text=1%27%20OR%20%271%27%3D%271", "form": "form=contact"}
+      ]
+    },
+    {
+      "name": "a path with quotes, and other ways to write what is compared",
+      "policy": {},
+      "exceptions": [
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "comment", "condition_variable": "REQUEST_FILENAME", "condition_operator": "equals", "condition_value": "/x\"y"},
+        {"action": "remove", "rule_id": "0941100", "condition_variable": "remote_addr", "condition_operator": "ipMatch", "condition_value": "10.0.0.0/0.255.255.255"},
+        {"action": "allow", "rule_id": "942100", "zone": "args", "variable": "q", "condition_variable": "request_uri|REQUEST_FILENAME", "condition_operator": "startsWith", "condition_value": "/old"},
+        {"action": "remove", "rule_id": "942100", "condition_variable": "REQUEST_URI", "condition_operator": "startsWith", "condition_value": "/my page"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REQUEST_FILENAME \"@streq /x\\\"y\" \"id:990300,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveTargetById=942100;ARGS:comment\"",
+        "SecRule REMOTE_ADDR \"@ipMatch 10.0.0.0/8\" \"id:990400,phase:1,pass,nolog,ctl:ruleRemoveById=941100\"",
+        "SecRule REQUEST_URI|REQUEST_FILENAME \"@beginsWith /old\" \"id:990500,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveTargetById=942100;ARGS:q\"",
+        "SecRule REQUEST_URI \"@beginsWith /my page\" \"id:990600,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveById=942100\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/x'y?comment=1%27%20OR%20%271%27%3D%271",
+        "/?comment=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/?q=%3Cscript%3Ealert(1)%3C/script%3E", "ip": "11.1.2.3"}
+      ],
+      "passed": [
+        "/x%22y?comment=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/?q=%3Cscript%3Ealert(1)%3C/script%3E", "ip": "10.200.2.3"},
+        "/old?q=1%27%20OR%20%271%27%3D%271",
+        "/my%20page?q=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "depending on what the field says",
+      "policy": {},
+      "exceptions": [
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "q", "matcher": "startsWith", "value": "id:"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule ARGS:q \"@beginsWith id:\" \"id:990300,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942100;ARGS:q\"",
+        "SecRule ARGS:q \"@beginsWith id:\" \"id:990301,phase:2,pass,nolog,ctl:ruleRemoveTargetById=942100;ARGS:q\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=other1%27%20OR%20%271%27%3D%271",
+        "/?p=id:1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/?q=id:1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "an own signature that only logs",
+      "policy": {"sec_rules": "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\""},
+      "exceptions": [
+        {"action": "update", "rule_id": "100001", "update_action": "pass,log"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "# Unconditional exceptions",
+        "SecRuleUpdateActionById 100001 \"pass,log\"",
+        "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/?own=bad"
+      ]
+    },
+    {
+      "name": "exceptions that cannot work do nothing",
+      "policy": {"sec_rules": "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\""},
+      "exceptions": [
+        {"action": "remove", "rule_id": "nine", "condition_variable": "REQUEST_URI", "condition_operator": "startsWith", "condition_value": "/"},
+        {"action": "remove", "rule_id": "９４２１００"},
+        {"action": "remove", "rule_id": null, "rule_msg": "XSS Attack Detected", "condition_variable": "REQUEST_URI", "condition_operator": "startsWith", "condition_value": "/"},
+        {"action": "allow", "rule_id": "942100", "zone": "NOWHERE", "variable": "q"},
+        {"action": "remove", "rule_id": null, "condition_variable": "REMOTE_ADDR", "condition_operator": "ipMatch", "condition_value": "office"},
+        {"action": "remove", "rule_id": "942100", "condition_variable": "REMOTE_ADDR", "condition_operator": "ipMatch", "condition_value": "fe80::1%eth0"},
+        {"action": "remove", "rule_id": "942100", "condition_variable": "REQUEST_URI", "condition_operator": "regex", "condition_value": "^/(?!x)"},
+        {"action": "remove", "rule_id": "942100", "condition_variable": "!ARGS:foo", "condition_operator": "equals", "condition_value": "x"},
+        {"action": "update", "rule_id": "942100"},
+        {"action": "update", "rule_id": "942100", "update_target": "ARGS"},
+        {"action": "update", "rule_id": "942100", "update_action": "nothing"},
+        {"action": "update", "rule_id": "942100", "update_action": "pass\\"},
+        {"action": "comment", "condition_variable": "REQUEST_URI", "condition_operator": "startsWith", "condition_value": "/"},
+        {"action": "comment", "rule_tag": "attack-sqli"},
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "foo#bar"},
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "foo\\"},
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "/^(utm|gclid)/"},
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "/(/"},
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "/^utm_/", "condition_variable": "REQUEST_URI", "condition_operator": "startsWith", "condition_value": "/"},
+        {"action": "update", "rule_id": "949110", "update_action": "status:429"},
+        {"action": "update", "rule_id": "949110", "update_action": "log"},
+        {"action": "update", "rule_id": "949110", "update_action": "block"},
+        {"action": "update", "rule_id": "949110", "update_action": "severity:CRITICAL"},
+        {"action": "update", "rule_id": "949110", "update_action": "tag:x"},
+        {"action": "log", "rule_id": "942100", "zone": "nonsense"},
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "foo", "matcher": "contains", "value": "%{User-Agent}"},
+        {"action": "remove", "rule_id": "942100", "condition_variable": "QUERY_STRING", "condition_operator": "startsWith", "condition_value": "%{x}"},
+        {"action": "remove", "rule_id": "942100", "condition_variable": "ARGS:q", "condition_operator": "gt", "condition_value": "-1,000"},
+        {"action": "remove", "rule_id": null, "rule_tag": "attack-sqli#x"},
+        {"action": "remove", "rule_id": null, "rule_tag": "attack-sqli\\"},
+        {"action": "remove", "rule_id": null, "rule_msg": "XSS Attack Detected\\"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=1%27%20OR%20%271%27%3D%271",
+        "/x?q=1%27%20OR%20%271%27%3D%271",
+        "/?q=%3Cscript%3Ealert(1)%3C/script%3E",
+        "/?own=bad",
+        "/?foo=1%27%20OR%20%271%27%3D%271",
+        "/?utm_source=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/?q=hello"
+      ]
+    },
+    {
+      "name": "sensitivity 2",
+      "policy": {"paranoia_level": 2},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=2,setvar:tx.blocking_paranoia_level=2,setvar:tx.detection_paranoia_level=2\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=a%3Bb",
+        "/?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/?q=hello"
+      ]
+    },
+    {
+      "name": "a score of 10",
+      "policy": {"inbound_anomaly_threshold": 10},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=10\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/?q=1%27%20OR%20%271%27%3D%271&p=%3Cscript%3Ealert(1)%3C/script%3E"
+      ],
+      "passed": [
+        "/?q=1%27%20OR%20%271%27%3D%271",
+        "/?p=%3Cscript%3Ealert(1)%3C/script%3E"
+      ]
+    },
+    {
+      "name": "a policy for one path",
+      "policy": {"path_pattern": "/api"},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "# Only for paths that start with /api",
+        "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:989000,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /api\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_0=1\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989001,phase:1,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989002,phase:2,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989003,phase:3,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989004,phase:4,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989005,phase:5,pass,nolog,skipAfter:COREX-END-0\"",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecMarker \"COREX-END-0\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/api?q=1%27%20OR%20%271%27%3D%271",
+        "/api/v1?q=1%27%20OR%20%271%27%3D%271",
+        "/API/v1?q=1%27%20OR%20%271%27%3D%271",
+        "//api?q=1%27%20OR%20%271%27%3D%271",
+        "/%61pi?q=1%27%20OR%20%271%27%3D%271",
+        "/./api?q=1%27%20OR%20%271%27%3D%271",
+        "/x/../api?q=1%27%20OR%20%271%27%3D%271",
+        "/x/%2e%2e/api?q=1%27%20OR%20%271%27%3D%271",
+        "/%2561pi?q=1%27%20OR%20%271%27%3D%271",
+        "/x/..%5Capi?q=1%27%20OR%20%271%27%3D%271",
+        "/%5Capi?q=1%27%20OR%20%271%27%3D%271",
+        "/;x/api?q=1%27%20OR%20%271%27%3D%271",
+        "/x/..;/api?q=1%27%20OR%20%271%27%3D%271",
+        "/%0A/..;/api/users?q=1%27%20OR%20%271%27%3D%271",
+        "/%0a/../;v=1/api?q=1%27%20OR%20%271%27%3D%271",
+        "/%0A/../api?q=1%27%20OR%20%271%27%3D%271",
+        "/api/../shop?q=1%27%20OR%20%271%27%3D%271",
+        "/api/%2e%2e/shop?q=1%27%20OR%20%271%27%3D%271",
+        "/api/%252e%252e/shop?q=1%27%20OR%20%271%27%3D%271",
+        "/api/x/../../shop?q=1%27%20OR%20%271%27%3D%271",
+        "/api../shop?q=1%27%20OR%20%271%27%3D%271",
+        "//x/api?q=1%27%20OR%20%271%27%3D%271",
+        "//x/api/users?q=1%27%20OR%20%271%27%3D%271",
+        "/%2Fx/api?q=1%27%20OR%20%271%27%3D%271",
+        "/%00api?q=1%27%20OR%20%271%27%3D%271",
+        "/%09/api?q=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/api", "form": "q=1%27%20OR%20%271%27%3D%271"}
+      ],
+      "passed": [
+        "/shop?q=1%27%20OR%20%271%27%3D%271",
+        "/?q=1%27%20OR%20%271%27%3D%271&next=/api",
+        {"uri": "/shop/api", "form": "q=1%27%20OR%20%271%27%3D%271"}
+      ]
+    },
+    {
+      "name": "a policy for one folder",
+      "policy": {"path_pattern": "/api/*"},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "# Only for paths that start with /api/",
+        "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:989000,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /api/\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@streq /api\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_0=1\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989001,phase:1,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989002,phase:2,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989003,phase:3,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989004,phase:4,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989005,phase:5,pass,nolog,skipAfter:COREX-END-0\"",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecMarker \"COREX-END-0\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/api/?q=1%27%20OR%20%271%27%3D%271",
+        "/api/v1?q=1%27%20OR%20%271%27%3D%271",
+        "/api/.?q=1%27%20OR%20%271%27%3D%271",
+        "/api/x/..?q=1%27%20OR%20%271%27%3D%271",
+        "/api?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/apis?q=1%27%20OR%20%271%27%3D%271",
+        "/shop?q=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "an exception for one path, and a detour",
+      "policy": {},
+      "exceptions": [
+        {"action": "remove", "rule_id": "942100", "condition_variable": "REQUEST_FILENAME", "condition_operator": "startsWith", "condition_value": "/public"}
+      ],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Conditional exceptions (must precede rule set includes)",
+        "SecRule REQUEST_FILENAME \"@beginsWith /public\" \"id:990300,phase:1,pass,nolog,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@rx [\\\\\\\\%]|(?:^|/)\\\\.\\\\.(?:[/;?#\\\\x00-\\\\x20]|$)\" \"t:none,t:urlDecodeUni,ctl:ruleRemoveById=942100\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/shop/../public/x?q=1%27%20OR%20%271%27%3D%271",
+        "/shop/%2e%2e/public/x?q=1%27%20OR%20%271%27%3D%271",
+        "/shop/.%2e/public?q=1%27%20OR%20%271%27%3D%271",
+        "/public/../shop?q=1%27%20OR%20%271%27%3D%271",
+        "/shop/..;/public/x?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/public/x?q=1%27%20OR%20%271%27%3D%271",
+        "/public/a..b?q=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "a policy for a path with characters that change",
+      "policy": {"path_pattern": "/a+b"},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "# Only for paths that start with /a+b",
+        "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:989000,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /a b\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_0=1\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989001,phase:1,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989002,phase:2,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989003,phase:3,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989004,phase:4,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989005,phase:5,pass,nolog,skipAfter:COREX-END-0\"",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecMarker \"COREX-END-0\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/a+b?q=1%27%20OR%20%271%27%3D%271",
+        "/a%2Bb/x?q=1%27%20OR%20%271%27%3D%271",
+        "/a%20b?q=1%27%20OR%20%271%27%3D%271",
+        "/A+B?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/a?q=1%27%20OR%20%271%27%3D%271",
+        "/ab?q=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "a policy for a path with other letters",
+      "policy": {"path_pattern": "/Über"},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "# Only for paths that start with /über",
+        "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:989000,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /über\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_0=1\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989001,phase:1,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989002,phase:2,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989003,phase:3,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989004,phase:4,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989005,phase:5,pass,nolog,skipAfter:COREX-END-0\"",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecMarker \"COREX-END-0\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/%C3%BCber?q=1%27%20OR%20%271%27%3D%271",
+        "/%C3%9Cber/x?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/uber?q=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "a policy for a path that ends with dots",
+      "policy": {"path_pattern": "/a.."},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "# Only for paths that start with /a..",
+        "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:989000,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /a..\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_0=1\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989001,phase:1,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989002,phase:2,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989003,phase:3,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989004,phase:4,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989005,phase:5,pass,nolog,skipAfter:COREX-END-0\"",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecMarker \"COREX-END-0\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/a..?q=1%27%20OR%20%271%27%3D%271",
+        "/a../x?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/a?q=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "a policy for one path, but virtual patches are for all",
+      "policy": {"path_pattern": "/api*", "virtual_patches": true},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# coreX virtual patches (must precede rule set includes)",
+        "# Virtual patch nextjs-cve-2025-29927 r1 (block): CVE-2025-29927",
+        "# Next.js sets x-middleware-subrequest only on its own internal sub-requests,",
+        "# so the header never arrives legitimately from a client.",
+        "SecRule &REQUEST_HEADERS:x-middleware-subrequest \"@gt 0\" \\",
+        "    \"id:9800000,\\",
+        "    phase:1,\\",
+        "    deny,\\",
+        "    status:403,\\",
+        "    log,\\",
+        "    msg:'Next.js middleware authorization bypass attempt (CVE-2025-29927)',\\",
+        "    severity:CRITICAL,\\",
+        "    tag:'corex-vpatch',\\",
+        "    tag:'CVE-2025-29927',\\",
+        "    ver:'corex-vpatch/1'\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "# Only for paths that start with /api",
+        "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:989000,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /api\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_0=1\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989001,phase:1,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989002,phase:2,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989003,phase:3,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989004,phase:4,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989005,phase:5,pass,nolog,skipAfter:COREX-END-0\"",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecMarker \"COREX-END-0\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/api?q=1%27%20OR%20%271%27%3D%271",
+        "/api/v1?q=1%27%20OR%20%271%27%3D%271",
+        "/API/v1?q=1%27%20OR%20%271%27%3D%271",
+        "//api?q=1%27%20OR%20%271%27%3D%271",
+        "/%61pi?q=1%27%20OR%20%271%27%3D%271",
+        "/./api?q=1%27%20OR%20%271%27%3D%271",
+        "/x/../api?q=1%27%20OR%20%271%27%3D%271",
+        "/x/%2e%2e/api?q=1%27%20OR%20%271%27%3D%271",
+        "/%2561pi?q=1%27%20OR%20%271%27%3D%271",
+        "/x/..%5Capi?q=1%27%20OR%20%271%27%3D%271",
+        "/%5Capi?q=1%27%20OR%20%271%27%3D%271",
+        "/;x/api?q=1%27%20OR%20%271%27%3D%271",
+        "/x/..;/api?q=1%27%20OR%20%271%27%3D%271",
+        "/%0A/..;/api/users?q=1%27%20OR%20%271%27%3D%271",
+        "/%0a/../;v=1/api?q=1%27%20OR%20%271%27%3D%271",
+        "/%0A/../api?q=1%27%20OR%20%271%27%3D%271",
+        "/api/../shop?q=1%27%20OR%20%271%27%3D%271",
+        "/api/%2e%2e/shop?q=1%27%20OR%20%271%27%3D%271",
+        "/api/%252e%252e/shop?q=1%27%20OR%20%271%27%3D%271",
+        "/api/x/../../shop?q=1%27%20OR%20%271%27%3D%271",
+        "/api../shop?q=1%27%20OR%20%271%27%3D%271",
+        "//x/api?q=1%27%20OR%20%271%27%3D%271",
+        "//x/api/users?q=1%27%20OR%20%271%27%3D%271",
+        "/%2Fx/api?q=1%27%20OR%20%271%27%3D%271",
+        "/%00api?q=1%27%20OR%20%271%27%3D%271",
+        "/%09/api?q=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/shop", "headers": {"x-middleware-subrequest": "middleware"}}
+      ],
+      "passed": [
+        "/shop?q=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "a policy for one path does not end those of others",
+      "policy": {"path_pattern": "/api"},
+      "others": [
+        {"rule_set": "custom", "sec_rules": "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\""},
+        {"rule_set": "custom", "path_pattern": "/other", "sec_rules": "SecRule ARGS:second \"@contains bad\" \"id:100002,phase:2,deny,status:403\"\\"}
+      ],
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "# Only for paths that start with /api",
+        "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:989000,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /api\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_0=1\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989001,phase:1,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989002,phase:2,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989003,phase:3,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989004,phase:4,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989005,phase:5,pass,nolog,skipAfter:COREX-END-0\"",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecMarker \"COREX-END-0\"",
+        "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
+        "# Only for paths that start with /other",
+        "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:989070,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /other\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_7=1\"",
+        "SecRule TX:corex_outside_7 \"@eq 1\" \"id:989071,phase:1,pass,nolog,skipAfter:COREX-END-7\"",
+        "SecRule TX:corex_outside_7 \"@eq 1\" \"id:989072,phase:2,pass,nolog,skipAfter:COREX-END-7\"",
+        "SecRule TX:corex_outside_7 \"@eq 1\" \"id:989073,phase:3,pass,nolog,skipAfter:COREX-END-7\"",
+        "SecRule TX:corex_outside_7 \"@eq 1\" \"id:989074,phase:4,pass,nolog,skipAfter:COREX-END-7\"",
+        "SecRule TX:corex_outside_7 \"@eq 1\" \"id:989075,phase:5,pass,nolog,skipAfter:COREX-END-7\"",
+        "SecRule ARGS:second \"@contains bad\" \"id:100002,phase:2,deny,status:403\"",
+        "SecMarker \"COREX-END-7\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/api?q=1%27%20OR%20%271%27%3D%271",
+        "/api?own=bad",
+        "/shop?own=bad",
+        "/other?second=bad"
+      ],
+      "passed": [
+        "/shop?q=1%27%20OR%20%271%27%3D%271",
+        "/shop?second=bad",
+        "/api?second=bad"
+      ]
+    },
+    {
+      "name": "two policies with the same signatures, each for a path",
+      "policy": {"path_pattern": "/api"},
+      "others": [
+        {"path_pattern": "/shop"}
+      ],
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "# Only for paths that start with /api or /shop",
+        "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:989000,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /api\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,chain\"",
+        "    SecRule REQUEST_FILENAME \"!@beginsWith /shop\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_0=1\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989001,phase:1,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989002,phase:2,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989003,phase:3,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989004,phase:4,pass,nolog,skipAfter:COREX-END-0\"",
+        "SecRule TX:corex_outside_0 \"@eq 1\" \"id:989005,phase:5,pass,nolog,skipAfter:COREX-END-0\"",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecMarker \"COREX-END-0\"",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/api?q=1%27%20OR%20%271%27%3D%271",
+        "/shop/1?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/?q=1%27%20OR%20%271%27%3D%271"
+      ]
+    },
+    {
+      "name": "two policies with the same signatures, one for a path",
+      "policy": {"path_pattern": "/api"},
+      "others": [
+        {}
+      ],
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        "/api?q=1%27%20OR%20%271%27%3D%271",
+        "/shop/1?q=1%27%20OR%20%271%27%3D%271",
+        "/?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        "/"
+      ]
+    },
+    {
+      "name": "a policy for one content type",
+      "policy": {"content_types": "application/json"},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Only bodies of the types that a policy is for",
+        "SecRule &REQUEST_HEADERS:Content-Type \"@eq 1\" \"id:990102,phase:1,pass,nolog,t:none,chain\"",
+        "    SecRule REQUEST_HEADERS:Content-Type \"@rx \\\\A\\\\s*[\\\\w.+-]+/[\\\\w.+-]+\\\\s*(?:;|\\\\z)\" \"t:none,chain\"",
+        "    SecRule REQUEST_HEADERS:Content-Type \"!@contains json\" \"t:none,t:lowercase,ctl:requestBodyAccess=Off\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        {"uri": "/", "json": "{\"q\": \"<script\"}"},
+        {"uri": "/", "form": "{\"q\": \"<script\"}", "headers": {"content-type": " application/json"}},
+        {"uri": "/", "form": "{\"q\": \"<script\"}", "headers": {"content-type": "Application/JSON; charset=utf-8"}},
+        "/?q=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/?q=1%27%20OR%20%271%27%3D%271", "headers": {"content-type": "x/y"}},
+        {"uri": "/?q=1%27%20OR%20%271%27%3D%271", "form": "a=b"},
+        {"uri": "/", "headers": {"content-type": "x/y", "cookie": "sid=<script>"}},
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271", "headers": {"content-type": ""}},
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271", "headers": {"content-type": " "}},
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271", "headers": {"content-type": ";"}},
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271", "headers": {"content-type": "x"}},
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271", "headers": {"content-type": "/json"}},
+        {"uri": "/", "form": "{\"q\": \"<script\"}", "headers": {"content-type": "application/problem+json"}}
+      ],
+      "passed": [
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271"},
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271", "headers": {"content-type": "x/y"}}
+      ]
+    },
+    {
+      "name": "a policy for uploads",
+      "policy": {"content_types": "multipart/form-data"},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Only bodies of the types that a policy is for",
+        "SecRule &REQUEST_HEADERS:Content-Type \"@eq 1\" \"id:990102,phase:1,pass,nolog,t:none,chain\"",
+        "    SecRule REQUEST_HEADERS:Content-Type \"@rx \\\\A\\\\s*[\\\\w.+-]+/[\\\\w.+-]+\\\\s*(?:;|\\\\z)\" \"t:none,chain\"",
+        "    SecRule REQUEST_HEADERS:Content-Type \"!@contains multipart/\" \"t:none,t:lowercase,ctl:requestBodyAccess=Off\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        {"uri": "/", "form": "--x\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n<script\r\n--x--\r\n", "headers": {"content-type": "multipart/form-data; boundary=x"}}
+      ],
+      "passed": [
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271"}
+      ]
+    },
+    {
+      "name": "two policies, one for a content type",
+      "policy": {"content_types": "application/json"},
+      "others": [
+        {}
+      ],
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271"},
+        {"uri": "/", "json": "{\"q\": \"<script\"}"}
+      ],
+      "passed": [
+        "/"
+      ]
+    },
+    {
+      "name": "more methods",
+      "policy": {"http_methods": "PUT,DELETE"},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecAction \"id:990110,phase:1,nolog,pass,setvar:'tx.allowed_methods=|GET| |HEAD| |POST| |OPTIONS| |PUT| |DELETE|'\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        {"uri": "/", "method": "PATCH"},
+        {"uri": "/?q=1%27%20OR%20%271%27%3D%271", "method": "PUT"}
+      ],
+      "passed": [
+        {"uri": "/", "method": "PUT"},
+        {"uri": "/", "method": "DELETE"},
+        "/"
+      ]
+    },
+    {
+      "name": "detection only",
+      "policy": {"engine": "DetectionOnly", "sec_rules": "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\""},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
+        "SecRuleEngine DetectionOnly"
+      ],
+      "blocked": [],
+      "passed": [
+        "/?q=1%27%20OR%20%271%27%3D%271",
+        {"uri": "/", "form": "q=%3Cscript%3Ealert(1)%3C/script%3E"},
+        "/?own=bad"
+      ]
+    }
+  ]
+}

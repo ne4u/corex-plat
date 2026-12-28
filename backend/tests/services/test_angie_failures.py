@@ -178,6 +178,29 @@ def test_large_uploads_get_through_where_the_waf_rule_says_so(db):
     assert "body_prefix" not in json.loads(generate_bundle(db))["waf_profiles"]["default"]
 
 
+@pytest.mark.parametrize(
+    ("fields", "passes"),
+    [
+        ({}, False),
+        ({"action": "redirect"}, False),
+        ({"engine": "DetectionOnly"}, True),
+        ({"engine": "Off"}, True),
+        ({"action": "log"}, True),
+        ({"action": "allow"}, True),
+    ],
+)
+def test_a_waf_that_blocks_nothing_refuses_no_uploads(db, fields, passes):
+    """"Detect only" answered 413 to every upload over 1 MB."""
+    _pool(db)
+    make_waf_rule(db, name="first", **fields)
+    make_waf_rule(db, name="second").priority = 9
+    db.flush()
+    site = db.query(Listener).filter(Listener.name == "site").one()
+    assert ("xngin_body_uninspectable  pass;" in angie.generate_config(db)) is passes
+    profile = json.loads(generate_bundle(db))["waf_profiles"][f"listener_{site.id}"]
+    assert profile.get("body_prefix") == (1024 * 1024 if passes else None)
+
+
 def test_angie_waits_for_the_check_of_a_body(db):
     """It takes the WAF about 100 ms per MB. After xngin's default of 50 ms the
     visitor got a 503, for an upload as for a page that the WAF looks through."""

@@ -1,10 +1,17 @@
 """WAF rule, exception, CRS, and snapshot endpoints."""
 
 import os
+import re
+from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, RedirectResponse
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...core.config import get_settings
@@ -21,6 +28,35 @@ router = APIRouter()
 
 
 # WAF
+def _check_rule(db: Session, name: str | None, listener_id: int | None, backend_id: int | None, rid: int | None) -> None:
+    if name and db.query(WafRule.id).filter(WafRule.name == name, WafRule.id != rid).first():
+        raise HTTPException(status_code=409, detail=f"There is already a WAF policy called “{name}”")
+    if listener_id is not None and not db.get(Listener, listener_id):
+        raise HTTPException(status_code=400, detail=f"The listener of “{name}” does not exist")
+    if backend_id is not None and not db.get(Backend, backend_id):
+        raise HTTPException(status_code=400, detail=f"The backend of “{name}” does not exist")
+
+
+@contextmanager
+def _writes_rule(
+    db: Session, name: str | None, listener_id: int | None, backend_id: int | None, rid: int | None = None
+) -> Iterator[None]:
+    """Says why a WAF rule cannot be written."""
+    _check_rule(db, name, listener_id, backend_id, rid)
+    try:
+        yield
+    except IntegrityError:
+        db.rollback()
+        # Another request may have taken the name in the meantime.
+        _check_rule(db, name, listener_id, backend_id, rid)
+        raise
+
+
+def _next_priority(db: Session, model: type[WafRule] | type[WafException]) -> int:
+    last = db.query(model).order_by(model.priority.desc(), model.id.desc()).first()
+    return (last.priority + 1) if last else 0
+
+
 @router.get("/waf-rules", response_model=list[WafRuleResponse])
 def list_waf_rules(db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
     return db.query(WafRule).order_by(WafRule.priority, WafRule.id).all()
@@ -30,11 +66,10 @@ def list_waf_rules(db: Session = Depends(get_db), user=Depends(get_current_user)
 def create_waf_rule(
     r: WafRuleCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
-    last = db.query(WafRule).order_by(WafRule.priority.desc(), WafRule.id.desc()).first()
-    priority = (last.priority + 1) if last else 0
-    obj = WafRule(**r.model_dump(), priority=priority)
-    db.add(obj)
-    db.commit()
+    with _writes_rule(db, r.name, r.listener_id, r.backend_id):
+        obj = WafRule(**r.model_dump(), priority=_next_priority(db, WafRule))
+        db.add(obj)
+        db.commit()
     db.refresh(obj)
     return obj
 
@@ -58,9 +93,13 @@ def update_waf_rule(
     obj = db.get(WafRule, rid)
     if not obj:
         raise HTTPException(status_code=404, detail="WAF rule not found")
-    for k, v in r_in.model_dump(exclude_unset=True).items():
-        setattr(obj, k, v)
-    db.commit()
+    changes = r_in.model_dump(exclude_unset=True)
+    with _writes_rule(
+        db, changes.get("name") or obj.name, changes.get("listener_id"), changes.get("backend_id"), rid
+    ):
+        for k, v in changes.items():
+            setattr(obj, k, v)
+        db.commit()
     db.refresh(obj)
     return obj
 
@@ -70,9 +109,22 @@ def delete_waf_rule(rid: int, db: Session = Depends(get_db), user=Depends(requir
     obj = db.get(WafRule, rid)
     if not obj:
         raise HTTPException(status_code=404, detail="WAF rule not found")
+    # Its exceptions go too: kept without a rule, they would be for all of them.
+    db.query(WafException).filter(WafException.waf_rule_id == rid).delete()
+    db.query(WafRuleVersion).filter(WafRuleVersion.waf_rule_id == rid).delete()
     db.delete(obj)
     db.commit()
     return {"status": "ok"}
+
+
+def _check_exception(db: Session, ex: WafException) -> None:
+    with db.no_autoflush:
+        problem = exception_problem(ex)
+        if ex.waf_rule_id is not None and not db.get(WafRule, ex.waf_rule_id):
+            problem = "The WAF policy of the exception does not exist"
+    if problem:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=problem)
 
 
 @router.get("/waf-exceptions", response_model=list[WafExceptionResponse])
@@ -84,9 +136,8 @@ def list_waf_exceptions(db: Session = Depends(get_db), user=Depends(get_current_
 def create_waf_exception(
     e: WafExceptionCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
-    last = db.query(WafException).order_by(WafException.priority.desc(), WafException.id.desc()).first()
-    priority = (last.priority + 1) if last else 0
-    obj = WafException(**e.model_dump(), priority=priority)
+    obj = WafException(**e.model_dump(), priority=_next_priority(db, WafException))
+    _check_exception(db, obj)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -118,6 +169,7 @@ def update_waf_exception(
         raise HTTPException(status_code=404, detail="Exception not found")
     for k, v in e_in.model_dump(exclude_unset=True).items():
         setattr(obj, k, v)
+    _check_exception(db, obj)
     db.commit()
     db.refresh(obj)
     return obj
@@ -143,13 +195,16 @@ def get_waf_exception_options(db: Session = Depends(get_db), user=Depends(get_cu
 
 
 @router.post("/waf/exceptions/preview", response_model=WafExceptionPreviewResponse)
-def preview_waf_exception(e: WafExceptionPreviewRequest, user=Depends(get_current_user), _=Depends(rate_limit)):
+def preview_waf_exception(
+    e: WafExceptionPreviewRequest, db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)
+):
     """Render the SecLang directives an exception would generate, without saving."""
     from ...services.waf_directives import _exception_lines
 
     obj = WafException(**e.model_dump())
-    conditional, unconditional = _exception_lines([obj])
-    return {"conditional": conditional, "unconditional": unconditional}
+    patched = bool(vpatch.directive_lines(vpatch.load_states(db), None))
+    conditional, unconditional = _exception_lines([obj], patched)
+    return {"conditional": conditional, "unconditional": unconditional, "problem": exception_problem(obj)}
 
 
 @router.get("/waf/captcha", response_class=HTMLResponse)
@@ -523,12 +578,11 @@ def get_waf_logs(limit: int = Query(100, le=1000), user=Depends(get_current_user
         return {"events": []}
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
+            # The other modules of the agent write there, too.
+            lines = deque((x for x in f if x.strip() and not re.search(r'"module":\s*"(?!waf")', x)), maxlen=limit)
         events = []
-        for line in lines[-limit:]:
+        for line in lines:
             line = line.strip()
-            if not line:
-                continue
             parsed = _parse_line(line)
             if parsed:
                 parsed["raw"] = line
@@ -542,7 +596,6 @@ def get_waf_logs(limit: int = Query(100, le=1000), user=Depends(get_current_user
 def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
     import socket
     import time
-    from collections import deque
 
     from ...core.config import get_settings
     from ...core.database import SessionLocal
@@ -675,34 +728,53 @@ def set_crs_pinned_version_endpoint(
 
 @router.get("/waf/rules/export")
 def export_waf_rules(db: Session = Depends(get_db), user=Depends(require_admin), _=Depends(rate_limit)):
-    rules = [r.__dict__ for r in db.query(WafRule).all()]
-    exceptions = [e.__dict__ for e in db.query(WafException).all()]
-    for r in rules:
-        r.pop("_sa_instance_state", None)
-    for e in exceptions:
-        e.pop("_sa_instance_state", None)
-    return {"rules": rules, "exceptions": exceptions}
+    return {
+        "rules": [_columns(r) for r in db.query(WafRule).order_by(WafRule.priority, WafRule.id)],
+        "exceptions": [_columns(e) for e in db.query(WafException).order_by(WafException.priority, WafException.id)],
+    }
+
+
+def _columns(row: WafRule | WafException) -> dict[str, Any]:
+    return {c.key: getattr(row, c.key) for c in row.__table__.columns}
 
 
 @router.post("/waf/rules/import")
 def import_waf_rules(data: dict, db: Session = Depends(get_db), user=Depends(require_admin), _=Depends(rate_limit)):
-    for r in data.get("rules", []):
-        r.pop("id", None)
-        r.pop("created_at", None)
-        r.pop("updated_at", None)
-        r.pop("_sa_instance_state", None)
-        # Removed feature: old exports may still carry this field.
-        r.pop("siem_integration_id", None)
-        obj = WafRule(**r)
-        db.merge(obj)
+    """Add all rules and exceptions of an export, or none of them."""
+    rules, exceptions = data.get("rules") or [], data.get("exceptions") or []
+    if not isinstance(rules, list) or not isinstance(exceptions, list) or not (rules or exceptions):
+        raise HTTPException(status_code=400, detail="This is not an export of WAF policies")
+    # The ids of the export belong to other rows here, or to none.
+    new_ids: dict[Any, int] = {}
+    entry: Any = None
+    try:
+        for entry in rules:
+            rule = WafRuleImport.model_validate(entry)
+            with _writes_rule(db, rule.name, rule.listener_id, rule.backend_id):
+                obj = WafRule(**rule.model_dump(), priority=_next_priority(db, WafRule))
+                db.add(obj)
+                db.flush()
+            new_ids[entry.get("id")] = obj.id
+        for entry in exceptions:
+            ex = WafExceptionCreate.model_validate(entry)
+            if ex.waf_rule_id is not None:
+                if ex.waf_rule_id not in new_ids:
+                    raise HTTPException(status_code=400, detail=f"The policy of the exception “{ex.name}” is missing")
+                ex.waf_rule_id = new_ids[ex.waf_rule_id]
+            # One with a problem is not used, and the list says why.
+            db.add(WafException(**ex.model_dump(), priority=_next_priority(db, WafException)))
+            db.flush()
+    except ValidationError as e:
+        db.rollback()
+        name = entry.get("name") if isinstance(entry, dict) else entry
+        first = e.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        raise HTTPException(status_code=400, detail=f"“{name}” cannot be imported: {where}: {first['msg']}") from e
+    except HTTPException:
+        db.rollback()
+        raise
     db.commit()
-    for e in data.get("exceptions", []):
-        e.pop("id", None)
-        e.pop("_sa_instance_state", None)
-        obj = WafException(**e)
-        db.merge(obj)
-    db.commit()
-    return {"status": "ok"}
+    return {"status": "ok", "rules": len(rules), "exceptions": len(exceptions)}
 
 
 @router.get("/waf/rule-versions", response_model=list[WafRuleVersionResponse])
@@ -713,21 +785,6 @@ def list_waf_rule_versions(
     if waf_rule_id:
         q = q.filter(WafRuleVersion.waf_rule_id == waf_rule_id)
     return q.order_by(WafRuleVersion.created_at.desc()).all()
-
-
-def _json_safe_rule(rule: WafRule) -> dict:
-    """Convert a WafRule instance into a JSON-safe snapshot dict."""
-    safe = {}
-    for k, v in rule.__dict__.items():
-        if k.startswith("_"):
-            continue
-        if hasattr(v, "isoformat"):
-            safe[k] = v.isoformat()
-        elif v is None or isinstance(v, (str, int, float, bool, list, dict)):
-            safe[k] = v
-        else:
-            safe[k] = str(v)
-    return safe
 
 
 def _waf_rule_version_max(db: Session) -> int:
@@ -791,7 +848,7 @@ def snapshot_waf_rule(
     snapshot = WafRuleVersion(
         waf_rule_id=rid,
         version=version,
-        snapshot=_json_safe_rule(rule),
+        snapshot=jsonable_encoder(_columns(rule)),
         created_by=user.username if user else None,
     )
     db.add(snapshot)
@@ -811,14 +868,17 @@ def restore_waf_rule(
     snapshot = db.query(WafRuleVersion).filter(WafRuleVersion.id == vid, WafRuleVersion.waf_rule_id == rid).first()
     if not snapshot:
         raise HTTPException(status_code=404, detail="Snapshot not found")
-    data = snapshot.snapshot
-    data.pop("id", None)
-    data.pop("created_at", None)
-    data.pop("updated_at", None)
-    data.pop("_sa_instance_state", None)
-    for k, v in data.items():
-        setattr(rule, k, v)
-    db.commit()
+    # Its place, its name and whether it is on are not what was saved a version of.
+    kept = {"name", "enabled", "rule_set_last_updated_at", "rule_set_last_error"}
+    saved = {k: v for k, v in snapshot.snapshot.items() if k not in kept}
+    try:
+        settings_then = WafRuleRestore.model_validate(saved).model_dump(exclude_unset=True)
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail=f"This version cannot be restored: {e.errors()[0]['msg']}") from e
+    with _writes_rule(db, rule.name, settings_then.get("listener_id"), settings_then.get("backend_id"), rid):
+        for k, v in settings_then.items():
+            setattr(rule, k, v)
+        db.commit()
     db.refresh(rule)
     return rule
 

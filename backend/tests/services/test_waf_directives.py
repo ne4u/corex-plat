@@ -1,5 +1,7 @@
 import os
 
+import pytest
+from app.models.models import WafException
 from app.services import waf_directives
 from tests.factories import (
     make_backend,
@@ -153,8 +155,10 @@ def test_the_action_of_a_rule_goes_to_the_policy_agent(db):
     page = {"redirect_url": "https://example.test/sorry"}
     # Without an action it blocks, also in an agent that does not know this yet.
     assert sent("block") == sent(None) == {}
-    assert sent("allow") == {"action": "allow", **named}
-    assert sent("log") == {"action": "log", **named}
+    # Those that block nothing do not refuse long requests either.
+    long = {"body_prefix": waf_directives.INSPECTED_BODY_MAX}
+    assert sent("allow") == {"action": "allow", **named, **long}
+    assert sent("log") == {"action": "log", **named, **long}
     assert sent("redirect") == {"action": "redirect", **named, **page}
     assert sent("challenge") == {"action": "challenge", **named, **page}
 
@@ -212,13 +216,70 @@ def test_per_listener_directives_scope_checks(db):
         content_types="application/json",
     )
     cfg = _gen(db)
-    assert "!@beginsWith /api" in cfg
+    # The engine stays on: other policies can have signatures for the rest.
+    assert "ctl:ruleEngine" not in cfg
     # http_methods feeds tx.allowed_methods (CRS rule 911100) instead of a
     # scope skip — listed methods are allowed, others are denied by CRS.
     assert "!@within" not in cfg
-    assert "tx.allowed_methods=GET HEAD POST OPTIONS PUT DELETE" in cfg
-    assert "!@beginsWith application/json" in cfg
-    assert "SecMarker HAPROXY-WAF-SCOPE-END" in cfg
+    assert "tx.allowed_methods=|GET| |HEAD| |POST| |OPTIONS| |PUT| |DELETE|" in cfg
+    # Whoever sends it says what type it is, so only the body goes unchecked.
+    assert '"!@contains json" "t:none,t:lowercase,ctl:requestBodyAccess=Off"' in cfg
+
+
+def test_the_path_of_a_policy_is_for_its_own_signatures(db):
+    listener = make_listener(db, backend=make_backend(db))
+    more = {"listener_id": listener.id, "rule_set": "custom"}
+    make_waf_rule(db, name="a", path_pattern="/api", sec_rules='SecRule ARGS "@rx a" "id:100001,deny"', **more)
+    make_waf_rule(db, name="b", sec_rules='SecRule ARGS "@rx b" "id:100002,deny"', **more)
+    lines = _listener_cfg(db, listener.id).splitlines()
+    start = next(i for i, line in enumerate(lines) if "id:989030" in line)
+    skipped = lines[start : lines.index('SecMarker "COREX-END-3"')]
+    # A rule skips only those of its own phase.
+    assert [f"phase:{n},pass,nolog,skipAfter:COREX-END-3" in "\n".join(skipped) for n in range(1, 6)] == [True] * 5
+    assert any("id:100001" in line for line in skipped)
+    assert not any("id:100002" in line for line in skipped)
+
+
+@pytest.mark.parametrize("end", ["\\", "\\\n", " \\ \n\n"])
+def test_a_backslash_at_the_end_of_own_signatures_takes_no_other_line_in(db, end):
+    """SecRuleEngine DetectionOnly was the next one, so the policy blocked."""
+    own = 'SecRule ARGS "@rx a" \\\n  "id:100001,deny"'
+    rule = make_waf_rule(db, name="a", rule_set="custom", engine="DetectionOnly", sec_rules=own + end)
+    rule.rule_set_version = "1\\"
+    db.flush()
+    lines = _gen(db).splitlines()
+    assert lines[-3:] == ['SecRule ARGS "@rx a" \\', '"id:100001,deny"', "SecRuleEngine DetectionOnly"]
+    assert "# Rule set custom version 1" in lines
+
+
+@pytest.mark.parametrize("pattern", ["/", "^/api", "*.php", "/a|/b", "/%61pi", "//api", "/x/../api"])
+def test_what_is_not_a_plain_path_does_not_limit_a_policy(db, pattern):
+    """No address starts with it, so nothing at all would be checked."""
+    make_waf_rule(db, name="waf", path_pattern=pattern)
+    assert "skipAfter:COREX-END" not in _gen(db)
+
+
+def test_virtual_patches_stay_on_outside_the_path_of_a_policy(db):
+    from app.services import vpatch
+
+    listener = make_listener(db, backend=make_backend(db))
+    own = 'SecRule ARGS "@rx a" "id:100001,deny"'
+    make_waf_rule(db, name="waf", listener_id=listener.id, path_pattern="/api", rule_set="custom", sec_rules=own)
+    vpatch.apply_update(db, vpatch.load_packs()[0], enabled=True)
+    db.flush()
+    cfg = _listener_cfg(db, listener.id)
+    assert "ctl:ruleEngine=Off" not in cfg
+    before, skip, _ = cfg.partition("skipAfter:COREX-END")
+    assert skip
+    assert f"id:{vpatch.RULE_ID_MIN // 100_000}" in before
+
+
+def test_the_paranoia_level_reaches_the_crs(db):
+    """CRS 4 does not read tx.paranoia_level, so the setting did nothing."""
+    make_waf_rule(db, name="waf", paranoia_level=3)
+    cfg = _gen(db)
+    for variable in ("paranoia_level", "blocking_paranoia_level", "detection_paranoia_level"):
+        assert f"setvar:tx.{variable}=3" in cfg
 
 
 def test_allowed_methods_not_set_without_http_methods(db):
@@ -256,7 +317,7 @@ def test_per_listener_directives_exceptions(db):
     cfg = _gen(db)
     assert "SecRuleRemoveById 123" in cfg
     assert "SecRuleRemoveByTag sqli" in cfg
-    assert "SecRuleRemoveByMsg xss" in cfg
+    assert 'SecRuleRemoveByMsg "xss"' in cfg
     assert "SecRuleUpdateTargetById 456 !ARGS:foo" in cfg
 
 
@@ -718,8 +779,8 @@ def test_exception_multi_rule_ids_conditional(db):
     cfg = _gen(db)
     assert "ctl:ruleRemoveById=942100" in cfg
     assert "ctl:ruleRemoveById=942200" in cfg
-    # Two distinct conditional SecRules, both gated on the URI condition.
-    assert cfg.count('REQUEST_URI "@contains /api/"') == 2
+    # One rule turns both off, however many there are.
+    assert cfg.count('REQUEST_URI "@contains /api/"') == 1
 
 
 def test_exception_multi_tags_and_msgs(db):
@@ -738,8 +799,8 @@ def test_exception_multi_tags_and_msgs(db):
     assert "SecRuleRemoveByTag attack-sqli" in cfg
     assert "SecRuleRemoveByTag attack-xss" in cfg
     # Messages keep internal spaces — only commas split them.
-    assert "SecRuleRemoveByMsg Path Traversal Attack" in cfg
-    assert "SecRuleRemoveByMsg SQL Injection Attack" in cfg
+    assert 'SecRuleRemoveByMsg "Path Traversal Attack"' in cfg
+    assert 'SecRuleRemoveByMsg "SQL Injection Attack"' in cfg
 
 
 def test_exception_multi_zones_unconditional_allow(db):
@@ -903,3 +964,174 @@ def test_vpatch_excluded_listener(db):
     _enable_vpatch(db, excluded=[l1.id])
     assert "coreX virtual patches" not in _listener_cfg(db, l1.id)
     assert "coreX virtual patches" in _listener_cfg(db, l2.id)
+
+
+def _lines(**fields):
+    conditional, unconditional = waf_directives._exception_lines([WafException(name="ex", **fields)])
+    return conditional + unconditional
+
+
+def test_exceptions_that_read_the_body_run_when_it_is_there():
+    """Fields of a form are not known before, so the condition never matched."""
+    when = {"condition_operator": "equals", "condition_value": "1"}
+    assert _lines(rule_id="942100", condition_variable="ARGS:draft", **when) == [
+        'SecRule ARGS:draft "@streq 1" "id:990200,phase:1,pass,nolog,ctl:ruleRemoveById=942100"',
+        'SecRule ARGS:draft "@streq 1" "id:990201,phase:2,pass,nolog,ctl:ruleRemoveById=942100"',
+    ]
+    assert len(_lines(rule_id="942100", condition_variable="REQUEST_HEADERS:X-Draft", **when)) == 1
+    matched = _lines(rule_id="942100", action="allow", zone="ARGS", variable="q", matcher="contains", value="x")
+    assert ["phase:1" in matched[0], "phase:2" in matched[1]] == [True, True]
+
+
+def test_exceptions_have_ids_of_their_own():
+    ids = ",".join(str(942100 + i) for i in range(150))
+    many = WafException(id=1, name="many", rule_id=ids, condition_variable="ARGS", condition_value="1")
+    after = WafException(id=2, name="after", rule_id="1", condition_variable="ARGS", condition_value="1")
+    conditional, _ = waf_directives._exception_lines([many, after])
+    assert [line.split("id:")[1].split(",")[0] for line in conditional] == ["990300", "990301", "990400", "990401"]
+
+
+def test_several_fields_are_left_out_at_once():
+    assert _lines(rule_id="942100", action="allow", zone="ARGS,REQUEST_COOKIES", variable="a, b") == [
+        f"SecRuleUpdateTargetById 942100 !{target}"
+        for target in ("ARGS:a", "ARGS:b", "REQUEST_COOKIES:a", "REQUEST_COOKIES:b")
+    ]
+
+
+def test_a_new_action_is_enough():
+    """It also needed a target, and nothing said so."""
+    assert _lines(action="update", rule_id="100", update_action="pass,log") == [
+        'SecRuleUpdateActionById 100 "pass,log"'
+    ]
+    assert _lines(action="update", rule_id="100", update_action="pass", update_target="args:q") == [
+        'SecRuleUpdateActionById 100 "pass"',
+        "SecRuleUpdateTargetById 100 !ARGS:q",
+    ]
+
+
+def test_an_old_comment_does_no_more_than_it_did():
+    """What nobody had noticed would be a hole after an update."""
+    by_id = ["# Exception 'ex'", "SecRuleRemoveById 942100"]
+    assert _lines(action="comment", rule_id="942100", rule_tag="attack-xss") == by_id
+    assert _lines(action="comment", rule_tag="attack-sqli", **_ON)
+    for nothing in ({"rule_tag": "attack-sqli"}, {"rule_msg": "SQL Injection"}, _ON):
+        assert _lines(action="comment", **nothing) == []
+
+
+def test_old_exceptions_do_not_keep_the_agent_from_loading():
+    """The engine refuses the whole config for each of these."""
+    assert _lines(rule_id="abc") == []
+    assert _lines(rule_id="942100,abc") == []
+    assert _lines(rule_id="942100", action="allow", variable="password") == []
+    assert _lines(rule_id="942100", condition_variable="REQUEST_PATH", condition_value="/x") == []
+    office = {"condition_variable": "REMOTE_ADDR", "condition_operator": "ipMatch"}
+    assert _lines(rule_id="942100", **office, condition_value="10.0.0.0/8,office") == []
+
+
+_ON = {"condition_variable": "REQUEST_URI", "condition_value": "/x"}
+_PATH = {"condition_variable": "REQUEST_FILENAME", "condition_operator": "equals"}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"rule_id": "942100"},
+        {"rule_id": "942100-942199, 913100"},
+        {"rule_tag": "attack-sqli,OWASP_CRS/attack-rce"},
+        {"rule_msg": "SQL Injection Attack Detected"},
+        _ON,
+        {"rule_id": "942100", **_ON, "condition_operator": "regex", "condition_value": r"^/x/\p{L}+$"},
+        {
+            "rule_id": "942100",
+            "condition_variable": "REMOTE_ADDR",
+            "condition_operator": "ipMatch",
+            "condition_value": "10.1.0.0/8, 2001:db8::1",
+        },
+        {"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "/^utm_/"},
+        {"rule_id": "942100", **_PATH, "condition_value": "/über uns/..a"},
+        {"rule_id": "942100", **_PATH, "condition_operator": "regex", "condition_value": r"\.php$"},
+        {"action": "allow", "rule_id": "942100", "zone": "REQUEST_HEADERS", "variable": "User-Agent", **_ON},
+        {"action": "allow", "rule_tag": "OWASP_CRS", "zone": "RESPONSE_BODY"},
+        {"action": "update", "rule_id": "100", "update_action": "pass"},
+        {"action": "update", "rule_id": "100", "update_action": "deny, status:404,msg:'No, thanks'"},
+        {"action": "update", "rule_id": "100", "update_action": "redirect:'https://a.example/?a=1,2',log"},
+        {"action": "update", "rule_id": "100", "update_action": "severity:'WARNING', PASS"},
+        {"action": "allow", "rule_id": "942100", "zone": "XML", "variable": "/*", **_ON},
+        {"rule_id": "942100", "condition_variable": "&ARGS", "condition_operator": "gt", "condition_value": "50"},
+    ],
+)
+def test_exceptions_that_work(fields):
+    assert waf_directives.exception_problem(WafException(name="ex", **fields)) is None
+    assert _lines(**fields)
+
+
+@pytest.mark.parametrize(
+    ("fields", "problem"),
+    [
+        ({}, "Choose the signatures"),
+        ({"rule_id": "abc"}, "not a signature ID"),
+        ({"rule_id": "200-100"}, "not a signature ID"),
+        ({"rule_id": "942100", "condition_variable": "REQUEST_URI"}, "value to compare"),
+        ({"rule_id": "942100", "condition_value": "/x"}, "value to compare"),
+        ({"rule_id": "942100", **_ON, "condition_variable": "REQUEST_PATH"}, "cannot read"),
+        ({"rule_id": "942100", **_ON, "condition_variable": "RESPONSE_STATUS"}, "cannot read"),
+        ({"rule_msg": "SQL Injection", **_ON}, "by message"),
+        ({"rule_id": "942100", **_ON, "condition_operator": "regex", "condition_value": "("}, "regex"),
+        ({"rule_id": "942100", **_ON, "condition_operator": "regex", "condition_value": "x(?!y)"}, "regex"),
+        ({"rule_id": "942100", **_ON, "condition_operator": "ipMatch"}, "IP address or network"),
+        ({"rule_id": "942100", **_PATH, "condition_value": "/my%20page"}, "“/my page”"),
+        ({"rule_id": "942100", **_PATH, "condition_value": "/a/../b"}, "without"),
+        ({"rule_id": "942100", **_PATH, "condition_value": "admin"}, "start with /"),
+        ({"action": "allow", "rule_id": "942100"}, "part of the request"),
+        ({"action": "allow", "rule_id": "942100", "variable": "password"}, "called “password”"),
+        ({"action": "allow", "zone": "ARGS"}, "Choose the signatures"),
+        ({"action": "allow", "rule_id": "1-9", "zone": "ARGS", **_ON}, "range"),
+        ({"action": "update", "rule_id": "100"}, "do instead"),
+        ({"action": "update", "rule_tag": "attack-sqli", "update_action": "pass"}, "by its ID"),
+        ({"action": "update", "rule_id": "100", "update_action": "pass", **_ON}, "all requests"),
+        ({"action": "update", "rule_id": "100", "update_target": "ARGS:q"}, "do instead"),
+        ({"action": "update", "rule_id": "100", "update_action": "nonsense"}, "nothing that a signature can do"),
+        ({"action": "update", "rule_id": "100", "update_action": "id:5,pass"}, "“id:5” is nothing that a signature"),
+        ({"action": "update", "rule_id": "100", "update_action": "deny,,log"}, "nothing that a signature can do"),
+        ({"action": "update", "rule_id": "100", "update_action": "deny,status:abc"}, "nothing that a signature can do"),
+        ({"action": "update", "rule_id": "100", "update_action": "deny,msg:'a,b"}, "nothing that a signature can do"),
+        # The signature would no longer block.
+        ({"action": "update", "rule_id": "100", "update_action": "status:429"}, "what becomes of the request"),
+        ({"action": "update", "rule_id": "100", "update_action": "block,log"}, "what becomes of the request"),
+        ({"action": "update", "rule_id": "100", "update_action": "msg:'no, deny, please'"}, "what becomes of the request"),
+        ({"action": "log", "rule_id": "942100", "zone": "nonsense"}, "“log” is nothing that an exception can do"),
+        # A placeholder for what the sender chooses, or for nothing.
+        ({"rule_id": "942100", **_ON, "condition_value": "%{x}"}, "Use a value without it"),
+        ({"action": "allow", "rule_id": "942100", "variable": "ARGS:q", "value": "%{Referer}i"}, "Use a value without it"),
+        ({"action": "allow", "rule_id": "942100", "variable": "ARGS:%{tx.x}"}, "Use a value without it"),
+        ({"rule_id": "942100", "condition_variable": "ARGS:n", "condition_operator": "gt", "condition_value": "1,000"}, "whole number"),
+        ({"action": "allow", "rule_id": "942100", "variable": "ARGS:q", "matcher": "lt", "value": "abc"}, "whole number"),
+        ({"rule_id": "942100", **_ON, "condition_variable": "ARGS:/(/"}, "regex"),
+        ({"rule_id": "942100", **_PATH, "condition_value": "/a/..\t/b"}, "without"),
+        # The engine reads another name, the next line, or nothing at all.
+        ({"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "foo#bar"}, "does not know"),
+        ({"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "foo\\"}, "does not know"),
+        ({"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "/^(a|b)/"}, "Enter each name"),
+        ({"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "/(/"}, "regex"),
+        ({"action": "allow", "rule_id": "942100", "zone": "ARGS", "variable": "/^utm_/", **_ON}, "pattern for names"),
+        ({"action": "allow", "rule_id": "942100", "variable": "ARGS:/^utm_/", "value": "x"}, "pattern for names"),
+        ({"rule_tag": "attack-sqli\\"}, "not a category"),
+        ({"rule_tag": "attack-sqli#x"}, "not a category"),
+        ({"rule_msg": "SQL Injection\\"}, "cannot end"),
+        ({"rule_id": "９４２１００"}, "not a signature ID"),
+        ({"rule_id": "942100", **_ON, "condition_variable": "!ARGS:q"}, "cannot read"),
+        ({"rule_id": "942100", **_ON, "condition_variable": "ARGS:/a|b/"}, "cannot read"),
+        ({"rule_id": "942100", **_ON, "condition_value": "/my%20page"}, "“/my page”"),
+        (
+            {
+                "rule_id": "942100",
+                "condition_variable": "REMOTE_ADDR",
+                "condition_operator": "ipMatch",
+                "condition_value": "fe80::1%eth0",
+            },
+            "IP address or network",
+        ),
+    ],
+)
+def test_exceptions_that_do_not_do_what_they_say(fields, problem):
+    assert problem in waf_directives.exception_problem(WafException(name="ex", **fields))

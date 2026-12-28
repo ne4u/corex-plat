@@ -40,7 +40,7 @@ LOG_SCAN_LINES = 2000
 # Max bytes read per rule file (CRS rule files are ~100KB each).
 RULE_FILE_MAX_BYTES = 2 * 1024 * 1024
 # Caps on each suggestion list.
-MAX_RULES = 500
+MAX_RULES = 1500  # The CRS alone has more than 600.
 MAX_TAGS = 200
 MAX_MSGS = 200
 MAX_VARIABLES = 200
@@ -302,9 +302,11 @@ def get_exception_options(db: Session) -> dict[str, Any]:
 
     # --- Rule-set files and inline sec_rules ---
     for text in _rule_texts(db):
-        for line in text.splitlines():
+        # The CRS writes each rule over many lines, with a "\" at their ends.
+        for line in re.sub(r"\\\r?\n\s*", " ", text).splitlines():
             parsed = _parse_rule_line(line)
-            if not parsed:
+            # The CRS has many that only steer the others.
+            if not parsed or (not parsed["msg"] and re.search(r"\bnolog\b", line)):
                 continue
             add_rule(parsed["id"], msg=parsed["msg"], rule_tags=parsed["tags"])
             tags.update(parsed["tags"])
