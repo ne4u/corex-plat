@@ -814,7 +814,13 @@ impl Waf {
         }
         let detected = || Denial::detected(p, tx, stream, self.detect_rules.get(profile)?);
         let noticed = || Denial::noticed(p, tx, stream, self.noticed.get(profile)?);
-        if let Some(denial) = Denial::waived(p, tx, stream).or_else(detected).or_else(noticed) {
+        // With the engine On, the WAF itself denies what it does not see all of.
+        let own = || {
+            let denies = matches!(reason, Some(TRUNCATED | HEADERS_TRUNCATED));
+            (denies && tx.engine_mode() == RuleEngineMode::DetectionOnly)
+                .then(|| Denial { reason: reason.map(str::to_string), ..Denial::default() })
+        };
+        if let Some(denial) = Denial::waived(p, tx, stream).or_else(own).or_else(detected).or_else(noticed) {
             denial.put(&mut v, req);
         }
         v
