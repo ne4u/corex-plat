@@ -422,7 +422,7 @@ def check_request(db: Session, user_agent: str, ip: str, headers: dict[str, str]
     feed_ids = list(bot.feed_catalog_ids or [])
     list_names = _feed_list_names(db, feed_ids)
     hit, filled = _ip_in_lists(db, addr, list_names)
-    loaded = bool(hit) or filled >= len(feed_ids)
+    loaded = bool(hit) or filled >= len(set(feed_ids))
     result["checks"]["ip_feed"] = {"lists": list_names, "matched_list": hit, "loaded": loaded}
     if hit:
         result.update(verified=True, method="ip_feed")
