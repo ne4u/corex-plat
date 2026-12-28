@@ -117,6 +117,14 @@ def test_denials_rate_in_aggregate():
     assert agg["backend"]["denials_rate"] == pytest.approx(5.0)
 
 
+def test_requests_per_second_without_a_counter_for_it():
+    """Angie has no such counter. The responses say how many requests there were."""
+    first = [_fe_row("fe1", hrsp_2xx="10")]
+    rows = [_fe_row("fe1", hrsp_2xx="60")]
+    agg = metrics._aggregate(rows, first, 10.0)
+    assert agg["frontend"]["requests_rate"] == pytest.approx(5.0)
+
+
 def test_per_server_rates_from_matched_first_row():
     first = [_srv_row("be1", "srvA", hrsp_2xx="10", bin="100", bout="200")]
     rows = [_srv_row("be1", "srvA", hrsp_2xx="60", bin="600", bout="1200")]

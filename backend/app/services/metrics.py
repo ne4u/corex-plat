@@ -183,6 +183,8 @@ def _derive_proxy_metrics(
         result["responses_rate"] = max(0, total_resp_delta) / duration
     else:
         result["responses_rate"] = 0.0
+    # Angie has no counter of requests per second, so its rows say 0.
+    result["requests_rate"] = result["requests_rate"] or result["responses_rate"]
 
     total_resp = sum(result.get(c, 0) for c in ("1xx", "2xx", "3xx", "4xx", "5xx", "other"))
     result["total_responses"] = total_resp
