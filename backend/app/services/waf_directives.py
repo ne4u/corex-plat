@@ -69,6 +69,19 @@ _CLIMBING_PATH = r"[\\%]|(?:^|/)\.\.(?:[/;?#\x00-\x20]|$)"
 _CLEAR_TYPE = r"\A\s*[\w.+-]+/[\w.+-]+\s*(?:;|\z)"
 
 
+# The CRS looks at the fields of a body, and one that cannot be read has none. An
+# application can be less strict: a mark at the start, a comment in JSON, or no
+# end was enough to get an attack past all signatures. ModSecurity's own
+# settings, which the CRS expects, refuse these as well. The agent says which
+# body it passed on only a part of, as that part has no end either. CRS 3 adds
+# up the second score.
+_UNREADABLE_BODY = [
+    'SecRule REQBODY_ERROR "!@eq 0" "id:990120,phase:2,pass,log,t:none,'
+    "msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
+    '    SecRule &TX:corex_cut_body "@eq 0" "t:none,'
+    "setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
+]
+
 # Older rows have the older names.
 _CRS_NAMES = ("coraza", "owasp-crs", "crs")
 
@@ -724,7 +737,7 @@ def _app_directives(
         if active_crs and os.path.exists(_crs_dir(active_crs)):
             crs_path = _agent_crs_path(active_crs)
             lines.append(f"Include {crs_path}/crs-setup.conf.example")
-            lines.extend(_only_for(with_crs, [f"Include {crs_path}/rules/*.conf"], 0))
+            lines.extend(_only_for(with_crs, [*_UNREADABLE_BODY, f"Include {crs_path}/rules/*.conf"], 0))
         else:
             lines.append("# OWASP CRS rule set selected but not installed — download a version under WAF Signatures > OWASP CRS")
 

@@ -40,6 +40,9 @@ const HEADERS_TRUNCATED: &str = "waf: request headers truncated";
 const PREFIX_CHECKED: &str = "waf: only the start of the request body checked";
 /// Set for an [`is_binary`] body.
 const BINARY_BODY: &str = "corex_binary_body";
+/// Set where only the start of a body is checked: it has no end, so that it
+/// cannot be read says nothing about the sender.
+const CUT_BODY: &str = "corex_cut_body";
 /// The last rule of every profile's phase 1: such a body is not cut up into
 /// form fields. The library does that with every type it does not know; a
 /// file becomes thousands of fields, and each rule runs on each of them.
@@ -897,6 +900,9 @@ impl Waf {
         // under Off (or an allow) no phase-2 rule runs: the body is not
         // needed. Request bodies reach phase 2 as received, Content-Encoding
         // still applied, as ModSecurity v3 behind nginx sees them.
+        if req.body_truncated {
+            tx.tx_mut().set(CUT_BODY.into(), "1".into());
+        }
         if !binary && !req.body.is_empty() && runs(&tx) && !checked.allow_waives_body {
             let _ = tx.append_request_body(&req.body);
         }
@@ -941,6 +947,11 @@ impl Waf {
     /// RESPONSE-9xx data-leak rules live there. An intervention
     /// discards the held response and denies.
     fn handle_response(&self, p: &Profile, req: &Request, profile: &str) -> Verdict {
+        // The proxy's own page for a request that it could not read. There is
+        // nothing to rebuild, and no application that could leak something.
+        if req.get("uri").is_none_or(str::is_empty) {
+            return Verdict::allow();
+        }
         let mut tx = match self.tx_request(&p.waf, req, true) {
             Ok(t) => t,
             Err(e) => return Verdict::deny(500, &format!("waf: {e}")),

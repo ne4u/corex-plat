@@ -5941,6 +5941,64 @@ mod tests {
         assert_eq!(logged[1]["detail"]["profile"], "listener_9");
     }
 
+    /// A path that leads out of the site, for one. The proxy refuses it without
+    /// asking, and only its own page comes here. The log showed an attack
+    /// without a path or a host for each of them, and the visitor got a 403.
+    #[tokio::test]
+    async fn what_the_proxy_could_not_read_is_no_attack() {
+        let path = events_path();
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "shop",
+            "waf_profiles": {"shop": {"directives":
+                "SecRule &REQUEST_HEADERS:Host \"@eq 0\" \"id:920280,phase:1,deny,status:403,msg:'No host'\"\nSecRuleEngine On"}},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        let page = |uri: &str| {
+            let mut req = waf_req(http_request(), "shop", uri);
+            req.msg = "http-response".into();
+            req.fields.insert("status".into(), Value::Uint(400));
+            req.fields.insert("req-headers".into(), Value::Kvl(vec![]));
+            req
+        };
+        assert_eq!(agent.handle(&page("")).await.action, "allow");
+        // A page of the application is checked with its request.
+        assert_eq!(agent.handle(&page("/")).await.status, Some(403));
+        assert_eq!(events_of("waf", &path, 1).await.len(), 1);
+    }
+
+    /// The backend's signature for bodies that cannot be read. What the proxy
+    /// cut has no end, whoever sent it.
+    #[tokio::test]
+    async fn a_body_that_cannot_be_read_scores_unless_it_was_cut() {
+        let golden: serde_json::Value = serde_json::from_str(include_str!("../../shared/waf-policy-golden.json")).unwrap();
+        let lines = golden["cases"][0]["directives"].as_array().unwrap();
+        let own: Vec<&str> = lines.iter().filter_map(|l| l.as_str())
+            .skip_while(|l| !l.contains("REQBODY_ERROR")).take(2).collect();
+        assert_eq!(own.len(), 2);
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "shop",
+            "waf_profiles": {"shop": {"body_prefix": 16, "directives": format!(
+                "SecRequestBodyAccess On\n{}\n\
+                 SecRule TX:inbound_anomaly_score_pl1 \"@ge 5\" \"id:949110,phase:2,deny,status:403\"\nSecRuleEngine On", own.join("\n"))}},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        for (body, cut, status) in [
+            ("{\"a\": \"complete\"}", false, None),
+            ("/**/{\"a\": \"complete\"}", false, Some(403)),
+            ("{\"a\": \"not complete", false, Some(403)),
+            ("{\"a\": \"not complete", true, None),
+        ] {
+            let mut req = waf_req(http_request(), "shop", "/");
+            req.fields.insert("method".into(), Value::Str("POST".into()));
+            req.headers.insert("content-type".into(), vec!["application/json".into()]);
+            req.body = body.as_bytes().to_vec().into();
+            req.body_truncated = cut;
+            assert_eq!(agent.handle(&req).await.status, status, "{body} {cut}");
+        }
+    }
+
     /// With the engine On, the same upload is refused. Nothing announced it.
     #[tokio::test]
     async fn detection_logs_a_body_that_is_too_long_to_check() {
