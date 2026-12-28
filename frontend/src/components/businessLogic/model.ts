@@ -1,6 +1,7 @@
 export type Source = 'param' | 'query' | 'form' | 'path' | 'cookie'
 export interface ObjectRef { source: Source; name: string }
 export interface Condition extends ObjectRef { value: string }
+export const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
 export interface Endpoint { methods: string[]; path: string; conditions: Condition[] }
 export interface Scope { id: number; name: string; mode?: string | null }
 

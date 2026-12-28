@@ -1,11 +1,17 @@
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ._base import _optional_update
 
+# What the columns hold. The agent takes no negative number, and would refuse
+# everything else that it gets with one.
+_Count = Annotated[int, Field(ge=0, le=2**31 - 1)]
+_AtLeastOne = Annotated[int, Field(ge=1, le=2**31 - 1)]
 
-class RateLimitBase(BaseModel):
+
+class _RateLimitFields(BaseModel):
     listener_id: int | None = None
     name: str
     enabled: bool | None = True
@@ -29,10 +35,25 @@ class RateLimitBase(BaseModel):
     rate_header: str | None = None
     log: bool | None = True
     no_log: bool | None = False
-    # API Armor per-endpoint scoping
+    # Only requests whose path starts with this, and with this method.
     path_pattern: str | None = None
     method: str | None = None
     api_armor_scoped: bool | None = False
+
+
+class RateLimitBase(_RateLimitFields):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    # Not null: an update would store it, the agent gets 0 for it, and a limit
+    # of 0 refuses everybody.
+    events: _Count = 100
+    window_seconds: _AtLeastOne = 60
+    burst: _Count = 20
+    duration_seconds: _Count | None = 300
+    response_code: int | None = Field(default=None, ge=200, le=599)
+    match_status_code: int | None = Field(default=None, ge=100, le=599)
+    waf_event_threshold: _AtLeastOne | None = None
+    waf_window_seconds: _AtLeastOne | None = None
+    waf_block_duration: _Count | None = None
 
 
 class RateLimitCreate(RateLimitBase):
@@ -42,7 +63,8 @@ class RateLimitCreate(RateLimitBase):
 RateLimitUpdate = _optional_update(RateLimitBase)
 
 
-class RateLimitResponse(RateLimitBase):
+# Also shows rows from before there were bounds.
+class RateLimitResponse(_RateLimitFields):
     id: int
     priority: int
     updated_at: datetime | None = None

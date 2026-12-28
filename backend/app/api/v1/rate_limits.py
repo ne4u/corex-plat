@@ -1,4 +1,8 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...models.routing import RateLimit
@@ -24,6 +28,26 @@ def _response(db: Session, limit: RateLimit) -> RateLimitResponse:
     return shown.model_copy(update={"expression": current_syntax(db, limit.expression)})
 
 
+def _check_name(db: Session, name: str | None, rid: int | None) -> None:
+    if name and db.query(RateLimit.id).filter(RateLimit.name == name, RateLimit.id != rid).first():
+        raise HTTPException(status_code=409, detail="A rate limit with this name already exists")
+
+
+@contextmanager
+def _writes(db: Session, name: str | None, rid: int | None = None) -> Iterator[None]:
+    """Says why a rate limit cannot be written."""
+    _check_name(db, name, rid)
+    try:
+        yield
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except IntegrityError:
+        db.rollback()
+        # Another request may have taken the name in the meantime.
+        _check_name(db, name, rid)
+        raise
+
+
 @router.get("/rate-limits", response_model=list[RateLimitResponse])
 def list_rate_limits_endpoint(
     db: Session = Depends(get_db),
@@ -40,10 +64,8 @@ def create_rate_limit_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    try:
+    with _writes(db, r_in.name):
         return _response(db, create_rate_limit(db, r_in))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/rate-limits/validate", response_model=SecurityRuleValidateResponse)
@@ -81,10 +103,8 @@ def update_rate_limit_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    try:
+    with _writes(db, r_in.name, rid):
         obj = update_rate_limit(db, rid, r_in)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
     if not obj:
         raise HTTPException(status_code=404, detail="Rate limit not found")
     return _response(db, obj)
