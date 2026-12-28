@@ -296,6 +296,11 @@ ANSWER = {"summary": "Fine.", "suggestions": [{"kind": "note", "reason": "r"}]}
         "Sure, for {{your site}}: ```json {} ```",
         '<think>Is {{"a": 1}} right?\n{{"summary": "a draft"}}\n</think>\n{}',
         "The opening tag is missing, {{as here}}</think>{}",
+        # No tag at the end of the thoughts.
+        'First try:\n{{"summary": "a draft", "suggestions": []}}\nNot good.\n{}',
+        'First try: {{"summary": "a draft", "suggestions": []}}\n**Final answer:** {}',
+        'It should be like\n{{"summary": "...", "suggestions": [...]}}\n{}',
+        '{}\n\nFor example:\n{{"nonce": "abc"}}',
     ],
 )
 def test_json_is_found_in_what_models_write_around_it(text):
@@ -311,6 +316,12 @@ def test_a_part_of_a_broken_answer_is_not_the_answer():
     for text in (whole[:-2], whole[:-12], whole[:12], "", None, "Looks good."):
         with pytest.raises(ProviderError):
             extract_json_object(text)
+
+
+def test_a_draft_is_not_the_answer_if_that_was_cut_off():
+    draft = '{"summary": "a draft", "suggestions": []}'
+    with pytest.raises(ProviderError):
+        extract_json_object(f"{draft}\nBetter:\n{json.dumps(ANSWER)[:-20]}")
 
 
 def _answers(monkeypatch, *answers):

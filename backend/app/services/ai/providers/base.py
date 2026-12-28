@@ -116,27 +116,40 @@ async def iter_sse_data(resp: httpx.Response) -> AsyncIterator[str]:
 
 # Reasoning models can put their thoughts before the answer, sometimes without the opening tag.
 _THOUGHTS_END_RE = re.compile(r"</think(?:ing)?>", re.I)
-_OBJECT_START_RE = re.compile(r"(?:^|```(?:json)?\s*)(\{)", re.M | re.I)
+# At the start of a line, after words as in "Here it is: {", or in a code fence.
+_OBJECT_START_RE = re.compile(r"(?:^(?:[\w*#][^\"{}\n]*)?|```(?:json)?\s*)(\{)", re.M | re.I)
+_LOOKS_LIKE_JSON_RE = re.compile(r'\{\s*"')
 # Not strict: models write line breaks inside of strings.
 _json_decoder = json.JSONDecoder(strict=False)
 
 
 def extract_json_object(text: str | None) -> dict[str, Any]:
-    """Parse the JSON object in model output (tolerates thoughts, code fences and prose around it)."""
+    """Parse the JSON object in model output (tolerates thoughts, code fences and prose around it).
+
+    Thoughts without a tag at their end can have drafts of the answer. So a later
+    object counts if it has all that the one before has."""
     text = _THOUGHTS_END_RE.split(text or "")[-1].strip()
     starts = [m.start(1) for m in _OBJECT_START_RE.finditer(text)]
-    # "Here it is: {...}"
     starts.append(text.find("{"))
-    broken_until = 0
+    answer: dict[str, Any] | None = None
+    done = 0
     for start in starts:
-        # A part of a broken object is not the answer.
-        if start < broken_until:
+        # A part of an object is not the answer, nor is one of a broken object.
+        if start < done:
             continue
         try:
-            return _json_decoder.raw_decode(text, start)[0]
+            found, done = _json_decoder.raw_decode(text, start)
         except json.JSONDecodeError as exc:
-            broken_until = exc.pos
-    raise ProviderError("Model did not return a JSON object")
+            done = exc.pos
+            # What came before was a draft, and this is the answer, but cut off.
+            if _LOOKS_LIKE_JSON_RE.match(text, start):
+                answer = None
+            continue
+        if answer is None or found.keys() >= answer.keys():
+            answer = found
+    if answer is None:
+        raise ProviderError("Model did not return a JSON object")
+    return answer
 
 
 def parse_arguments(raw: Any) -> dict[str, Any]:
