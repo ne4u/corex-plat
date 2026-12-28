@@ -362,6 +362,9 @@ def _captured_at(value: Any) -> datetime | None:
         time = agent_events._ts(value)
     except OverflowError, ValueError, OSError:
         return now
+    # Before there were agents: a clock that is not set.
+    if time.year < 2020:
+        return now
     return None if time < now - timedelta(days=settings.WAF_METRICS_RETENTION_DAYS) else min(time, now)
 
 
@@ -609,8 +612,8 @@ def get_waf_metrics(
     step: int | None = None,
     breakdown: str = "action",
 ) -> dict[str, Any]:
-    end = (end or datetime.now(UTC)).replace(tzinfo=None)
-    start = start.replace(tzinfo=None) if start else (end - timedelta(minutes=5))
+    end = _naive_utc(end or datetime.now(UTC))
+    start = _naive_utc(start) if start else (end - timedelta(minutes=5))
     step = step or _auto_step(start, end)
 
     if breakdown not in _ALLOWED_BREAKDOWN_COLS:
@@ -829,7 +832,10 @@ def get_waf_summary(db: Session, start: datetime, end: datetime | None = None) -
     kpis = _summary_kpis(db, start, end)
     # Both bounds are inclusive, so end the previous window just before `start`
     # or an event sampled exactly at `start` would count in both periods.
-    previous_kpis = _summary_kpis(db, start - duration, start - timedelta(microseconds=1))
+    # There is nothing to compare with if a part of that is no longer kept. Rows
+    # are deleted once an hour, and the time until then is no reason.
+    kept = start - duration >= now - max_span - timedelta(minutes=5)
+    previous_kpis = _summary_kpis(db, start - duration, start - timedelta(microseconds=1)) if kept else None
 
     timeline_rows = db.execute(
         text(

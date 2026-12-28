@@ -1,7 +1,7 @@
 import io
 import json
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -515,3 +515,56 @@ def test_top_paths_are_without_the_query(db, temp_agent_paths):
     now = datetime.now(UTC)
     top = waf_metrics.get_waf_summary(db, now - timedelta(minutes=5), now + timedelta(minutes=1))["top_uris"]
     assert [(t["uri"], t["hits"]) for t in top] == [("/shop", 3), ("/cart", 1)]
+
+
+def test_a_time_zone_does_not_move_the_window(db):
+    now = datetime.now(UTC)
+    db.add(WafMetric(captured_at=now.replace(tzinfo=None) - timedelta(minutes=1), action="deny", unique_id="a"))
+    db.commit()
+    for zone in (UTC, timezone(timedelta(hours=2))):
+        local = now.astimezone(zone)
+        assert waf_metrics.get_waf_metrics(db, local - timedelta(minutes=5), local)["totals"] == {"deny": 1}
+
+
+def test_nothing_is_compared_with_days_that_are_no_longer_kept(db):
+    now = datetime.now(UTC)
+    summary = waf_metrics.get_waf_summary.__wrapped__
+    assert summary(db, now - timedelta(days=7), now)["previous_kpis"] is None
+    assert summary(db, now - timedelta(days=1), now)["previous_kpis"] is not None
+
+
+def test_a_place_that_cannot_be_saved_is_not_lost(tmp_path, monkeypatch):
+    from app.services import tail_state
+
+    path = str(tmp_path / "offsets")
+    state = {"live": 10, "live_ino": 1, "rotated": 0, "rotated_ino": 0}
+    tail_state.write_offsets(path, state)
+    with monkeypatch.context() as m:
+        # A file that is opened for writing is empty from then on.
+        m.setattr(tail_state.json, "dumps", MagicMock(side_effect=OSError("No space left on device")))
+        tail_state.write_offsets(path, {**state, "live": 20})
+        # Or all that was stored since is stored again with every sample.
+        assert tail_state.read_offsets(path)["live"] == 20
+    tail_state.write_offsets(path, {**state, "live": 30})
+    assert tail_state.read_offsets(path)["live"] == 30
+    assert json.loads((tmp_path / "offsets").read_text())["live"] == 30
+
+
+def test_the_agent_is_told_apart_from_a_second_one():
+    from types import SimpleNamespace
+
+    from app.services.runtime.docker_runtime import DockerRuntime
+
+    def one(name, service=None):
+        return SimpleNamespace(name=name, labels={"com.docker.compose.service": service} if service else None)
+
+    def found(*containers):
+        client = MagicMock()
+        client.containers.list.return_value = containers
+        agent = DockerRuntime._find_agent_container(client)
+        return agent and agent.name
+
+    assert found(one("policy-agent2", "policy-agent2"), one("policy-agent", "policy-agent")) == "policy-agent"
+    assert found(one("x-policy-agent2-1", "policy-agent2"), one("x-policy-agent-1", "policy-agent")) == "x-policy-agent-1"
+    assert found(one("vector"), one("corex_policy-agent.1.abc")) == "corex_policy-agent.1.abc"
+    assert found(one("vector")) is None

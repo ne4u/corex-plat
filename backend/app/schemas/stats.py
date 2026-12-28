@@ -96,7 +96,8 @@ class WafSummaryResponse(BaseModel):
     end: str
     step: int
     kpis: WafSummaryKpis
-    previous_kpis: WafSummaryKpis
+    # Not if the events of that time are deleted already.
+    previous_kpis: WafSummaryKpis | None = None
     timeline: list[WafTimelinePoint] = []
     categories: list[WafCountItem] = []
     severity: list[WafCountItem] = []

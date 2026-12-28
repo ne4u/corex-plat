@@ -343,6 +343,16 @@ fn rotate(file: &mut Option<Writer>, path: &std::path::Path, max: u64, c: &Count
     reopen(file, path, c);
 }
 
+/// Whether the log was rotated since it was opened. The backend tells the agent
+/// next to it, but others can have the same log.
+fn was_replaced(file: &Option<Writer>, path: &std::path::Path) -> bool {
+    let opened = file.as_ref().and_then(|w| w.get_ref().file);
+    match std::fs::metadata(path) {
+        Ok(m) => opened.is_some_and(|f| f != (m.dev(), m.ino())),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<Counters>) {
     let mut file = open_writer(&path, &c);
     let mut batch: Vec<String> = Vec::with_capacity(BATCH);
@@ -380,6 +390,8 @@ fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<C
         }
         if file.is_none() {
             file = open_writer(&path, &c);
+        } else if was_replaced(&file, &path) {
+            reopen(&mut file, &path, &c);
         }
         match file.as_mut() {
             Some(f) => {
@@ -566,6 +578,26 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("writer did not write {n} lines: {}", log.stats_json());
+    }
+
+    /// The backend tells one agent only, but several can write to the same log.
+    #[test]
+    fn notices_a_rotation_that_nobody_tells_it() {
+        let dir = std::env::temp_dir().join(format!("pa-events-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.log");
+        let logs = [EventLog::open(path.to_str()), EventLog::open(path.to_str())];
+        for round in 0..3 {
+            if round > 0 {
+                std::fs::rename(&path, dir.join("events.log.1")).unwrap();
+            }
+            for log in &logs {
+                log.record_line(format!("{{\"a\":{round}}}"));
+                wait_for(log, round + 1);
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{{\"a\":{round}}}\n").repeat(2));
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

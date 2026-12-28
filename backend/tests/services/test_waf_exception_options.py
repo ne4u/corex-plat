@@ -154,3 +154,22 @@ def test_split_field():
     assert opts._split_field("a b,c", comma_only=True) == ["a b", "c"]
     assert opts._split_field(None) == []
     assert opts._split_field("") == []
+
+
+def _agent_line(module: str, rules: list[dict], **detail) -> str:
+    return json.dumps({"time": "2026-01-01T00:00:00Z", "id": "77", "module": module, "action": "deny", "detail": {
+        "msg": "a remark", "rule_id": "5", "rules": rules, **detail}})
+
+
+def test_only_signatures_are_suggested_from_the_log(db, tmp_path, monkeypatch):
+    log = tmp_path / "policy-agent.log"
+    sqli = {"rule_id": "942100", "msg": "SQL Injection", "target": "ARGS:q"}
+    log.write_text(_agent_line("ratelimit", [], msg="rate limit tripped") + "\n" + _agent_line("logic", [{"rule_id": "3", "msg": "too fast"}]) + "\n")
+    (tmp_path / "policy-agent.log.1").write_text(_agent_line("waf", [sqli, {"rule_id": "920350", "msg": "Odd host", "target": "REQUEST_HEADERS:host"}]) + "\n")
+    monkeypatch.setattr(opts.settings, "POLICY_AGENT_LOG_PATH", str(log))
+    out = _options(db)
+    # Also from before the log was rotated.
+    assert {r["id"]: r["msg"] for r in out["rules"]} == {"942100": "SQL Injection", "920350": "Odd host"}
+    assert {m["msg"]: m["rule_id"] for m in out["msgs"]} == {"SQL Injection": "942100", "Odd host": "920350"}
+    assert {"zone": "ARGS", "key": "q"} in out["variables"]
+    assert {"zone": "REQUEST_HEADERS", "key": "host"} in out["variables"]
