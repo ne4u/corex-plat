@@ -178,10 +178,11 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^\\.env\\.example$/"
+        "/^\\.env\\.example$/",
+        "/^backend/app/core/config\\.py$/"
       ],
       "matchStrings": [
-        "CAPTCHA_WIDGET_CDN_URL=https://cdn\\.jsdelivr\\.net/npm/@cap\\.js/widget@(?<currentValue>[^/\\s]+)/cap\\.min\\.js"
+        "CAPTCHA_WIDGET_CDN_URL(?:=|: str = \")https://cdn\\.jsdelivr\\.net/npm/@cap\\.js/widget@(?<currentValue>[^/\\s]+)/cap\\.min\\.js"
       ],
       "depNameTemplate": "@cap.js/widget",
       "packageNameTemplate": "@cap.js/widget",
@@ -191,10 +192,11 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/^\\.env\\.example$/"
+        "/^\\.env\\.example$/",
+        "/^backend/app/core/config\\.py$/"
       ],
       "matchStrings": [
-        "CAPTCHA_WIDGET_WASM_URL=https://cdn\\.jsdelivr\\.net/npm/@cap\\.js/wasm@(?<currentValue>[^/\\s]+)/browser/cap_wasm_bg\\.wasm"
+        "CAPTCHA_WIDGET_WASM_URL(?:=|: str = \")https://cdn\\.jsdelivr\\.net/npm/@cap\\.js/wasm@(?<currentValue>[^/\\s]+)/browser/cap_wasm_bg\\.wasm"
       ],
       "depNameTemplate": "@cap.js/wasm",
       "packageNameTemplate": "@cap.js/wasm",

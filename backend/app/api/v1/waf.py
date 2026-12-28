@@ -424,7 +424,8 @@ async def verify_captcha(
     response.set_cookie(
         key="_cv",
         value=cookie_token,
-        max_age=max_age,
+        # With 0, browsers would drop it at once, and the next page would ask again.
+        max_age=max_age or None,
         httponly=True,
         samesite="lax",
     )

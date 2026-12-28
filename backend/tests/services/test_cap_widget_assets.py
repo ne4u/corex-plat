@@ -6,8 +6,11 @@ the installed Cap instance via the /_cap service proxy (Cap standalone >=1.0.9
 exposes /assets/widget.js and /assets/cap_wasm_bg.wasm).
 """
 
-from app.core.config import get_settings
-from app.services.captcha_providers import CapProvider, resolve_cap_widget_assets
+from pathlib import Path
+
+import pytest
+from app.core.config import Settings, get_settings
+from app.services.captcha_providers import CapInvisibleProvider, CapProvider, resolve_cap_widget_assets
 from app.services.settings import set_setting
 
 
@@ -58,6 +61,17 @@ def test_render_script_html_service_source(db):
     assert 'src="/_cap/assets/widget.js"' in html
     assert 'window.CAP_CUSTOM_WASM_URL = "/_cap/assets/cap_wasm_bg.wasm"' in html
     assert "cdn.jsdelivr" not in html
+
+
+@pytest.mark.parametrize("provider", [CapProvider(), CapInvisibleProvider()])
+def test_service_source_loads_nothing_from_a_cdn(db, provider):
+    set_setting(db, "cap_widget_source", "service")
+    html = provider.render_script_html(get_settings(), db)
+    assert 'window.CAP_CUSTOM_HASHWX_URL = "/_cap/assets/hashwx.wasm"' in html
+    assert "https://" not in html
+    # The widget of a CDN gets the module that belongs to it by itself.
+    set_setting(db, "cap_widget_source", "cdn")
+    assert "HASHWX" not in provider.render_script_html(get_settings(), db)
 
 
 def test_render_script_html_escapes_url_chars(db):
@@ -197,7 +211,7 @@ def test_cap_assets_endpoint_suggests_versioned_urls(client, monkeypatch):
     _patch_cap_api(
         monkeypatch,
         {
-            "/settings/assets": _FakeRes(
+            "/server/settings/assets": _FakeRes(
                 200,
                 {
                     "enabled": True,
@@ -206,7 +220,7 @@ def test_cap_assets_endpoint_suggests_versioned_urls(client, monkeypatch):
                     "builtWith": {"widget": "0.1.57", "wasm": "0.0.7"},
                 },
             ),
-            "/about": _FakeRes(200, {"ver": "4.0.15"}),
+            "/server/about": _FakeRes(200, {"ver": "4.0.15"}),
         },
     )
     _patch_probe(monkeypatch, 200)
@@ -227,10 +241,10 @@ def test_cap_assets_endpoint_falls_back_to_built_with(client, monkeypatch):
     _patch_cap_api(
         monkeypatch,
         {
-            "/settings/assets": _FakeRes(
+            "/server/settings/assets": _FakeRes(
                 200, {"enabled": False, "builtWith": {"widget": "0.1.60", "wasm": "0.0.9"}}
             ),
-            "/about": _FakeRes(404),
+            "/server/about": _FakeRes(404),
         },
     )
     _patch_probe(monkeypatch, 404)
@@ -266,7 +280,7 @@ def test_cap_assets_endpoint_no_info_at_all(client, monkeypatch):
 
 
 def test_cap_assets_endpoint_valkey_fallback(client, monkeypatch):
-    # cap-standalone has no /settings/assets, but both standalone and capd
+    # cap-standalone has no /server/settings/assets, but both standalone and capd
     # write asset:cache-config into the shared Valkey.
     import json as _json
 
@@ -455,3 +469,43 @@ def test_probe_unreachable_url(monkeypatch):
     r = asyncio.run(_probe_asset_url("widget", "https://down.test/cap.js", "/_cap"))
     assert r.checked and not r.ok
     assert r.error
+
+
+# ---------------------------------------------------------------------------
+# Files from before those that Cap goes with
+# ---------------------------------------------------------------------------
+
+
+def _cdn(name, version, path):
+    return f"https://cdn.jsdelivr.net/npm/@cap.js/{name}@{version}/{path}"
+
+
+@pytest.mark.parametrize(
+    ("settings", "outdated"),
+    [
+        ({"cap_widget_cdn_url": _cdn("widget", "0.1.57", "cap.min.js")}, True),
+        ({"cap_widget_wasm_url": _cdn("wasm", "0.0.7", "browser/cap_wasm_bg.wasm")}, True),
+        # 0.1.100 comes after 0.1.69
+        ({"cap_widget_cdn_url": _cdn("widget", "0.1.100", "cap.min.js")}, False),
+        ({"cap_widget_cdn_url": _cdn("widget", "latest", "cap.min.js")}, False),
+        ({"cap_widget_cdn_url": "https://static.example.com/cap.js"}, False),
+        ({"cap_widget_cdn_url": _cdn("widget", "0.1.57", "cap.min.js"), "cap_widget_source": "service"}, False),
+    ],
+)
+def test_cap_assets_endpoint_tells_when_the_page_loads_old_files(client, db, monkeypatch, settings, outdated):
+    # What fits, unless the case says otherwise.
+    set_setting(db, "cap_widget_cdn_url", _cdn("widget", "0.1.69", "cap.min.js"))
+    set_setting(db, "cap_widget_wasm_url", _cdn("wasm", "0.0.8", "browser/cap_wasm_bg.wasm"))
+    for key, value in settings.items():
+        set_setting(db, key, value)
+    _patch_cap_api(monkeypatch, {"/server/settings/assets": _FakeRes(200, {"widget": "0.1.69", "wasm": "0.0.8"})})
+    _patch_probe(monkeypatch, 404)
+    _patch_valkey(monkeypatch, {})
+    assert client.get("/api/v1/captcha/cap-assets").json()["outdated"] is outdated
+
+
+def test_the_built_in_urls_are_those_of_the_example_env():
+    """Without a line in .env, visitors would get an older widget, which cannot solve the puzzles of a new Cap."""
+    example = (Path(__file__).parents[3] / ".env.example").read_text()
+    for name in ("CAPTCHA_WIDGET_CDN_URL", "CAPTCHA_WIDGET_WASM_URL"):
+        assert f"{name}={Settings.model_fields[name].default}\n" in example

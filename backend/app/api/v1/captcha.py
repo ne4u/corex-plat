@@ -6,7 +6,8 @@ import json
 import logging
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -157,11 +158,18 @@ class CaptchaSettingsUpdate(BaseModel):
 
 class CapKeyCreate(BaseModel):
     name: str | None = None
+    # Not for Cap: challenges use the new key from now on.
+    use: bool = False
     instrumentation: bool | None = None
     blockAutomatedBrowsers: bool | None = None
     corsOrigins: list[str] | None = None
     rsw: bool | None = None
     rswT: int | None = Field(default=None, ge=10000, le=300000)
+
+
+class CapKeyUse(BaseModel):
+    # Needed when Cap cannot show the secret of the key. The old one stops working.
+    new_secret: bool = False
 
 
 class CapKeyConfigUpdate(BaseModel):
@@ -265,7 +273,7 @@ async def _get_cap_session() -> str:
     return bearer_value
 
 
-async def _cap_api_call(method: str, path: str, json_body: Any = None) -> Any:
+async def _cap_api_call(method: str, path: str, json_body: Any = None, timeout: float = 15) -> Any:
     """Make an authenticated API call to the Cap service."""
     token = await _get_cap_session()
     base_url = settings.CAPTCHA_SERVICE_URL.rstrip("/")
@@ -276,7 +284,7 @@ async def _cap_api_call(method: str, path: str, json_body: Any = None) -> Any:
             f"{base_url}{path}",
             json=json_body,
             headers=headers,
-            timeout=15,
+            timeout=timeout,
         )
     if res.status_code == 401:
         # Session expired — clear cache and retry once
@@ -290,7 +298,7 @@ async def _cap_api_call(method: str, path: str, json_body: Any = None) -> Any:
                 f"{base_url}{path}",
                 json=json_body,
                 headers=headers,
-                timeout=15,
+                timeout=timeout,
             )
     return res
 
@@ -311,9 +319,41 @@ def _cap_error(status_code: int, detail: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail=detail)
 
 
+async def _cap_json(method: str, path: str, json_body: Any = None, timeout: float = 15) -> Any:
+    """Answer of the Cap admin API, or an HTTPException that says why there is none."""
+    try:
+        res = await _cap_api_call(method, path, json_body=json_body, timeout=timeout)
+        if res.status_code != 200:
+            raise _cap_error(res.status_code, _cap_reason(res))
+        return res.json()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Cap service unreachable: {e}")
+
+
+def _cap_reason(res: Any) -> str:
+    """Cap answers errors with {"error": "..."}; anything else is shown as it is."""
+    try:
+        return str(res.json()["error"])
+    except Exception:
+        return res.text
+
+
 # ---------------------------------------------------------------------------
 # Settings endpoints
 # ---------------------------------------------------------------------------
+
+
+def _cap_key_in_use(db: Session) -> str | None:
+    """Site key that native challenges are made with."""
+    return get_setting(db, "cap_site_key") or settings.CAPTCHA_SITE_KEY
+
+
+def _use_cap_key(db: Session, site_key: str, secret: str) -> None:
+    """Both are saved, also where one came from the environment, so that they always belong together."""
+    set_setting(db, "cap_site_key", site_key)
+    set_setting(db, "cap_secret", secret)
 
 
 def _build_captcha_settings(db: Session) -> CaptchaSettings:
@@ -605,7 +645,7 @@ def get_challenge_events_route(
 
 
 class CapAssetsInfo(BaseModel):
-    # The installed Cap instance answered /settings/assets (capd only —
+    # The installed Cap instance answered /server/settings/assets (capd only —
     # older cap-standalone releases don't have it).
     available: bool = False
     cap_version: str | None = None  # capd version from /about
@@ -614,11 +654,26 @@ class CapAssetsInfo(BaseModel):
     wasm_version: str | None = None
     suggested_widget_url: str | None = None
     suggested_wasm_url: str | None = None
+    # The challenge page loads files from before those that Cap goes with. Visitors
+    # cannot solve anything then once Cap has a new kind of puzzle.
+    outdated: bool = False
     error: str | None = None
+
+
+_CDN_VERSION_RE = re.compile(r"^https://cdn\.jsdelivr\.net/npm/@cap\.js/(?:widget|wasm)@(\d+\.\d+\.\d+)/")
+
+
+def _is_older(url: str, version: str | None) -> bool:
+    """True when a jsDelivr URL has a version before the given one. Nothing is known about other addresses."""
+    match = _CDN_VERSION_RE.match(url or "")
+    if not match or not version or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        return False
+    return tuple(map(int, match[1].split("."))) < tuple(map(int, version.split(".")))
 
 
 @router.get("/captcha/cap-assets", response_model=CapAssetsInfo)
 async def get_cap_assets_info(
+    db: Session = Depends(get_db),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):
@@ -626,7 +681,7 @@ async def get_cap_assets_info(
     suggest version-matched CDN URLs.
 
     Detection chain (best source first):
-      1. capd admin API ``GET /settings/assets`` — configured + builtWith
+      1. capd admin API ``GET /server/settings/assets`` — configured + builtWith
          versions and the ``enabled`` flag. Older cap-standalone releases
          don't have this endpoint.
       2. Shared Valkey keys — both capd and cap-standalone write
@@ -650,7 +705,7 @@ async def get_cap_assets_info(
     # 1) capd admin API
     api_answered = False
     try:
-        res = await _cap_api_call("GET", "/settings/assets")
+        res = await _cap_api_call("GET", "/server/settings/assets")
         if res.status_code == 200:
             api_answered = True
             data = res.json() if res.content else {}
@@ -665,7 +720,7 @@ async def get_cap_assets_info(
 
     # Best-effort capd version for display (standalone also 404s /about).
     try:
-        about = await _cap_api_call("GET", "/about")
+        about = await _cap_api_call("GET", "/server/about")
         if about.status_code == 200:
             info.cap_version = (about.json() or {}).get("ver")
     except Exception:
@@ -674,12 +729,12 @@ async def get_cap_assets_info(
     # 2) Shared Valkey keys (works for capd AND cap-standalone since both
     # share REDIS_URL with this backend).
     try:
-        saved = cache_get("settings:assets")
-        if isinstance(saved, dict):
-            widget_ver = widget_ver or saved.get("widget")
-            wasm_ver = wasm_ver or saved.get("wasm")
+        stored = cache_get("settings:assets")
+        if isinstance(stored, dict):
+            widget_ver = widget_ver or stored.get("widget")
+            wasm_ver = wasm_ver or stored.get("wasm")
             if enabled is None:
-                enabled = bool(saved.get("enabled"))
+                enabled = bool(stored.get("enabled"))
         cache_cfg = cache_get("asset:cache-config")
         if isinstance(cache_cfg, dict):
             vers = cache_cfg.get("versions") or {}
@@ -710,6 +765,10 @@ async def get_cap_assets_info(
     info.widget_version = widget_ver
     info.wasm_version = wasm_ver
     info.available = api_answered or widget_ver is not None or probe_status is not None
+    saved = _build_captcha_settings(db)
+    info.outdated = saved.cap_widget_source != "service" and (
+        _is_older(saved.cap_widget_cdn_url, widget_ver) or _is_older(saved.cap_widget_wasm_url, wasm_ver)
+    )
     # Suggest version-matched CDN URLs; 'latest' is a valid jsDelivr
     # specifier when the exact version couldn't be detected.
     info.suggested_widget_url = (
@@ -723,6 +782,30 @@ async def get_cap_assets_info(
     elif probe_status == 404 and not widget_ver:
         info.error = None  # service reachable but asset server off — enabled=false covers it
     return info
+
+
+@router.post("/captcha/cap-assets/enable", response_model=CapAssetsInfo)
+async def enable_cap_assets(
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Make the installed Cap serve the widget files itself. Answers once it has downloaded them."""
+    await _cap_json("PUT", "/server/settings/assets", {"enabled": True})
+    # Cap gives each download 30 seconds.
+    answer = await _cap_json("POST", "/server/settings/assets/refresh", timeout=45)
+    problem = (answer.get("status") or {}).get("error")
+    if problem:
+        raise HTTPException(status_code=502, detail=f"Cap could not download the widget files: {problem}")
+    return await get_cap_assets_info(db=db, user=user)
+
+
+async def _fit_cap_widget(db: Session) -> None:
+    """Make the challenge page load files that can solve what Cap asks, if its own are too old for that."""
+    info = await get_cap_assets_info(db=db)
+    if info.outdated:
+        set_setting(db, "cap_widget_cdn_url", info.suggested_widget_url)
+        set_setting(db, "cap_widget_wasm_url", info.suggested_wasm_url)
 
 
 class CapAssetsValidateRequest(BaseModel):
@@ -820,33 +903,22 @@ async def list_cap_keys(
     _=Depends(rate_limit),
 ):
     """List all Cap site keys."""
-    try:
-        res = await _cap_api_call("GET", "/server/keys")
-        if res.status_code != 200:
-            raise _cap_error(res.status_code, res.text)
-        return res.json()
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Cap service unreachable: {e}")
+    return await _cap_json("GET", "/server/keys")
 
 
 @router.post("/captcha/keys")
 async def create_cap_key(
     body: CapKeyCreate,
+    db: Session = Depends(get_db),
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    """Create a new Cap site key."""
-    try:
-        res = await _cap_api_call("POST", "/server/keys", json_body=body.model_dump(exclude_none=True))
-        if res.status_code != 200:
-            raise _cap_error(res.status_code, res.text)
-        return res.json()
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Cap service unreachable: {e}")
+    """Create a new Cap site key, and with ``use`` make challenges use it."""
+    created = await _cap_json("POST", "/server/keys", body.model_dump(exclude_none=True, exclude={"use"}))
+    if body.use:
+        _use_cap_key(db, created["siteKey"], created["secretKey"])
+        await _fit_cap_widget(db)
+    return {**created, "in_use": body.use}
 
 
 @router.get("/captcha/keys/{site_key}")
@@ -857,15 +929,29 @@ async def get_cap_key(
     _=Depends(rate_limit),
 ):
     """Get Cap key details and stats."""
-    try:
-        res = await _cap_api_call("GET", f"/server/keys/{site_key}?chartDuration={chart_duration}")
-        if res.status_code != 200:
-            raise _cap_error(res.status_code, res.text)
-        return res.json()
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Cap service unreachable: {e}")
+    return await _cap_json("GET", f"/server/keys/{site_key}?chartDuration={chart_duration}")
+
+
+@router.post("/captcha/keys/{site_key}/use", response_model=CaptchaSettings)
+async def use_cap_key(
+    site_key: str,
+    body: CapKeyUse,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Make challenges use this Cap site key. Its secret comes from Cap, so nobody has to copy it.
+
+    Answers 409 when Cap cannot show the secret (it was made by an older version, or CAP_ADMIN_KEY has changed
+    since). ``new_secret`` replaces it then.
+    """
+    if body.new_secret:
+        answer = await _cap_json("POST", f"/server/keys/{site_key}/rotate-secret")
+    else:
+        answer = await _cap_json("GET", f"/server/keys/{site_key}/secret")
+    _use_cap_key(db, site_key, answer["secretKey"])
+    await _fit_cap_widget(db)
+    return _build_captcha_settings(db)
 
 
 @router.put("/captcha/keys/{site_key}/config")
@@ -876,50 +962,118 @@ async def update_cap_key_config(
     _=Depends(rate_limit),
 ):
     """Update Cap key configuration."""
-    try:
-        res = await _cap_api_call(
-            "PUT", f"/server/keys/{site_key}/config", json_body=body.model_dump(exclude_none=True)
-        )
-        if res.status_code != 200:
-            raise _cap_error(res.status_code, res.text)
-        return res.json()
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Cap service unreachable: {e}")
+    return await _cap_json("PUT", f"/server/keys/{site_key}/config", body.model_dump(exclude_none=True))
 
 
 @router.delete("/captcha/keys/{site_key}")
 async def delete_cap_key(
     site_key: str,
+    db: Session = Depends(get_db),
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    """Delete a Cap site key."""
-    try:
-        res = await _cap_api_call("DELETE", f"/server/keys/{site_key}")
-        if res.status_code != 200:
-            raise _cap_error(res.status_code, res.text)
-        return res.json()
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Cap service unreachable: {e}")
+    """Delete a Cap site key. Native challenges are not set up any more if they used it."""
+    answer = await _cap_json("DELETE", f"/server/keys/{site_key}")
+    if get_setting(db, "cap_site_key") == site_key:
+        set_setting(db, "cap_site_key", None)
+        set_setting(db, "cap_secret", None)
+    return answer
 
 
 @router.post("/captcha/keys/{site_key}/rotate-secret")
 async def rotate_cap_key_secret(
     site_key: str,
+    db: Session = Depends(get_db),
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    """Rotate the secret key for a Cap site key. Returns the new secret once."""
+    """Rotate the secret key for a Cap site key. Returns the new secret once.
+
+    Challenges that use the key go on with the new secret.
+    """
+    answer = await _cap_json("POST", f"/server/keys/{site_key}/rotate-secret")
+    in_use = _cap_key_in_use(db) == site_key
+    if in_use:
+        _use_cap_key(db, site_key, answer["secretKey"])
+    return {**answer, "in_use": in_use}
+
+
+# ---------------------------------------------------------------------------
+# Check of the keys
+# ---------------------------------------------------------------------------
+
+
+class CaptchaCheckRequest(BaseModel):
+    # What is in the form. An empty secret stands for the saved one.
+    provider: Literal["cap", "recaptcha", "turnstile"]
+    site_key: str | None = None
+    secret: str | None = None
+
+
+class CaptchaCheckResponse(BaseModel):
+    ok: bool
+    # siteKey, secret, wrongKey (Cap: the pair), wrongSecret, unreachable, unclear
+    reason: str | None = None
+    error: str | None = None
+
+
+_SITEVERIFY_URLS = {
+    "recaptcha": "https://www.google.com/recaptcha/api/siteverify",
+    "turnstile": "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+}
+
+
+@router.post("/captcha/check", response_model=CaptchaCheckResponse)
+async def check_captcha_keys(
+    body: CaptchaCheckRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Ask the provider whether it knows the keys.
+
+    A made-up token is verified with the secret. The provider looks at the secret first, so what it complains
+    about tells whether that is right. Google and Cloudflare cannot tell this way whether the site key is.
+    """
+    saved = _build_captcha_settings(db)
+    site_key = (body.site_key or "").strip() or getattr(saved, f"{body.provider}_site_key")
+    secret = (body.secret or "").strip() or get_setting(db, f"{body.provider}_secret") or _env_secret(body.provider)
+    if not site_key:
+        return CaptchaCheckResponse(ok=False, reason="siteKey")
+    if not secret:
+        return CaptchaCheckResponse(ok=False, reason="secret")
     try:
-        res = await _cap_api_call("POST", f"/server/keys/{site_key}/rotate-secret")
-        if res.status_code != 200:
-            raise _cap_error(res.status_code, res.text)
-        return res.json()
-    except HTTPException:
-        raise
+        async with httpx.AsyncClient() as client:
+            if body.provider == "cap":
+                res = await client.post(
+                    f"{settings.CAPTCHA_SERVICE_URL.rstrip('/')}/{quote(site_key, safe='')}/siteverify",
+                    json={"secret": secret, "response": f"{site_key}:corex:check"},
+                    timeout=10,
+                )
+            else:
+                res = await client.post(
+                    _SITEVERIFY_URLS[body.provider], data={"secret": secret, "response": "corex-check"}, timeout=10
+                )
+        answer = res.json()
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Cap service unreachable: {e}")
+        return CaptchaCheckResponse(ok=False, reason="unreachable", error=str(e) or type(e).__name__)
+    if body.provider == "cap":
+        problem = str(answer.get("error") or "")
+        if problem == "Token not found":
+            return CaptchaCheckResponse(ok=True)
+        wrong = problem == "Invalid site key or secret"
+        return CaptchaCheckResponse(ok=False, reason="wrongKey" if wrong else "unclear", error=problem or res.text[:200])
+    codes = answer.get("error-codes") or []
+    if "invalid-input-secret" in codes or "missing-input-secret" in codes:
+        return CaptchaCheckResponse(ok=False, reason="wrongSecret")
+    if "invalid-input-response" in codes or answer.get("success"):
+        return CaptchaCheckResponse(ok=True)
+    return CaptchaCheckResponse(ok=False, reason="unclear", error=", ".join(map(str, codes)) or res.text[:200])
+
+
+def _env_secret(provider: str) -> str | None:
+    return {
+        "cap": settings.CAPTCHA_SECRET,
+        "recaptcha": settings.RECAPTCHA_SECRET,
+        "turnstile": settings.TURNSTILE_SECRET,
+    }[provider]

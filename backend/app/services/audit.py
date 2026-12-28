@@ -171,6 +171,11 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("PUT", r"^/captcha/keys/[^/]+/config$"),
     ("DELETE", r"^/captcha/keys/[^/]+$"),
     ("POST", r"^/captcha/keys/[^/]+/rotate-secret$"),
+    # The key and its secret are read when a challenge is shown and checked
+    ("POST", r"^/captcha/keys/[^/]+/use$"),
+    ("POST", r"^/captcha/cap-assets/enable$"),
+    ("POST", r"^/captcha/check$"),
+    ("POST", r"^/captcha/validate-assets$"),
     # --- WAF operational / metadata (not config-generating) ---
     ("POST", r"^/waf/verify-captcha$"),
     ("POST", r"^/waf/rules/\d+/snapshot$"),
