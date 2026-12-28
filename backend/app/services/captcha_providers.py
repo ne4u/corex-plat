@@ -59,6 +59,7 @@ def compute_cv_binding_hash(ip: str, user_agent: str, ja4: str) -> str:
 # which strips the proxy prefix before forwarding.
 CAP_SERVICE_WIDGET_PATH = "assets/widget.js"
 CAP_SERVICE_WASM_PATH = "assets/cap_wasm_bg.wasm"
+CAP_SERVICE_HASHWX_PATH = "assets/hashwx.wasm"
 
 
 def resolve_cap_widget_assets(cfg: Any, db: Any = None) -> tuple[str, str]:
@@ -88,6 +89,20 @@ def resolve_cap_widget_assets(cfg: Any, db: Any = None) -> tuple[str, str]:
         cap_path = (getattr(cfg, "CAPTCHA_PROXY_PATH", "/_cap") or "/_cap").rstrip("/")
         return f"{cap_path}/{CAP_SERVICE_WIDGET_PATH}", f"{cap_path}/{CAP_SERVICE_WASM_PATH}"
     return widget_url, wasm_url
+
+
+def _wasm_script(wasm_url: str) -> str:
+    """Tell the widget where its WASM modules are.
+
+    There is a second module for the puzzles of newer Cap versions. The widget
+    would get it from a public CDN, also when Cap serves the files itself.
+    """
+    if not wasm_url:
+        return ""
+    urls = {"CAP_CUSTOM_WASM_URL": wasm_url}
+    if wasm_url.startswith("/") and wasm_url.endswith(f"/{CAP_SERVICE_WASM_PATH}"):
+        urls["CAP_CUSTOM_HASHWX_URL"] = wasm_url.removesuffix(CAP_SERVICE_WASM_PATH) + CAP_SERVICE_HASHWX_PATH
+    return "".join(f'<script>window.{name} = "{_html.escape(url)}";</script>\n  ' for name, url in urls.items())
 
 
 def _csp_origin(url: str) -> str | None:
@@ -166,11 +181,7 @@ class CapProvider(CaptchaProvider):
 
     def render_script_html(self, cfg: Any, db: Any = None) -> str:
         widget_url, wasm_url = resolve_cap_widget_assets(cfg, db)
-        wasm_line = (
-            f'<script>window.CAP_CUSTOM_WASM_URL = "{_html.escape(wasm_url)}";</script>\n  '
-            if wasm_url
-            else ""
-        )
+        wasm_line = _wasm_script(wasm_url)
         return (
             wasm_line
             + f'<script src="{_html.escape(widget_url)}" async defer></script>\n'
@@ -236,19 +247,16 @@ class CapProvider(CaptchaProvider):
         # challenge page reads it via _get_provider_site_key), then fall back to
         # the env var. A mismatch here causes the Cap service to reject tokens
         # because the siteverify URL contains the wrong site key.
-        site_key = ""
         try:
             from ..core.database import SessionLocal
-            from ..services.settings import get_setting as _gs
+            from ..services.settings import get_cap_keys
 
             _db = SessionLocal()
             try:
-                site_key = _gs(_db, "cap_site_key") or ""
+                site_key = get_cap_keys(_db)[0] or ""
             finally:
                 _db.close()
         except Exception:
-            pass
-        if not site_key:
             site_key = getattr(cfg, "CAPTCHA_SITE_KEY", None) or ""
         # Cap API expects POST /{siteKey}/siteverify with JSON body
         url = (
@@ -311,11 +319,7 @@ class CapInvisibleProvider(CapProvider):
 
     def render_script_html(self, cfg: Any, db: Any = None) -> str:
         widget_url, wasm_url = resolve_cap_widget_assets(cfg, db)
-        wasm_line = (
-            f'<script>window.CAP_CUSTOM_WASM_URL = "{_html.escape(wasm_url)}";</script>\n  '
-            if wasm_url
-            else ""
-        )
+        wasm_line = _wasm_script(wasm_url)
         return (
             wasm_line + "<script>\n"
             "  (function() {\n"

@@ -35,6 +35,22 @@ def set_setting(db: Session, key: str, value: str | None) -> Setting:
     return row
 
 
+# Site key of the environment that does not count any more, because the key in use was deleted.
+CAP_RETIRED_ENV_KEY = "cap_retired_env_key"
+
+
+def get_cap_keys(db: Session) -> tuple[str | None, str | None]:
+    """Return the site key and secret of native challenges: the saved ones, or else those of the environment.
+
+    The environment cannot be changed from here. So that a deleted key does not come back from there, its
+    site key is noted when that happens. Another key in the environment counts again.
+    """
+    env_key, env_secret = settings.CAPTCHA_SITE_KEY, settings.CAPTCHA_SECRET
+    if env_key and get_setting(db, CAP_RETIRED_ENV_KEY) == env_key:
+        env_key = env_secret = None
+    return get_setting(db, "cap_site_key") or env_key, get_setting(db, "cap_secret") or env_secret
+
+
 def list_settings(db: Session) -> list[Setting]:
     return db.query(Setting).all()
 

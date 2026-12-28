@@ -19,7 +19,7 @@ from ...models.models import *
 from ...schemas.settings import SettingCreate, SettingResponse
 from ...schemas.waf import *
 from ...services import vpatch
-from ...services.settings import get_setting, set_setting
+from ...services.settings import get_cap_keys, get_setting, set_setting
 from ...services.waf_directives import *
 from ..deps import get_current_user, get_db, rate_limit, rate_limit_by_ip, require_admin, require_write
 
@@ -408,7 +408,8 @@ async def verify_captcha(
     user_agent = request.headers.get("user-agent", "")
     ja4_fp = request.headers.get("x-ja4-fingerprint", "")
     binding_hash = compute_cv_binding_hash(client_ip, user_agent, ja4_fp)
-    # Valkey TTL must be > 0; if max_age is 0 (session cookie), use 1 hour
+    # Valkey TTL must be > 0. With 0, the cookie goes when the browser closes, and
+    # the token after 1 hour: browsers that restore their tabs keep such cookies.
     cv_ttl = max_age if max_age > 0 else 3600
     set_cv_token(cookie_token, binding_hash, ttl=cv_ttl)
     # Consume the challenge token so each issued challenge can mint exactly
@@ -424,7 +425,8 @@ async def verify_captcha(
     response.set_cookie(
         key="_cv",
         value=cookie_token,
-        max_age=max_age,
+        # With 0, browsers would drop it at once, and the next page would ask again.
+        max_age=max_age or None,
         httponly=True,
         samesite="lax",
     )
@@ -463,7 +465,7 @@ def _same_origin_redirect(url: str, request: Request) -> str:
 def _get_provider_site_key(db: Session, provider_name: str, cfg: Any) -> str | None:
     """Return the site key for the active provider (settings table > env var)."""
     if provider_name == "cap":
-        return get_setting(db, "cap_site_key") or cfg.CAPTCHA_SITE_KEY
+        return get_cap_keys(db)[0]
     elif provider_name == "recaptcha":
         return get_setting(db, "recaptcha_site_key") or cfg.RECAPTCHA_SITE_KEY
     elif provider_name == "turnstile":
@@ -474,7 +476,7 @@ def _get_provider_site_key(db: Session, provider_name: str, cfg: Any) -> str | N
 def _get_provider_secret(db: Session, provider_name: str, cfg: Any) -> str | None:
     """Return the secret for the active provider (settings table > env var)."""
     if provider_name == "cap":
-        return get_setting(db, "cap_secret") or cfg.CAPTCHA_SECRET
+        return get_cap_keys(db)[1]
     elif provider_name == "recaptcha":
         return get_setting(db, "recaptcha_secret") or cfg.RECAPTCHA_SECRET
     elif provider_name == "turnstile":

@@ -409,6 +409,7 @@ def test_is_config_change_captcha_keys():
     assert is_config_change("PUT", "/api/v1/captcha/keys/abc-site-key/config") is False
     assert is_config_change("DELETE", "/api/v1/captcha/keys/abc-site-key") is False
     assert is_config_change("POST", "/api/v1/captcha/keys/abc-site-key/rotate-secret") is False
+    assert is_config_change("POST", "/api/v1/captcha/keys/abc-site-key/use") is False
 
 
 def test_is_config_change_waf_operational():
@@ -622,6 +623,7 @@ class TestOldAuditQueue:
         ),
         ("/api/v1/users", {"username": "bob", "password": "s"}, {"username": "bob", "password": "***"}),
         ("/api/v1/captcha/settings", {"turnstile_secret": "s", "cap_secret": ""}, {"turnstile_secret": "***", "cap_secret": ""}),
+        ("/api/v1/captcha/check", {"provider": "cap", "secret": "s"}, {"provider": "cap", "secret": "***"}),
         ("/api/v1/crowdsec/settings", {"api_key": "s", "cti_api_key": None}, {"api_key": "***", "cti_api_key": None}),
         ("/api/v1/settings/maxmind/license-key", {"value": "s"}, {"value": "***"}),
         ("/api/v1/settings/haproxy_instances", {"value": "a=http://a,u,s"}, {"value": "***"}),
