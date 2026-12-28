@@ -1,6 +1,8 @@
+import ipaddress
 import os
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -11,15 +13,23 @@ from ..models.models import (
     WafRule,
 )
 from . import vpatch
+from .mcp_regex import validate_rust_compatible_regex
 
 settings = get_settings()
 
 
-def _safe_token(value: str | None) -> str:
+def _one_line(value: Any) -> str:
+    return " ".join(str(value if value is not None else "").splitlines()).strip()
+
+
+def _safe_token(value: Any) -> str:
     """Sanitize a value used as a SecLang config token."""
-    if not isinstance(value, str):
-        value = str(value) if value is not None else ""
-    return value.replace("\r", "").replace("\n", " ").replace('"', "'").strip()
+    return _one_line(value).replace('"', "'")
+
+
+def _comment(text: str) -> str:
+    # After a backslash, the next line would be part of the comment.
+    return "# " + _safe_token(text).rstrip("\\ ")
 
 
 def _escape_pattern(value: str) -> str:
@@ -27,38 +37,104 @@ def _escape_pattern(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def _scope_check_lines(primary: WafRule) -> list[str]:
-    """Generate a skipAfter block if the rule has path/method/content type filters."""
+def scope_path(value: str | None) -> str | None:
+    """What the addresses that a policy checks start with. None if that is not
+    a plain path: no address starts with a pattern, so the WAF would check
+    nothing at all."""
+    path = _safe_token(value).rstrip("*").lower()
+    if not re.fullmatch(r"/[^\s*^$()\[\]{}|\\'?#%]*", path) or "//" in path or {".", ".."} & set(path.split("/")):
+        return None
+    return path
+
+
+def scope_types(value: str | None) -> list[str]:
+    """What the content types that a policy checks start with. Empty for all,
+    also if one of them is not a content type."""
+    types = [t.strip().rstrip("*").lower() for t in _safe_token(value).split(",") if t.strip()]
+    return types if all(re.fullmatch(r"[a-z0-9.+-]+(/[a-z0-9.+-]*)?", t) for t in types) else []
+
+
+# Paths that not every application reads in the same way: /api/../x can be /x or
+# in /api, and //x/api is /api for those that take it for a URL. After the
+# decoding, so "%" is what was encoded twice. Not with ^ and $: for the engine,
+# they are also the start and end of a line, and a path can have some.
+_UNCLEAR_PATH = r"\A[^/]|[\\;%\x00-\x1f\x7f]|//|\.\."
+# /admin/posts/../login is a path that starts with /admin/posts, but the
+# application answers it as /login. Tomcat reads "..;" like "..", and others
+# leave out what comes after a "?" or a NUL that was encoded.
+_CLIMBING_PATH = r"[\\%]|(?:^|/)\.\.(?:[/;?#\x00-\x20]|$)"
+
+
+_CLEAR_TYPE = r"\A\s*[\w.+-]+/[\w.+-]+\s*(?:;|\z)"
+
+
+def _all_off(patched: bool) -> str:
+    """The action that takes a request out of the WAF. Virtual patches stay on,
+    if the listener has any: they are for holes that are known to be there."""
+    if not patched:
+        return "ctl:ruleEngine=Off"
+    return f"ctl:ruleRemoveById=1-{vpatch.RULE_ID_MIN - 1},ctl:ruleRemoveById={vpatch.RULE_ID_MAX + 1}-{2**32 - 1}"
+
+
+def _chain(start: str, links: list[tuple[str, str]], then: str) -> list[str]:
+    """A rule that does `then` if all of `links` match: each is what it
+    compares, and the transformations for that."""
     lines = []
-    checks = []
-    marker = "HAPROXY-WAF-SCOPE-END"
-
-    path = _safe_token(primary.path_pattern)
-    if path:
-        pat = _escape_pattern(path)
-        checks.append(f'SecRule REQUEST_URI "!@beginsWith {pat}" "id:990100,phase:1,pass,nolog,skipAfter:{marker}"')
-    ctypes = _safe_token(primary.content_types)
-    if ctypes:
-        ctypes_list = [c.strip() for c in ctypes.split(",") if c.strip()]
-        # Chain the content-type rules so the skip only happens when none of the
-        # allowed prefixes match.
-        for i, ct in enumerate(ctypes_list):
-            rule_id = 990102 + i
-            is_last = i == len(ctypes_list) - 1
-            if is_last:
-                checks.append(
-                    f'SecRule REQUEST_HEADERS:Content-Type "!@beginsWith {ct}" "id:{rule_id},phase:1,pass,nolog,skipAfter:{marker}"'
-                )
-            else:
-                checks.append(
-                    f'SecRule REQUEST_HEADERS:Content-Type "!@beginsWith {ct}" "id:{rule_id},phase:1,pass,nolog,chain"'
-                )
-
-    if checks:
-        lines.append("# Scope / context filters")
-        lines.extend(checks)
-        lines.append(f"SecMarker {marker}")
+    for i, (match, transformations) in enumerate(links):
+        actions = [start] if i == 0 else []
+        actions += [transformations, then if i == len(links) - 1 else "chain"]
+        lines.append(f'{"    " if i else ""}SecRule {match} "{",".join(a for a in actions if a)}"')
     return lines
+
+
+def _only_for(rules: list[WafRule], signatures: list[str], number: int) -> list[str]:
+    """Signatures that are skipped for paths that none of the policies they come
+    from is for. Those of other policies, and virtual patches, are not."""
+    paths = sorted({scope_path(r.path_pattern) or "/" for r in rules})
+    if "/" in paths or not signatures:
+        return signatures
+    # Compared as the application reads it, so /%61pi does not get past a policy
+    # for /api. Where that is not clear, the path is checked. /api/. is /api/, and
+    # the decoding makes a space of a "+".
+    links = [(f'REQUEST_FILENAME "!@rx {_escape_pattern(_UNCLEAR_PATH)}"', "t:none,t:urlDecodeUni")]
+    for path in (path.replace("+", " ") for path in paths):
+        others = [f"!@beginsWith {path}"] + ([f"!@streq {path[:-1]}"] if path.endswith("/") else [])
+        links += [(f'REQUEST_FILENAME "{o}"', "t:none,t:urlDecodeUni,t:normalizePath,t:lowercase") for o in others]
+    # After those of the virtual patches, so there is room for any number.
+    first, outside, end = vpatch.RULE_ID_MAX + 1 + number * 10, f"corex_outside_{number}", f"COREX-END-{number}"
+    return [
+        f"# Only for paths that start with {' or '.join(paths)}",
+        *_chain(f"id:{first},phase:1,pass,nolog", links, f"setvar:tx.{outside}=1"),
+        # A rule skips only those of its own phase.
+        *(
+            f'SecRule TX:{outside} "@eq 1" "id:{first + phase},phase:{phase},pass,nolog,skipAfter:{end}"'
+            for phase in range(1, 6)
+        ),
+        *signatures,
+        f'SecMarker "{end}"',
+    ]
+
+
+def _body_type_lines(rules: list[WafRule]) -> list[str]:
+    """Do not look at bodies of a type that no policy is for. All else is
+    checked whatever the type: it is the sender who says what it is. So are
+    bodies whose type is not clear, or close to one that is asked for: many
+    applications read application/x+json as JSON."""
+    types = [scope_types(r.content_types) for r in rules]
+    if not all(types):
+        return []
+    links = [
+        ('&REQUEST_HEADERS:Content-Type "@eq 1"', "t:none"),
+        (f'REQUEST_HEADERS:Content-Type "@rx {_escape_pattern(_CLEAR_TYPE)}"', "t:none"),
+    ]
+    families = {"application/json": "json", "text/json": "json", "application/xml": "xml", "text/xml": "xml"}
+    known = {families.get(t, "multipart/" if t.startswith("multipart/") else t) for some in types for t in some}
+    for content_type in sorted(known):
+        links.append((f'REQUEST_HEADERS:Content-Type "!@contains {content_type}"', "t:none,t:lowercase"))
+    return [
+        "# Only bodies of the types that a policy is for",
+        *_chain("id:990102,phase:1,pass,nolog", links, "ctl:requestBodyAccess=Off"),
+    ]
 
 
 # Content types of the responses whose body the CRS reads, as in
@@ -74,12 +150,109 @@ _OP_MAP = {
     "startsWith": "@beginsWith",
     "gt": "@gt",
     "lt": "@lt",
+    "ipMatch": "@ipMatch",
 }
+
+# What the engine knows before it has read the body. An exception that looks at
+# anything else is also checked after that, before the signatures for the body.
+_HEADER_VARIABLES = frozenset({
+    "ARGS_GET", "ARGS_GET_NAMES", "QUERY_STRING", "REMOTE_ADDR", "REMOTE_PORT", "REQUEST_BASENAME",
+    "REQUEST_COOKIES", "REQUEST_COOKIES_NAMES", "REQUEST_FILENAME", "REQUEST_HEADERS", "REQUEST_HEADERS_NAMES",
+    "REQUEST_LINE", "REQUEST_METHOD", "REQUEST_PROTOCOL", "REQUEST_URI", "REQUEST_URI_RAW", "SERVER_ADDR",
+    "SERVER_NAME", "SERVER_PORT", "TIME_HOUR", "TIME_WDAY", "TX", "UNIQUE_ID",
+})
+_BODY_VARIABLES = frozenset({
+    "ARGS", "ARGS_COMBINED_SIZE", "ARGS_NAMES", "ARGS_POST", "ARGS_POST_NAMES", "FILES", "FILES_COMBINED_SIZE",
+    "FILES_NAMES", "FILES_SIZES", "MULTIPART_FILENAME", "MULTIPART_NAME", "MULTIPART_PART_HEADERS",
+    "MULTIPART_STRICT_ERROR", "REQBODY_ERROR", "REQBODY_PROCESSOR", "REQUEST_BODY", "REQUEST_BODY_LENGTH", "XML",
+})
+_PATH_VARIABLES = frozenset({"REQUEST_BASENAME", "REQUEST_FILENAME", "REQUEST_LINE", "REQUEST_URI", "REQUEST_URI_RAW"})
+# These come with the answer, so an exception cannot depend on them.
+_RESPONSE_VARIABLES = frozenset({
+    "RESPONSE_BODY", "RESPONSE_CONTENT_LENGTH", "RESPONSE_CONTENT_TYPE", "RESPONSE_HEADERS",
+    "RESPONSE_HEADERS_NAMES", "RESPONSE_STATUS",
+})
+_NAMED_RE = re.compile(r"(&?)([A-Z_]+)(?::(/[^\s\"',;|#]+/|[^\s\"',;|#\\]+))?")
+
+
+def _variable(value: str) -> str:
+    """The engine takes the names of variables in any case."""
+    name, colon, rest = value.partition(":")
+    known = name.upper() in _HEADER_VARIABLES | _BODY_VARIABLES | _RESPONSE_VARIABLES
+    return name.upper() + colon + rest if known else value
+
+
+def _condition_variables(value: str) -> list[str]:
+    """What a condition looks at. Empty if the engine cannot read that from a request."""
+    variables = [_variable(v.strip()) for v in value.split("|")]
+    known = _HEADER_VARIABLES | _BODY_VARIABLES
+    return variables if all((m := _NAMED_RE.fullmatch(v)) and m[2] in known for v in variables) else []
+
+
+def _variable_name(value: str) -> str:
+    return value.lstrip("&").partition(":")[0]
+
+
+def _is_target(value: str) -> bool:
+    match = _NAMED_RE.fullmatch(value)
+    return bool(match) and not match[1] and match[2] in _HEADER_VARIABLES | _BODY_VARIABLES | _RESPONSE_VARIABLES
+
+
+def _name_pattern(target: str) -> str | None:
+    """The pattern for the names in ARGS:/^utm_/. In XML it is a place."""
+    zone, _, name = target.partition(":")
+    return name[1:-1] if zone != "XML" and len(name) > 2 and name[0] == name[-1] == "/" else None
+
+
+def _network(value: str) -> str | None:
+    """As the engine takes it. It knows neither 10.0.0.0/0.255.255.255 nor fe80::1%eth0."""
+    value = value.strip()
+    try:
+        network = ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return None
+    return None if "%" in value else str(network) if "/" in value else value
+
+
+def _rule_id(value: str) -> str | None:
+    """An ID or a range of them, as the engine compares it."""
+    match = re.fullmatch(r"([0-9]{1,10})(?:-([0-9]{1,10}))?", value)
+    if not match or int(match[1]) > int(match[2] or match[1]):
+        return None
+    return "-".join(str(int(part)) for part in match.groups() if part)
+
+
+# What a signature can be told to do instead. The engine takes others, too, and
+# then ignores them.
+_TEXT = r"(?:'[^'\"\\]+'|[^\s',\"\\#]+)"
+_FATE_RE = re.compile(rf"pass|deny|drop|allow(?::(?:phase|request))?|redirect:{_TEXT}", re.IGNORECASE)
+_DETAIL_RE = re.compile(
+    r"block|status:[1-5]\d\d|severity:'?(?:[0-7]|EMERGENCY|ALERT|CRITICAL|ERROR|WARNING|NOTICE|INFO|DEBUG)'?"
+    rf"|(?:no)?(?:audit)?log|capture|(?:msg|logdata|tag|setvar|ctl|t):{_TEXT}",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _action_problem(text: str) -> str | None:
+    actions = [a.strip() for a in re.split(r",(?=(?:[^']*'[^']*')*[^']*$)", text)]
+    fates = [a for a in actions if _FATE_RE.fullmatch(a)]
+    unknown = next((a for a in actions if a not in fates and not _DETAIL_RE.fullmatch(a)), None)
+    if unknown is not None:
+        return f"“{unknown}” is nothing that a signature can do. Use for example “pass” or “deny”"
+    # The engine forgets what the signature did before, so it would not block.
+    return None if fates else "Say what becomes of the request, too: for example “deny,status:403”"
 
 
 def _seclang_op(op: str | None) -> str:
     """Map a matcher/condition operator name to a SecLang @operator."""
     return _OP_MAP.get(_safe_token(op), "@streq")
+
+
+def _compare(op: str | None, value: str | None) -> str:
+    text = _one_line(value)
+    if _safe_token(op) == "ipMatch":
+        text = ",".join(_network(v) or "" for v in text.split(","))
+    return f"{_seclang_op(op)} {_escape_pattern(text)}"
 
 
 def _split_multi(value: str | None) -> list[str]:
@@ -123,43 +296,121 @@ def _split_msgs(value: str | None) -> list[str]:
 def _exception_targets(zone: str | None, variable: str | None) -> list[str]:
     """Build exclusion target list ("ZONE:variable") from multi-zone + variable."""
     zones = _split_multi(zone)
-    var = _safe_token(variable)
-    if zones:
-        return [f"{z}:{var}" if var else z for z in zones]
-    return [var] if var else []
+    names = _split_multi(variable)
+    if zones and names:
+        return [_variable(f"{z}:{name}") for z in zones for name in names]
+    return [_variable(v) for v in zones or names]
 
 
-def _exception_ctl_actions(
-    action: str,
-    rule_ids: list[str],
-    rule_tags: list[str],
-    rule_msgs: list[str],
-    targets: list[str],
-) -> list[str]:
-    """Build the ctl: action strings for a conditional exception.
+def _regex_problem(op: str, pattern: str) -> str | None:
+    # The engine loads one that it cannot read, but it never matches.
+    return validate_rust_compatible_regex(pattern)[0] if op == "regex" else None
 
-    Returns one ctl action per selector value (and per target for target
-    exclusions), so a multi-value exception removes/excludes every selected
-    rule and zone.
+
+def exception_problem(ex: Any) -> str | None:
+    """Why an exception is not used: it would do nothing, do more than it says,
+    or keep the agent from loading the config."""
+    action = _safe_token(ex.action) or "remove"
+    ids, tags, msgs = _split_multi(ex.rule_id), _split_multi(ex.rule_tag), _split_msgs(ex.rule_msg)
+    targets = _exception_targets(ex.zone, ex.variable)
+    condition, value = _safe_token(ex.condition_variable), _one_line(ex.condition_value)
+    update_action, update_target = _safe_token(ex.update_action), _variable(_safe_token(ex.update_target))
+    matched = action == "allow" and bool(_one_line(ex.value))
+    ranges = any("-" in i for i in ids)
+
+    if action not in ("remove", "allow", "comment", "update"):
+        return f"“{action}” is nothing that an exception can do"
+    for i in ids:
+        if not _rule_id(i):
+            return f"“{i}” is not a signature ID. Use a number, or a range such as 942100-942199"
+    for tag in tags:
+        if re.search(r"['\";#%\\]", tag):
+            return f"“{tag}” is not a category"
+    for msg in msgs:
+        if msg.endswith("\\"):
+            return "The message of a signature cannot end with “\\”"
+    if bool(condition) != bool(value):
+        return "A condition needs both the part of the request and a value to compare it with"
+    variables = _condition_variables(condition) if condition else []
+    if condition and not variables:
+        return f"The WAF cannot read “{condition}” from a request"
+    if not (ids or tags or msgs) and (action not in ("remove", "comment") or not condition):
+        return "Choose the signatures that the exception is for"
+
+    if action == "comment" and not (ids or (tags and condition)):
+        # It has never done more. "remove" does.
+        return "An exception of the old kind “comment” only turns off signatures chosen by their ID"
+    if action == "allow" and not targets:
+        return "Choose the part of the request that is not checked"
+    if action == "update":
+        if not update_action:
+            return "Say what the signatures do instead"
+        if problem := _action_problem(update_action):
+            return problem
+        if condition:
+            return "What a signature does can only be changed for all requests"
+        if tags or msgs or ranges:
+            return "What a signature does can only be changed by its ID"
+        targets = [update_target] if update_target else []
+    if action in ("allow", "update"):
+        for target in targets:
+            if "|" in target:
+                return f"“{target}” cannot have a “|” in it. Enter each name"
+            if not _is_target(target):
+                return f"The WAF does not know a part of the request called “{target}”"
+            if (pattern := _name_pattern(target)) is not None:
+                if problem := _regex_problem("regex", pattern):
+                    return problem
+                if condition or matched:
+                    return "A pattern for names only works for every request, whatever the content. Enter each name"
+
+    if condition or matched:
+        if msgs:
+            return "Signatures chosen by message can only be turned off for all requests. Choose them by ID"
+        if ranges and action == "allow":
+            return "A range of IDs does not work together with a condition. Enter each ID"
+    operator = _safe_token(ex.condition_operator)
+    compared = [(operator, value)] if condition else []
+    if matched:
+        compared.append((_safe_token(ex.matcher), _one_line(ex.value)))
+    if any("%{" in text for text in (*targets, *variables, *(text for _, text in compared))):
+        # It would compare with what the request has there, or with nothing.
+        return "The WAF replaces “%{…}” with something else. Use a value without it"
+    for variable in variables:
+        if (pattern := _name_pattern(variable)) is not None and (problem := _regex_problem("regex", pattern)):
+            return problem
+    for op, text in compared:
+        if op in ("gt", "lt") and not re.fullmatch(r"-?[0-9]{1,15}", text):
+            return f"“{text}” is not a whole number"
+        if op == "ipMatch" and (unknown := next((v for v in text.split(",") if not _network(v)), None)) is not None:
+            return f"“{unknown.strip()}” is not an IP address or network"
+        if problem := _regex_problem(op, text):
+            return problem
+    path = value.partition("?")[0] if variables == ["REQUEST_URI"] else value
+    if (
+        variables in (["REQUEST_FILENAME"], ["REQUEST_URI"])
+        and operator in ("", "equals", "startsWith")
+        and (not path.startswith("/") or re.search(_CLIMBING_PATH, path))
+    ):
+        # It is compared with the decoded path, and climbing ones never match.
+        return "The path has to start with /, without “%”, “\\” and “..”. Write “/my page”, not “/my%20page”"
+    return None
+
+
+def _exception_ctl_actions(action: str, rule_ids: list[str], rule_tags: list[str], targets: list[str]) -> list[str]:
+    """Build the ctl: actions of a conditional exception.
+
+    There are none for messages: the engine has no ctl that takes one.
     """
-    selectors = [("Id", v) for v in rule_ids] + [("Tag", v) for v in rule_tags] + [("Msg", v) for v in rule_msgs]
-    if action == "remove":
-        if selectors:
-            return [f"ctl:ruleRemoveBy{k}={v}" for k, v in selectors]
-        # No specific rule target: disable the entire rule engine for the
-        # remainder of this transaction. This is the "bypass all rules" case
-        # (e.g. skip the WAF entirely when REQUEST_URI contains a given path).
-        # Without this, a "remove" exception with no rule_id/tag/msg was
-        # silently dropped and never reached the generated config.
-        return ["ctl:ruleEngine=Off"]
-    elif action == "allow" and targets:
-        return [f"ctl:ruleRemoveTargetBy{k}={v};{t}" for k, v in selectors for t in targets]
-    elif action == "comment":
+    selectors = [("Id", v) for v in rule_ids] + [("Tag", v) for v in rule_tags]
+    if action in ("remove", "comment"):
         return [f"ctl:ruleRemoveBy{k}={v}" for k, v in selectors]
+    if action == "allow":
+        return [f"ctl:ruleRemoveTargetBy{k}={v};{t}" for k, v in selectors for t in targets]
     return []
 
 
-def _exception_lines(exceptions: list[WafException]) -> tuple[list[str], list[str]]:
+def _exception_lines(exceptions: list[WafException], patched: bool = False) -> tuple[list[str], list[str]]:
     """Split exception directives into conditional and unconditional groups.
 
     Returns ``(conditional_lines, unconditional_lines)``.
@@ -176,115 +427,79 @@ def _exception_lines(exceptions: list[WafException]) -> tuple[list[str], list[st
     alter rules regardless of when they execute, so they can stay after the
     includes (matching the CRS convention where ``crs-setup.conf`` removals
     appear before the rules, and post-include removals also work).
+
+    An exception for a path is not for requests that climb out of it, as in
+    ``/path/../other``: anybody could get past the signatures with that.
+
+    Those with a problem are left out: with some of them, the agent would
+    refuse the whole config. The API takes none, but old ones can be there.
     """
     conditional: list[str] = []
     unconditional: list[str] = []
+    ex_id = 0
 
     for ex in exceptions:
+        if exception_problem(ex):
+            continue
         action = _safe_token(ex.action) or "remove"
         # rule_id/rule_tag/zone may hold comma- or space-separated lists;
         # rule_msg only splits on commas (messages legitimately contain spaces).
-        rule_ids = _split_multi(ex.rule_id)
+        rule_ids = [i for v in _split_multi(ex.rule_id) if (i := _rule_id(v))]
         rule_tags = _split_multi(ex.rule_tag)
         rule_msgs = _split_msgs(ex.rule_msg)
-        variable = _safe_token(ex.variable)
-        update_action = _safe_token(ex.update_action)
-        update_target = _safe_token(ex.update_target)
-        matcher = _safe_token(ex.matcher)
-        value = _safe_token(ex.value)
-        cond_var = _safe_token(ex.condition_variable)
-        cond_op = _safe_token(ex.condition_operator)
-        cond_val = _safe_token(ex.condition_value)
-        first_selector = (rule_ids or rule_tags or rule_msgs or [""])[0]
+        targets = _exception_targets(ex.zone, ex.variable)
+        condition = _safe_token(ex.condition_variable)
+        content = _one_line(ex.value) if action == "allow" else ""
 
-        targets = _exception_targets(ex.zone, variable)
-        has_condition = bool(cond_var and cond_val)
-        has_matcher = bool(matcher and value and targets and action == "allow")
-
-        # Each emitted conditional SecRule gets its own rule id, spaced per
-        # exception so multi-value expansions can't collide with the next
-        # exception's ids. ex.id is None for unsaved (preview) exceptions.
-        id_base = 990200 + (ex.id or 0) * 100
-        id_seq = 0
-
-        # --- Conditional exceptions (condition_variable + condition_value) ---
-        # Use ctl:ruleRemoveById / ctl:ruleRemoveTargetById as SecRule actions
-        # so the exception only applies when the condition matches.
-        if has_condition:
-            cond_operator = _seclang_op(cond_op)
-            cond_pattern = _escape_pattern(cond_val)
-            if has_matcher:
-                # Chain condition + matcher: only exclude when both match.
-                # Emit one chained pair per target so each selected zone is
-                # checked against the matcher independently.
-                matcher_op = _seclang_op(matcher)
-                matcher_pattern = _escape_pattern(value)
+        if condition or content:
+            variables: list[str] = []
+            links: list[tuple[str, str]] = []
+            if condition:
+                variables = _condition_variables(condition)
+                compare = _compare(ex.condition_operator, ex.condition_value)
+                links.append((f'{"|".join(variables)} "{compare}"', ""))
+            if set(map(_variable_name, variables)) & _PATH_VARIABLES:
+                links.append((f'REQUEST_FILENAME "!@rx {_escape_pattern(_CLIMBING_PATH)}"', "t:none,t:urlDecodeUni"))
+            # Each pair is what the request has to match, and what is off then.
+            cases: list[tuple[list[tuple[str, str]], list[str], list[str]]] = []
+            if content:
+                # Checked for each target on its own.
                 for target in targets:
-                    for ctl in _exception_ctl_actions("allow", rule_ids, rule_tags, rule_msgs, [target]):
-                        ex_id = id_base + id_seq
-                        id_seq += 1
-                        conditional.append(
-                            f'SecRule {cond_var} "{cond_operator} {cond_pattern}" "id:{ex_id},phase:1,pass,nolog,chain"'
-                        )
-                        conditional.append(f'    SecRule {target} "{matcher_op} {matcher_pattern}" "{ctl}"')
+                    link = (f'{target} "{_compare(ex.matcher, content)}"', "")
+                    ctls = _exception_ctl_actions(action, rule_ids, rule_tags, [target])
+                    cases.append(([*links, link], [*variables, target], ctls))
+            elif not (rule_ids or rule_tags):
+                # Without a selector it is for all rules: skip the WAF.
+                cases.append((links, variables, [_all_off(patched)]))
             else:
-                for ctl in _exception_ctl_actions(action, rule_ids, rule_tags, rule_msgs, targets):
-                    ex_id = id_base + id_seq
-                    id_seq += 1
-                    conditional.append(
-                        f'SecRule {cond_var} "{cond_operator} {cond_pattern}" "id:{ex_id},phase:1,pass,nolog,{ctl}"'
-                    )
-            if action == "comment":
-                conditional.append(f"# Exception '{_safe_token(ex.name)}': conditional {action} for {first_selector}")
-            continue
+                cases.append((links, variables, _exception_ctl_actions(action, rule_ids, rule_tags, targets)))
 
-        # --- Matcher-only exceptions (matcher + value, no condition) ---
-        # Exclude a variable from a rule only when the variable content matches.
-        if has_matcher:
-            matcher_op = _seclang_op(matcher)
-            matcher_pattern = _escape_pattern(value)
-            for target in targets:
-                for ctl in _exception_ctl_actions("allow", rule_ids, rule_tags, rule_msgs, [target]):
-                    ex_id = id_base + id_seq
-                    id_seq += 1
-                    conditional.append(
-                        f'SecRule {target} "{matcher_op} {matcher_pattern}" "id:{ex_id},phase:1,pass,nolog,{ctl}"'
-                    )
+            # Each has room for 100 ids, but can need more. ex.id is None for
+            # unsaved (preview) exceptions.
+            ex_id = max(ex_id, 990200 + (ex.id or 0) * 100)
+            for matches, reads, ctls in cases:
+                reads_body = any(_variable_name(v) not in _HEADER_VARIABLES for v in reads)
+                for phase in (1, 2) if reads_body else (1,):
+                    conditional += _chain(f"id:{ex_id},phase:{phase},pass,nolog", matches, ",".join(ctls))
+                    ex_id += 1
             continue
 
         # --- Unconditional exceptions (no condition, no matcher) ---
-        for rule_id in rule_ids:
-            if action == "remove":
-                unconditional.append(f"SecRuleRemoveById {rule_id}")
-            elif action == "comment":
-                unconditional.append(f"# Exception '{_safe_token(ex.name)}': disabled rule {rule_id}")
-                unconditional.append(f"SecRuleRemoveById {rule_id}")
-            elif action == "allow" and targets:
-                for target in targets:
-                    unconditional.append(f"SecRuleUpdateTargetById {rule_id} !{target}")
-            elif action == "update" and update_target and update_action:
-                unconditional.append(f'SecRuleUpdateActionById {rule_id} "{update_action}"')
-                unconditional.append(f"SecRuleUpdateTargetById {rule_id} !{update_target}")
-
-        for rule_tag in rule_tags:
-            if action == "remove":
-                unconditional.append(f"SecRuleRemoveByTag {rule_tag}")
-            elif action == "allow" and targets:
-                for target in targets:
-                    unconditional.append(f"SecRuleUpdateTargetByTag {rule_tag} !{target}")
-            elif action == "update" and update_target and update_action:
-                unconditional.append(f'SecRuleUpdateActionByTag {rule_tag} "{update_action}"')
-                unconditional.append(f"SecRuleUpdateTargetByTag {rule_tag} !{update_target}")
-
-        for rule_msg in rule_msgs:
-            if action == "remove":
-                unconditional.append(f"SecRuleRemoveByMsg {rule_msg}")
-            elif action == "allow" and targets:
-                for target in targets:
-                    unconditional.append(f"SecRuleUpdateTargetByMsg {rule_msg} !{target}")
-            elif action == "update" and update_target and update_action:
-                unconditional.append(f'SecRuleUpdateActionByMsg {rule_msg} "{update_action}"')
-                unconditional.append(f"SecRuleUpdateTargetByMsg {rule_msg} !{update_target}")
+        if action == "comment":
+            unconditional.append(_comment(f"Exception '{_safe_token(ex.name)}'"))
+            # It never did anything for the others.
+            rule_tags = rule_msgs = []
+        if action == "update":
+            targets = [_variable(t)] if (t := _safe_token(ex.update_target)) else []
+        selectors = [("Id", i) for i in rule_ids] + [("Tag", t) for t in rule_tags]
+        selectors += [("Msg", f'"{m}"') for m in rule_msgs]
+        for kind, selector in selectors:
+            if action in ("remove", "comment"):
+                unconditional.append(f"SecRuleRemoveBy{kind} {selector}")
+                continue
+            if action == "update":
+                unconditional.append(f'SecRuleUpdateActionById {selector} "{_safe_token(ex.update_action)}"')
+            unconditional.extend(f"SecRuleUpdateTargetBy{kind} {selector} !{target}" for target in targets)
 
     return conditional, unconditional
 
@@ -326,8 +541,10 @@ def _app_directives(
     inbound = int(primary.inbound_anomaly_threshold or 5)
     outbound = int(primary.outbound_anomaly_threshold or 4)
 
+    # CRS 3 reads the first of these variables, CRS 4 the others.
+    levels = ("paranoia_level", "blocking_paranoia_level", "detection_paranoia_level")
     lines = [
-        f'SecAction "id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level={paranoia}"',
+        f'SecAction "id:900001,phase:1,nolog,pass,{",".join(f"setvar:tx.{v}={paranoia}" for v in levels)}"',
         f'SecAction "id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold={inbound}"',
         f'SecAction "id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold={outbound}"',
     ]
@@ -342,23 +559,28 @@ def _app_directives(
             if m and m not in allowed_methods:
                 allowed_methods.append(m)
     if len(allowed_methods) > 4:
-        lines.append(
-            f"SecAction \"id:990110,phase:1,nolog,pass,"
-            f"setvar:'tx.allowed_methods={' '.join(allowed_methods)}'\""
-        )
+        # Newer versions of the CRS look for "|PUT|", older ones for "PUT".
+        listed = " ".join(f"|{m}|" for m in allowed_methods)
+        lines.append(f"SecAction \"id:990110,phase:1,nolog,pass,setvar:'tx.allowed_methods={listed}'\"")
 
     # Rule set version / plugin metadata
     for r in rules:
         if r.rule_set_version:
-            lines.append(f"# Rule set {r.rule_set} version {r.rule_set_version}")
+            lines.append(_comment(f"Rule set {r.rule_set} version {r.rule_set_version}"))
         plugins = r.rule_set_plugins or []
         if plugins:
-            lines.append(f"# Plugins: {','.join(str(p) for p in plugins)}")
+            lines.append(_comment(f"Plugins: {','.join(str(p) for p in plugins)}"))
 
-    # Scope checks must appear before the rules they should skip
-    scope = _scope_check_lines(primary)
-    if scope:
-        lines.extend(scope)
+    patches: list[str] = []
+    if engine != "Off":
+        if vpatch_states is None:
+            vpatch_states = vpatch.load_states(db)
+        patches = vpatch.directive_lines(vpatch_states, listener_id)
+
+    # The engine reads a body for all signatures or for none. Virtual patches are
+    # for holes that are known to be there, whatever type the sender names.
+    if not vpatch.reads_bodies(patches):
+        lines.extend(_body_type_lines(rules))
 
     rate = _rate_limit_lines(primary)
     if rate:
@@ -369,23 +591,20 @@ def _app_directives(
     # the CRS Include directives. Otherwise CRS rules (and the blocking
     # meta-rules 949110/959100) have already fired by the time the ctl takes
     # effect, and the exception silently does nothing.
-    conditional_exceptions, unconditional_exceptions = _exception_lines(exceptions)
+    conditional_exceptions, unconditional_exceptions = _exception_lines(exceptions, bool(patches))
     if conditional_exceptions:
         lines.append("# Conditional exceptions (must precede rule set includes)")
         lines.extend(conditional_exceptions)
 
-    if engine != "Off":
-        if vpatch_states is None:
-            vpatch_states = vpatch.load_states(db)
-        lines.extend(vpatch.directive_lines(vpatch_states, listener_id))
+    lines.extend(patches)
 
-    # CRS lives on the shared volume once downloaded (WAF > Signatures).
+    # CRS lives on the shared volume once downloaded (WAF Signatures > OWASP CRS).
     # zentinel-modsec has no @-prefixed embedded aliases like coraza-spoa's
     # image did, so the coraza.conf-recommended body-access directives are
     # emitted inline and a missing download degrades to a comment rather
     # than an Include that fails the whole profile load.
-    rule_sets = {r.rule_set for r in rules}
-    if rule_sets & {"coraza", "owasp-crs", "crs"}:
+    with_crs = [r for r in rules if r.rule_set in ("coraza", "owasp-crs", "crs")]
+    if with_crs:
         from .crs_downloader import _agent_crs_path, _crs_dir, get_active_crs_version
 
         lines.extend(["SecRequestBodyAccess On", "SecResponseBodyAccess On"])
@@ -394,21 +613,21 @@ def _app_directives(
         if active_crs and os.path.exists(_crs_dir(active_crs)):
             crs_path = _agent_crs_path(active_crs)
             lines.append(f"Include {crs_path}/crs-setup.conf.example")
-            lines.append(f"Include {crs_path}/rules/*.conf")
+            lines.extend(_only_for(with_crs, [f"Include {crs_path}/rules/*.conf"], 0))
         else:
-            lines.append("# OWASP CRS rule set selected but not installed — download a version under WAF > Signatures")
+            lines.append("# OWASP CRS rule set selected but not installed — download a version under WAF Signatures > OWASP CRS")
 
     # Remote rule sets: Include downloaded .conf files from the shared volume.
     from .rule_set_downloader import _agent_include_path, _rule_file_path
 
-    for r in rules:
+    for i, r in enumerate(rules, 1):
         if r.rule_set == "remote" and r.rule_set_url:
             abs_path = _rule_file_path(r.name)
             if os.path.exists(abs_path):
                 agent_path = _agent_include_path(r.name)
-                lines.append(f"Include {agent_path}")
+                lines.extend(_only_for([r], [f"Include {agent_path}"], 2 * i))
             else:
-                lines.append(f"# Remote rule set '{r.name}' not yet downloaded from {r.rule_set_url}")
+                lines.append(_comment(f"Remote rule set '{r.name}' not yet downloaded from {r.rule_set_url}"))
 
     # Unconditional exceptions (config-time SecRuleRemove*/SecRuleUpdate*
     # directives) are emitted after the includes. These work regardless of
@@ -419,8 +638,10 @@ def _app_directives(
 
     # Custom rules from all enabled rules, as they were written: `"` around an
     # action list and `'` around a message in it mean different things.
-    for r in rules:
-        lines.extend(line.strip() for line in (r.sec_rules or "").splitlines() if line.strip())
+    for i, r in enumerate(rules, 1):
+        # A backslash at the very end would take the next line in as well.
+        own = (r.sec_rules or "").rstrip("\\ \t\r\n")
+        lines.extend(_only_for([r], [line.strip() for line in own.splitlines() if line.strip()], 2 * i + 1))
 
     # Set the rule engine last so it overrides the DetectionOnly default in
     # the engine defaults. CRS ships with crs-setup.conf which uses pass
@@ -537,8 +758,14 @@ INSPECTED_BODY_MAX = 1024 * 1024
 
 def allows_large_bodies(rules: list[WafRule]) -> bool:
     """Whether a longer body gets through once its start was checked. As for
-    Fail Open, the first rule that covers a listener decides."""
-    return bool(rules and rules[0].allow_large_bodies)
+    Fail Open, the first rule that covers a listener decides. One that only
+    detects refuses nothing, so neither does it refuse uploads. Whatever else
+    needs the whole body still does."""
+    if not rules:
+        return False
+    first = rules[0]
+    blocks = (first.engine or "On") == "On" and first.action not in ("allow", "log")
+    return bool(first.allow_large_bodies) or not blocks
 
 
 def has_waf_for_listener(

@@ -1,7 +1,15 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from ._base import _optional_update
 
@@ -12,8 +20,14 @@ WAF_ACTIONS = ("block", "allow", "log", "redirect", "challenge")
 # "challenge" is accepted for compat but behaves as a 403 deny in generation.
 WAF_RATE_ACTIONS = ("block", "challenge")
 
+# What the columns hold. The agent takes no negative number, and would refuse
+# everything else that it gets with one.
+_Count = Annotated[int, Field(ge=0, le=2**31 - 1)]
+_AtLeastOne = Annotated[int, Field(ge=1, le=2**31 - 1)]
+_Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
-class WafRuleBase(BaseModel):
+
+class _WafRuleFields(BaseModel):
     listener_id: int | None = None
     backend_id: int | None = None
     name: str
@@ -29,8 +43,8 @@ class WafRuleBase(BaseModel):
     rule_set_plugins: list[str] | None = []
     engine: str = Field(default="On", pattern="^(On|DetectionOnly|Off)$")
     paranoia_level: int = Field(default=1, ge=1, le=4)
-    inbound_anomaly_threshold: int = Field(default=5, ge=0)
-    outbound_anomaly_threshold: int = Field(default=4, ge=0)
+    inbound_anomaly_threshold: int = 5
+    outbound_anomaly_threshold: int = 4
     sec_rules: str | None = None
     action: str = "block"
     redirect_url: str | None = None
@@ -88,6 +102,19 @@ class WafRuleBase(BaseModel):
             raise ValueError(f"rate_action must be one of {WAF_RATE_ACTIONS}")
         return v
 
+
+class WafRuleImport(_WafRuleFields):
+    """What was saved before. A limit from then that cannot work is kept: it
+    limits nothing, and the page says so."""
+
+    name: _Name
+    inbound_anomaly_threshold: _Count = 5
+    outbound_anomaly_threshold: _Count = 4
+    rule_set_update_interval_hours: _AtLeastOne = 24
+    rate_events: _AtLeastOne = 100
+    rate_window_seconds: _AtLeastOne = 60
+    rate_duration_seconds: _Count = 0
+
     @model_validator(mode="after")
     def _check_rate_enabled_action(self):
         # Rate-based WAF counting only runs in the generator's non-allow branch
@@ -100,14 +127,36 @@ class WafRuleBase(BaseModel):
         return self
 
 
+class WafRuleBase(WafRuleImport):
+    @field_validator("path_pattern")
+    @classmethod
+    def _check_path(cls, v: str | None) -> str | None:
+        from ..services.waf_directives import scope_path
+
+        if v and v.strip() and not scope_path(v):
+            raise ValueError("Enter the start of a path, such as /api. Patterns are not supported here")
+        return v
+
+    @field_validator("content_types")
+    @classmethod
+    def _check_types(cls, v: str | None) -> str | None:
+        from ..services.waf_directives import scope_types
+
+        if v and v.strip(" ,") and not scope_types(v):
+            raise ValueError("Enter content types such as application/json")
+        return v
+
+
 class WafRuleCreate(WafRuleBase):
     pass
 
 
 WafRuleUpdate = _optional_update(WafRuleBase)
+WafRuleRestore = _optional_update(WafRuleImport)
 
 
-class WafRuleResponse(WafRuleBase):
+# Also shows rows from before there were bounds.
+class WafRuleResponse(_WafRuleFields):
     id: int
     priority: int
     created_at: datetime
@@ -120,7 +169,7 @@ class WafRuleReorder(BaseModel):
     ordered_ids: list[int]
 
 
-class WafExceptionBase(BaseModel):
+class _WafExceptionFields(BaseModel):
     waf_rule_id: int | None = None
     name: str
     rule_id: str | None = None
@@ -139,6 +188,10 @@ class WafExceptionBase(BaseModel):
     condition_value: str | None = None
 
 
+class WafExceptionBase(_WafExceptionFields):
+    name: _Name
+
+
 class WafExceptionCreate(WafExceptionBase):
     pass
 
@@ -146,25 +199,35 @@ class WafExceptionCreate(WafExceptionBase):
 WafExceptionUpdate = _optional_update(WafExceptionBase)
 
 
-class WafExceptionResponse(WafExceptionBase):
+class WafExceptionResponse(_WafExceptionFields):
     id: int
     priority: int
     updated_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
+    @computed_field
+    @property
+    def problem(self) -> str | None:
+        """Why one from before there were checks does nothing, or not what it says."""
+        from ..services.waf_directives import exception_problem
+
+        return exception_problem(self)
+
 
 class WafExceptionReorder(BaseModel):
     ordered_ids: list[int]
 
 
-class WafExceptionPreviewRequest(WafExceptionBase):
+class WafExceptionPreviewRequest(_WafExceptionFields):
     name: str = ""
 
 
 class WafExceptionPreviewResponse(BaseModel):
     conditional: list[str]
     unconditional: list[str]
+    # Why it cannot be saved like this.
+    problem: str | None = None
 
 
 class WafExceptionRuleOption(BaseModel):
@@ -264,8 +327,10 @@ __all__ = [
     "WafExceptionVariableOption",
     "WafRuleBase",
     "WafRuleCreate",
+    "WafRuleImport",
     "WafRuleReorder",
     "WafRuleResponse",
+    "WafRuleRestore",
     "WafRuleUpdate",
     "WafRuleVersionBase",
     "WafRuleVersionCreate",

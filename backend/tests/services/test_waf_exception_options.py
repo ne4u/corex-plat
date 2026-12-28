@@ -68,6 +68,29 @@ def test_custom_rules_dir_parsed(db, tmp_path, monkeypatch):
     assert "attack-scanner" in out["tags"]
 
 
+def test_rules_over_several_lines_parsed(db, tmp_path, monkeypatch):
+    """As in the files of the CRS, of which the editor offered nothing."""
+    (tmp_path / "crs.conf").write_text("""
+SecRule TX:DETECTION_PARANOIA_LEVEL "@lt 1" "id:942011,phase:1,pass,nolog,skipAfter:END-942"
+SecRule REQUEST_COOKIES|ARGS "@detectSQLi" \\
+    "id:942100,\\
+    phase:2,\\
+    block,\\
+    msg:'SQL Injection Attack Detected via libinjection',\\
+    tag:'attack-sqli',\\
+    tag:'paranoia-level/1'"
+""")
+    monkeypatch.setattr(opts.settings, "CUSTOM_RULES_DIR", str(tmp_path))
+    assert _options(db)["rules"] == [
+        {
+            "id": "942100",
+            "msg": "SQL Injection Attack Detected via libinjection",
+            "tags": ["attack-sqli", "paranoia-level/1"],
+            "hits": 0,
+        }
+    ]
+
+
 def test_log_tail_parsed(db, tmp_path, monkeypatch):
     log = tmp_path / "policy-agent.log"
     lines = [

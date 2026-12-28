@@ -540,6 +540,11 @@ def directive_lines(states: dict[str, Any], listener_id: int | None) -> list[str
     return lines
 
 
+def reads_bodies(lines: list[str]) -> bool:
+    """Whether one of these directives looks at requests with their body."""
+    return any(phase != "1" for phase in re.findall(r"\bphase:'?(\w+)", "\n".join(lines)))
+
+
 # ---------------------------------------------------------------------------
 # API helpers
 # ---------------------------------------------------------------------------

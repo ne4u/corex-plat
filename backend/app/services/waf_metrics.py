@@ -145,13 +145,20 @@ def _extract_from_match(match: dict[str, Any], time: Any = None, level: Any = No
         "client": _stringify(client_raw),
         "uri": _stringify(uri_raw),
         "unique_id": _stringify(match.get("unique_id")),
+        "host": _stringify(match.get("host")),
     }
     # The policy agent writes one line per request, with the rules behind it.
     detail = match.get("detail")
+    profile = detail.get("profile") if isinstance(detail, dict) else None
+    if isinstance(profile, str) and (listener := re.fullmatch(r"listener_(\d+)", profile)):
+        parsed["listener_id"] = int(listener[1])
+    if isinstance(detail, dict):
+        # The score is there if the CRS is. "noticed" is what matched and passed below it.
+        parsed.update({k: detail[k] for k in ("score", "threshold", "noticed") if detail.get(k) is not None})
     rules = detail.get("rules") if isinstance(detail, dict) else None
     if isinstance(rules, list):
         parsed["rules"] = [
-            {k: _stringify(rule.get(k)) for k in ("rule_id", "severity", "msg")}
+            {k: _stringify(rule.get(k)) for k in ("rule_id", "severity", "msg", "target")}
             for rule in rules
             if isinstance(rule, dict)
         ]

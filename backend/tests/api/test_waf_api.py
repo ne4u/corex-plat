@@ -238,6 +238,132 @@ def test_waf_rules_export_import(client, db):
     assert db.query(WafRule).count() == 2
 
 
+def test_import_brings_the_exceptions_of_each_rule_along(client, db):
+    """They kept the ids of the export, which are other rules here, or none."""
+    make_waf_rule(db, name="other")
+    rule = make_waf_rule(db, name="shop")
+    rule.priority, rule.rule_set_last_updated_at = 3, datetime(2026, 1, 2)
+    db.commit()
+    make_waf_exception(db, waf_rule_id=rule.id, name="own", rule_id="942100")
+    make_waf_exception(db, waf_rule_id=None, name="all", rule_id="942200")
+    data = client.get("/api/v1/waf/rules/export").json()
+    data["rules"] = [r | {"name": f"{r['name']} 2"} for r in data["rules"]]
+
+    res = client.post("/api/v1/waf/rules/import", json=data)
+    assert res.json() == {"status": "ok", "rules": 2, "exceptions": 2}
+    rules = {r["id"]: r["name"] for r in client.get("/api/v1/waf-rules").json()}
+    assert list(rules.values()) == ["other", "shop", "other 2", "shop 2"]
+    added = client.get("/api/v1/waf-exceptions").json()[-2:]
+    assert {e["name"]: rules.get(e["waf_rule_id"]) for e in added} == {"own": "shop 2", "all": None}
+
+
+@pytest.mark.parametrize(
+    ("entries", "status", "why"),
+    [
+        ({"rules": [{"name": "new"}, {"name": "waf"}]}, 409, "already"),
+        ({"rules": [{"name": "new"}, {"name": "x", "paranoia_level": 9}]}, 400, "paranoia_level"),
+        ({"rules": [{"name": "new"}, {"name": "x", "listener_id": 99}]}, 400, "listener"),
+        ({"rules": [{"name": "new"}], "exceptions": [{"name": "e", "rule_id": "1", "waf_rule_id": 9}]}, 400, "missing"),
+        ({"rules": [{"name": "new"}], "exceptions": [{"name": "e", "action": "open"}]}, 400, "action"),
+        ({"rules": ["new"]}, 400, "new"),
+        ({"other": []}, 400, "not an export"),
+    ],
+)
+def test_import_adds_all_or_nothing(client, db, entries, status, why):
+    make_waf_rule(db, name="waf")
+    db.commit()
+    res = client.post("/api/v1/waf/rules/import", json=entries)
+    assert res.status_code == status
+    assert why in res.json()["detail"]
+    assert [r["name"] for r in client.get("/api/v1/waf-rules").json()] == ["waf"]
+
+
+def test_waf_rule_names_are_taken_once(client, db):
+    for name in ("one", "two"):
+        assert client.post("/api/v1/waf-rules", json={"name": f" {name} "}).json()["name"] == name
+    res = client.post("/api/v1/waf-rules", json={"name": "one"})
+    assert (res.status_code, res.json()["detail"]) == (409, "There is already a WAF policy called “one”")
+    rid = client.get("/api/v1/waf-rules").json()[1]["id"]
+    assert client.put(f"/api/v1/waf-rules/{rid}", json={"name": "one"}).status_code == 409
+    assert client.put(f"/api/v1/waf-rules/{rid}", json={"name": "two", "engine": "Off"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"name": " "},
+        {"path_pattern": "^/api"},
+        {"content_types": "json; charset"},
+        {"rate_events": 0},
+        {"rate_duration_seconds": -1},
+        {"inbound_anomaly_threshold": -5},
+    ],
+)
+def test_waf_rules_that_cannot_work_are_refused(client, db, fields):
+    assert client.post("/api/v1/waf-rules", json={"name": "waf", **fields}).status_code == 422
+    # Rows from before still show.
+    rule = make_waf_rule(db, name="old")
+    for key, value in fields.items():
+        setattr(rule, key, value)
+    db.commit()
+    assert client.get("/api/v1/waf-rules").status_code == 200
+
+
+def test_deleting_a_waf_rule_takes_what_belongs_to_it(client, db):
+    """Postgres refused it, and without their rule exceptions would be for all."""
+    from app.models.models import WafException, WafRuleVersion
+
+    rule = make_waf_rule(db, name="waf")
+    make_waf_exception(db, waf_rule_id=rule.id, name="own", rule_id="1")
+    make_waf_exception(db, waf_rule_id=None, name="all", rule_id="1")
+    client.post(f"/api/v1/waf/rules/{rule.id}/snapshot?version=v1")
+    assert client.delete(f"/api/v1/waf-rules/{rule.id}").status_code == 200
+    assert [e.name for e in db.query(WafException)] == ["all"]
+    assert db.query(WafRuleVersion).count() == 0
+
+
+def test_what_was_saved_before_there_were_checks_can_come_back(client, db):
+    """One old limit or exception made the whole import or version useless."""
+    old = {"path_pattern": "^/api", "content_types": "json; charset"}
+    entries = {"rules": [{"id": 5, "name": "old", **old}, {"id": 6, "name": "new"}]}
+    entries["exceptions"] = [{"name": "e", "rule_id": "abc", "waf_rule_id": 5}, {"name": "f", "rule_id": "942100"}]
+    assert client.post("/api/v1/waf/rules/import", json=entries).status_code == 200
+    rule = client.get("/api/v1/waf-rules").json()[0]
+    assert {k: rule[k] for k in old} == old
+    problems = {e["name"]: e["problem"] for e in client.get("/api/v1/waf-exceptions").json()}
+    assert problems["f"] is None
+    assert "not a signature ID" in problems["e"]
+
+    version = client.post(f"/api/v1/waf/rules/{rule['id']}/snapshot?version=v1").json()["id"]
+    client.put(f"/api/v1/waf-rules/{rule['id']}", json={"path_pattern": "/api", "content_types": None})
+    restored = client.post(f"/api/v1/waf/rules/{rule['id']}/restore/{version}")
+    assert (restored.status_code, restored.json()["path_pattern"]) == (200, "^/api")
+
+
+def test_restore_keeps_name_place_and_switch(client, db):
+    make_waf_rule(db, name="first")
+    rule = make_waf_rule(db, name="waf", paranoia_level=3)
+    version = client.post(f"/api/v1/waf/rules/{rule.id}/snapshot?version=v1").json()["id"]
+    client.put(f"/api/v1/waf-rules/{rule.id}", json={"name": "renamed", "enabled": False, "paranoia_level": 1})
+    client.put("/api/v1/waf-rules/reorder", json={"ordered_ids": [rule.id]})
+
+    restored = client.post(f"/api/v1/waf/rules/{rule.id}/restore/{version}").json()
+    assert restored["paranoia_level"] == 3
+    assert (restored["name"], restored["enabled"], restored["priority"]) == ("renamed", False, 0)
+
+
+def test_exceptions_that_do_nothing_are_refused(client, db):
+    res = client.post("/api/v1/waf-exceptions", json={"name": "ex", "action": "remove"})
+    assert (res.status_code, res.json()["detail"]) == (400, "Choose the signatures that the exception is for")
+    assert client.post("/api/v1/waf-exceptions", json={"name": "ex", "rule_id": "1", "waf_rule_id": 9}).status_code == 400
+
+    eid = client.post("/api/v1/waf-exceptions", json={"name": "ex", "rule_id": "942100"}).json()["id"]
+    assert client.put(f"/api/v1/waf-exceptions/{eid}", json={"rule_id": ""}).status_code == 400
+    assert client.get("/api/v1/waf-exceptions").json()[0]["rule_id"] == "942100"
+    preview = client.post("/api/v1/waf/exceptions/preview", json={"rule_id": "abc"}).json()
+    assert "not a signature ID" in preview["problem"]
+
+
 def test_waf_rule_refresh_rule_set_success(client, db, tmp_path, monkeypatch):
     """POST /waf/rules/{id}/refresh-rule-set triggers a download."""
     from app.services import rule_set_downloader
@@ -301,6 +427,29 @@ def test_waf_logs(client, temp_agent_paths):
     data = res.json()
     assert len(data["events"]) == 1
     assert data["events"][0]["raw"] == '{"action":"deny"}'
+
+
+def test_waf_logs_have_only_what_the_waf_did(client, temp_agent_paths):
+    """Bans and rate limits come in crowds. They pushed out what the WAF did."""
+    waf = '{"action":"deny","module":"waf","uri":"/a","host":"example.com","detail":{"profile":"listener_7","rules":[],'
+    waf += '"score":3,"threshold":5,"noticed":true}}'
+    ban = '{"action":"deny","module":"bans","uri":"/?x=\\"module\\":\\"waf\\""}'
+    with open(temp_agent_paths["log"], "w") as f:
+        f.write("\n".join([waf.replace("/a", "/old"), waf, *[ban] * 200]))
+    (event,) = client.get("/api/v1/waf/logs?limit=1").json()["events"]
+    assert (event["uri"], event["host"], event["listener_id"]) == ("/a", "example.com", 7)
+    assert (event["score"], event["threshold"], event["noticed"]) == (3, 5, True)
+
+
+def test_waf_logs_name_the_fields_that_matched(client, temp_agent_paths):
+    """An exception for one field needs its name."""
+    line = """{"time": 1, "module": "waf", "action": "deny", "client_ip": "192.0.2.1", "uri": "/a", "unique_id": "u",
+        "rule_id": "942100", "detail": {"rules": [{"rule_id": "942100", "severity": "CRITICAL", "msg": "SQLi",
+        "target": "ARGS:comment"}, {"rule_id": "920350", "severity": null, "msg": "Host"}]}}"""
+    with open(policy_agent.settings.POLICY_AGENT_LOG_PATH, "w") as f:
+        f.write(line.replace("\n", "") + "\n")
+    (event,) = client.get("/api/v1/waf/logs").json()["events"]
+    assert [(r["rule_id"], r["target"]) for r in event["rules"]] == [("942100", "ARGS:comment"), ("920350", None)]
 
 
 def test_waf_logs_coraza_spoa_match_format(client, temp_agent_paths):
@@ -1160,3 +1309,11 @@ def test_captcha_statistics_have_the_right_hours_in_any_time_zone(client, db, mo
         (hour - 7200, 1, 0),
         (hour, 1, 1),
     ]
+
+
+def test_exceptions_from_before_the_checks_say_what_is_wrong(client, db):
+    make_waf_exception(db, name="fine", rule_id="942100")
+    make_waf_exception(db, name="old", rule_msg="SQLi", condition_variable="REQUEST_URI", condition_value="/a")
+    fine, old = client.get("/api/v1/waf-exceptions").json()
+    assert fine["problem"] is None
+    assert "Choose them by ID" in old["problem"]

@@ -386,7 +386,7 @@ its result to the risk score, for example 40 points for `bola.flagged`.
 
 ## Rate limits per user
 
-Rate limits and rate-based WAF rules can count by **Logged-in user**. This uses
+Rate limits, and WAF policies that stop clients after too many hits, can count by **Logged-in user**. This uses
 the same logins, so a user with several sessions or addresses has one counter.
 Requests without a login are counted by source IP.
 
@@ -430,8 +430,8 @@ the same agent.
 ### When the policy agent is down
 
 Nobody checks these rules then. A listener with a rule that challenges or blocks
-answers 503, even if **Fail Open** is on for its WAF rule. With rules that only
-log, Fail Open works as usual.
+answers 503, even if its WAF policy says **Let requests through while the policy
+agent is down**. With rules that only log, that setting works as usual.
 
 ## How requests are read
 
@@ -460,10 +460,11 @@ backends, those that route to one of them) read request bodies before passing
 them on, as they already do for API Armor and the WAF. On those
 listeners the proxy answers `413` to any body over 1 MB, on every path. If an
 app takes larger uploads, serve them from a listener without these features, or
-turn on **Allow uploads over 1 MB** in the listener's WAF rule. Larger uploads
-are then refused only where one of these rules has to read the whole body. A
-security rule that skips the WAF (**Skip rules + WAF**, **Skip all** or
-**Allow**) lets them pass as well, for the requests that it matches.
+turn on **Let uploads over 1 MB through** in the listener's WAF policy. A policy
+that only detects always lets them through. Larger uploads are then refused only
+where one of these rules has to read the whole body. A security rule that skips
+the WAF (**Skip rules + WAF**, **Skip all** or **Allow**) lets them pass as well,
+for the requests that it matches.
 A login with a username field and a rule for IDs that were shown have the same
 effect on their listeners.
 
