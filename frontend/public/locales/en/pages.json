@@ -1900,7 +1900,7 @@
       "ja4t": "Requires JA4T TCP SYN fingerprints (Feature Flags > Client Fingerprints). Linux only; absent behind an L4 proxy.",
       "h2fp": "Requires HTTP/2 and HTTP/3 fingerprints (Feature Flags > Client Fingerprints). Empty for HTTP/1.x clients.",
       "bot": "Set by Verified Bots — only enabled bot entries are evaluated.",
-      "botPending": "True while a first-time rDNS or key-directory lookup for a claimed bot is still running. The request is not verified yet, but the claim has not failed either.",
+      "botPending": "True while a first-time rDNS or key-directory lookup for a claimed bot is still running, or as long as an IP list of the bot is not loaded. The request is not verified yet, but the claim has not failed either.",
       "crowdsec": "Set by CrowdSec. Empty while it is off or not connected."
     }
   },
@@ -6367,7 +6367,7 @@
       "stale_one": "The last update failed. {{count}} IP range from {{date}} is still used.",
       "stale_other": "The last update failed. {{count}} IP ranges from {{date}} are still used.",
       "listMissing": "Its IP list is not loaded. Until it is, real visits can only prove themselves by: {{methods}}.",
-      "listMissingOnly": "Its IP list is not loaded. Until it is, real visits count as fake, too.",
+      "listMissingOnly": "Its IP list is not loaded. Until it is, coreX cannot tell real visits from fake ones.",
       "loadAgain": "Load again"
     },
     "facts": {
@@ -6459,7 +6459,7 @@
       "fields": {
         "matched": "The visit says that it is one of the bots that are on.",
         "verified": "It has proved it.",
-        "verification_pending": "The first check of this address is still running. The next visit has the answer.",
+        "verification_pending": "It is not known yet: the first check of this address is still running, or the IP list of the bot is not loaded.",
         "slug": "Which bot, for example \"googlebot\".",
         "category": "Which kind: \"search\", \"ai_crawler\", \"ai_agent\", \"monitoring\" or \"custom\".",
         "verification_method": "The proof: \"ip_feed\", \"rdns\" or \"web_bot_auth\"."

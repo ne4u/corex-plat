@@ -9,7 +9,8 @@
 //! DNS and key-directory lookups run as background cache fills; a request
 //! waits on them for at most `VERIFY_BUDGET` in total, so a cold cache
 //! scores the request "pending" (unverified, not failed) instead of
-//! overrunning the proxy's verdict deadline.
+//! overrunning the proxy's verdict deadline. So does an IP list without
+//! addresses: it cannot tell the bot from someone who only claims to be it.
 
 use std::hash::Hash;
 use std::net::IpAddr;
@@ -80,8 +81,9 @@ pub struct BotOutcome {
     pub name: String,
     pub category: String,
     pub method: Option<VerifyMethod>,
-    /// Unverified only because a lookup was still running when the budget
-    /// ran out — the claim is not yet known to be false.
+    /// Unverified only because a check could not be made: a lookup was still
+    /// running when the budget ran out, or an IP list of the bot has no
+    /// addresses. The claim is not known to be false.
     pub pending: bool,
     /// Web Bot Auth: the signature's `keyid` (RFC 7638 JWK thumbprint) and
     /// the key-directory origin that verified it.
@@ -132,6 +134,7 @@ struct BotEntry {
     /// trust cached under the old ones.
     rdns_key: Arc<str>,
     list_names: Vec<String>,
+    lists_missing: bool,
     signature_agents: Vec<String>,
 }
 
@@ -187,6 +190,7 @@ impl CompiledBots {
                 rdns_key: Arc::from(rdns_suffixes.join(",")),
                 rdns_suffixes,
                 list_names: cfg.list_names.clone(),
+                lists_missing: cfg.lists_missing,
                 signature_agents: cfg
                     .signature_agents
                     .iter()
@@ -576,7 +580,9 @@ impl BotVerifier {
             signature_agent: None,
         };
         let deadline = tokio::time::Instant::now() + budget;
-        let mut pending = false;
+        // Any one proof is enough, so what the other checks say about the
+        // request cannot stand in for a list that is not there.
+        let mut pending = entry.lists_missing || entry.list_names.iter().any(|l| !lists.has_ips(l));
         if let Some(ip) = src_ip(req).map(normalize_ip) {
             if entry.list_names.iter().any(|l| lists.ip_in(l, &ip)) {
                 out.method = Some(VerifyMethod::IpFeed);
@@ -947,6 +953,7 @@ mod tests {
             ua_patterns: v(ua),
             rdns_suffixes: v(rdns),
             list_names: v(lists),
+            lists_missing: false,
             signature_agents: v(sig),
         }
     }
@@ -1092,6 +1099,58 @@ mod tests {
         assert_eq!(spoof.verdict_vars()[1], ("bot_verified".into(), "0".into()));
         let browser = [("user-agent", "Mozilla/5.0 Chrome/120")];
         assert!(v.evaluate(&bots, &lists, &req("66.249.66.1", &browser)).await.is_none());
+    }
+
+    /// Without the operator's ranges nobody can tell a real visit from a fake.
+    #[tokio::test]
+    async fn visit_is_undecided_while_an_ip_list_is_missing() {
+        let bundle: PolicyBundle = serde_json::from_value(serde_json::json!({
+            "lists": {
+                "network:full": {"name": "full", "kind": "network", "entries": ["192.0.2.0/24"]},
+                "network:empty": {"name": "empty", "kind": "network", "entries": []},
+            },
+            "verified_bots": [
+                {"slug": "full", "ua_patterns": ["FullBot"], "list_names": ["full"]},
+                {"slug": "empty", "ua_patterns": ["EmptyBot"], "list_names": ["empty"]},
+                {"slug": "gone", "ua_patterns": ["GoneBot"], "list_names": ["gone"]},
+                {"slug": "half", "ua_patterns": ["HalfBot"], "list_names": ["empty", "full"]},
+                {"slug": "off", "ua_patterns": ["OffBot"], "list_names": [], "lists_missing": true},
+                {"slug": "none", "ua_patterns": ["NoneBot"], "list_names": []},
+            ],
+        }))
+        .unwrap();
+        let (bots, lists) = (CompiledBots::load(&bundle.verified_bots), Lists::load(&bundle));
+        let (v, _) = verifier(MockDns::default(), MockDir::default());
+        let mut seen = Vec::new();
+        for ua in ["FullBot", "EmptyBot", "GoneBot", "HalfBot", "OffBot", "NoneBot"] {
+            let r = req("203.0.113.9", &[("user-agent", ua)]);
+            let out = v.evaluate(&bots, &lists, &r).await.unwrap();
+            assert!(!out.verified(), "{ua}: a missing list proves nothing");
+            seen.push((ua, out.pending));
+        }
+        assert_eq!(seen, [
+            ("FullBot", false), ("EmptyBot", true), ("GoneBot", true),
+            ("HalfBot", true), ("OffBot", true), ("NoneBot", false),
+        ]);
+        // An address in the list that is there is still proof.
+        let r = req("192.0.2.1", &[("user-agent", "HalfBot")]);
+        let out = v.evaluate(&bots, &lists, &r).await.unwrap();
+        assert!(out.verified() && !out.pending);
+    }
+
+    #[tokio::test]
+    async fn dns_still_verifies_while_the_ip_list_is_missing() {
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let mut dns = MockDns::default();
+        dns.ptr.insert(ip, vec!["crawl.googlebot.com.".into()]);
+        dns.addrs.insert("crawl.googlebot.com".into(), vec![ip]);
+        let (v, _) = verifier(dns, MockDir::default());
+        let lists = Lists::load(&PolicyBundle::default());
+        let ua = [("user-agent", "Googlebot/2.1")];
+        let real = v.evaluate(&pack(), &lists, &req("203.0.113.7", &ua)).await.unwrap();
+        assert_eq!((real.method, real.pending), (Some(VerifyMethod::Rdns), false));
+        let other = v.evaluate(&pack(), &lists, &req("203.0.113.9", &ua)).await.unwrap();
+        assert!(!other.verified() && other.pending);
     }
 
     #[tokio::test]

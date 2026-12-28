@@ -334,6 +334,9 @@ pub struct VerifiedBotCfg {
     pub rdns_suffixes: Vec<String>,
     /// Network list names (bundle `lists`) holding the operator IP ranges.
     pub list_names: Vec<String>,
+    /// The bot has IP ranges that no list in the bundle holds, because their
+    /// feed is off or was never subscribed.
+    pub lists_missing: bool,
     /// Allowed Signature-Agent origins (`https://host`).
     pub signature_agents: Vec<String>,
 }
