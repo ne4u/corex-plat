@@ -5310,6 +5310,87 @@ mod tests {
         assert!(!e["detail"].to_string().contains("my-secret"));
     }
 
+    /// The first condition of a signature can match an innocent field, or every
+    /// header there is. The log names the one that a later condition is about.
+    #[tokio::test]
+    async fn the_log_names_the_field_that_a_later_condition_picks() {
+        let start = "\"id:942100,phase:2,deny,status:403,msg:'Attack',capture,t:none,t:lowercase";
+        // As in CRS 942440, 932200, 931130, 942570, 942521 and 920450.
+        for (rules, field) in [
+            (format!("SecRule ARGS \"@rx --\" {start},chain\"\nSecRule MATCHED_VARS \"!@rx ^token\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule ARGS \"@rx --\" {start},chain\"\nSecRule MATCHED_VARS \"@rx -\" \"t:none,chain\"\nSecRule MATCHED_VARS \"@rx evil\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule ARGS \"@rx (.*)--\" {start},setvar:'tx.p_%{{MATCHED_VAR_NAME}}=.%{{tx.1}}',chain\"\nSecRule TX:/^p_/ \"!@contains token\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule ARGS \"@rx --.*\" {start},setvar:'tx.count=+1',setvar:'tx.rest_%{{tx.count}}_%{{matched_var_name}}=%{{tx.0}}',chain\"\nSecRule TX:/^rest_/ \"@contains evil\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule ARGS \"@rx (token|call)\" {start},setvar:'tx.word_%{{TX.1}}=%{{TX.1}} within %{{MATCHED_VAR_NAME}}',chain\"\nSecRule TX:word_call \"@rx within\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule REQUEST_HEADERS_NAMES \"@rx ^.*$\" {start},setvar:'tx.header_%{{tx.0}}=/%{{tx.0}}/',chain\"\nSecRule TX:/^header_/ \"@within /x-override/ /x-other/\" \"t:none\""), Some("REQUEST_HEADERS_NAMES:x-override")),
+            // It cannot be told which one: the last match counts here.
+            (format!("SecRule ARGS \"@rx (.*)--\" {start},chain\"\nSecRule TX:1 \"@contains call\" \"t:none\""), None),
+            (format!("SecRule ARGS \"@rx --\" {start},chain\"\nSecRule MATCHED_VAR \"@contains call\" \"t:none\""), None),
+            // Whatever matched first, the later condition is about something else.
+            (format!("SecRule ARGS \"@rx --\" {start},chain\"\nSecRule REQUEST_METHOD \"@streq GET\" \"t:none\""), Some("ARGS:id")),
+        ] {
+            let path = events_path();
+            let agent = |exception: &str| {
+                let bundle = json!({"waf_profiles": {"p": {"directives": format!("SecRuleEngine On\n{exception}{rules}\n")}}});
+                PolicyAgent::new(serde_json::from_value(bundle).unwrap(), path.to_str()).unwrap()
+            };
+            let mut req = golden_req("p", &json!("/x?id=token--1&Note=call--evil"));
+            req.headers.insert("x-override".into(), vec!["1".into()]);
+            assert_eq!(agent("").handle(&req).await.action, "deny", "{rules}");
+            let logged = events_of("waf", &path, 1).await[0]["detail"]["rules"][0]["target"].clone();
+            assert_eq!(logged.as_str(), field, "{rules}");
+            // The exception that is made from it helps, and for this field only.
+            if let Some(field) = field.filter(|f| *f != "ARGS:id") {
+                let one = agent(&format!("SecAction \"id:990200,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942100;{field}\"\n"));
+                assert_eq!(one.handle(&req).await.action, "allow", "{rules}");
+                let mut other = golden_req("p", &json!("/x?id=token--1&Other=call--evil"));
+                other.headers.insert("x-other".into(), vec!["1".into()]);
+                assert_eq!(one.handle(&other).await.action, "deny", "{rules}");
+            }
+        }
+    }
+
+    /// Upper and lower case count in the name of a field, but the engine stores
+    /// it in lower case.
+    #[tokio::test]
+    async fn the_log_spells_a_field_as_the_request_does() {
+        let rules = "SecRuleEngine On\nSecRequestBodyAccess On\n\
+            SecRule REQUEST_HEADERS:Content-Type \"@contains json\" \"id:1,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n\
+            SecRule ARGS|REQUEST_COOKIES \"@rx --.*\" \"id:942100,phase:2,deny,status:403,msg:'Attack',capture,\
+            setvar:'tx.count=+1',setvar:'tx.rest_%{tx.count}_%{matched_var_name}=%{tx.0}',chain\"\n\
+            SecRule TX:/^rest_/ \"@contains evil\" \"t:none\"\n";
+        for (uri, content_type, body, cookie, field) in [
+            ("/x?id=token--1&userName=call--evil", "", "", "", Some("ARGS:userName")),
+            ("/x?id=token--1&user%5BfirstName%5D=call--evil", "", "", "", Some("ARGS:user[firstName]")),
+            ("/x", "application/x-www-form-urlencoded", "id=token--1&Note=note--evil", "", Some("ARGS:Note")),
+            ("/x", "application/json", r#"{"id":"token--1","User":{"Notes":["a","b--evil"]}}"#, "", Some("ARGS:json.User.Notes.1")),
+            ("/x", "application/json", r#"{"id":"token--1","User" : {"firstName" : "b--evil"}}"#, "", Some("ARGS:json.User.firstName")),
+            ("/x?id=token--1", "", "", "a=1; cartId=b--evil", Some("REQUEST_COOKIES:cartId")),
+            // Two fields: which one it is about cannot be told.
+            ("/x?id=token--1&note=no&Note=call--evil", "", "", "", None),
+        ] {
+            let path = events_path();
+            let agent = |exception: &str| {
+                let bundle = json!({"waf_profiles": {"p": {"directives": format!("{exception}{rules}")}}});
+                PolicyAgent::new(serde_json::from_value(bundle).unwrap(), path.to_str()).unwrap()
+            };
+            let mut req = golden_req("p", &json!(uri));
+            for (name, value) in [("content-type", content_type), ("cookie", cookie)] {
+                if !value.is_empty() {
+                    req.headers.insert(name.into(), vec![value.into()]);
+                }
+            }
+            req.body = body.as_bytes().to_vec().into();
+            assert_eq!(agent("").handle(&req).await.action, "deny", "{uri} {body}");
+            let logged = events_of("waf", &path, 1).await[0]["detail"]["rules"][0]["target"].clone();
+            assert_eq!(logged.as_str(), field, "{uri} {body}");
+            if let Some(field) = field {
+                let one = agent(&format!("SecAction \"id:990200,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942100;{field}\"\n"));
+                assert_eq!(one.handle(&req).await.action, "allow", "{uri} {body}");
+            }
+        }
+    }
+
     /// The event log names a field only if an exception for that field helps, and
     /// leaves the rest of the signature on. Else an exception would be made that
     /// does nothing, or one that turns off more than it says.
