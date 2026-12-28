@@ -3565,6 +3565,14 @@ mod tests {
     }
 
     async fn events_of(module: &str, path: &std::path::Path, n: usize) -> Vec<serde_json::Value> {
+        events_when(module, path, |events| events.len() >= n).await
+    }
+
+    async fn events_when(
+        module: &str,
+        path: &std::path::Path,
+        complete: impl Fn(&[serde_json::Value]) -> bool,
+    ) -> Vec<serde_json::Value> {
         let mut lines: Vec<serde_json::Value> = Vec::new();
         for _ in 0..200 {
             lines = std::fs::read_to_string(path)
@@ -3573,7 +3581,7 @@ mod tests {
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .filter(|l: &serde_json::Value| l["module"] == module)
                 .collect();
-            if lines.len() >= n {
+            if complete(&lines) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -5640,14 +5648,17 @@ mod tests {
         let path = events_path();
         let bundle = json!({"waf_profiles": {"high": policy("a score of 10")}});
         let agent = PolicyAgent::new(serde_json::from_value(bundle).unwrap(), path.to_str()).unwrap();
+        let started = std::time::Instant::now();
         for _ in 0..50 {
             agent.handle(&golden_req("high", &json!(sql))).await;
         }
         agent.handle(&golden_req("high", &json!(both))).await;
-        let logged = events_of("waf", &path, 6).await;
+        // It is the last one to be written.
+        let logged = events_when("waf", &path, |events| events.iter().any(|e| e["action"] == "deny")).await;
         let denied = logged.iter().filter(|e| e["action"] == "deny").count();
-        // In one second, or two.
-        assert!(denied == 1 && (6..=11).contains(&logged.len()), "{} events", logged.len());
+        // Five in each second that it took a part of.
+        let most = 5 * (started.elapsed().as_secs() as usize + 2) + 1;
+        assert!(denied == 1 && (6..=most).contains(&logged.len()), "{} events, {denied} denied", logged.len());
     }
 
     /// The UI makes an exception of the fields in the log. So each has to be a
