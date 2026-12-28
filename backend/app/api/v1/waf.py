@@ -1,7 +1,6 @@
 """WAF rule, exception, CRS, and snapshot endpoints."""
 
 import os
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from itertools import islice
@@ -577,12 +576,6 @@ EventModule = Literal[
 EventResult = Literal["blocked", "redirected", "challenged", "wouldBlock", "noticed", "passed"]
 
 
-def _event_module(line: str) -> str:
-    found = re.search(r'"module":\s*"(\w+)"', line)
-    # Agents that were only a WAF did not say so.
-    return found[1] if found else "waf"
-
-
 def _event_result(event: dict[str, Any], module: str) -> str:
     """As outcomeOf in frontend/src/lib/waf.ts."""
     results = {"redirect": "redirected", "challenge": "challenged", "deny": "blocked", "drop": "blocked", "block": "blocked"}
@@ -616,14 +609,14 @@ def get_waf_logs(
     _=Depends(rate_limit),
 ):
     """The latest events of the WAF and the other protections, the newest first."""
-    from ...services.waf_metrics import _parse_line, latest_lines
+    from ...services.waf_metrics import _parse_line, event_module, latest_lines
 
     text = search.strip().lower()
     events: list[dict[str, Any]] = []
     try:
         for line in islice(latest_lines(), _MAX_LINES_READ):
             line = line.strip()
-            own = _event_module(line)
+            own = event_module(line)
             if (module and own != module) or not (parsed := _parse_line(line)):
                 continue
             # Not a decision, but a message of an older agent, such as that it started.

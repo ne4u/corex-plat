@@ -393,7 +393,9 @@ pub struct Waf {
     /// Decoded-size bound for coded response bodies (XNAP v2 carries wire
     /// bytes; decoded plaintext is unbounded without this).
     pub max_decoded: usize,
-    noticed: PerSecond,
+    /// Per profile name, so per listener: a busy one must leave some for the
+    /// others. Not in [`Profile`], which those with the same rules share.
+    noticed: HashMap<String, PerSecond>,
 }
 
 /// Lets [`NOTICED_PER_SECOND`] through each second. Ordinary traffic can match
@@ -652,7 +654,7 @@ impl Waf {
                 .collect(),
             default_profile: bundle.waf_default_profile.clone(),
             max_decoded: DEFAULT_MAX_DECODED,
-            noticed: PerSecond::default(),
+            noticed: bundle.waf_profiles.keys().map(|name| (name.clone(), PerSecond::default())).collect(),
         })
     }
 
@@ -811,7 +813,7 @@ impl Waf {
                 .push(("waf_rule_id".into(), tx.matched_rules()[0].to_string().into()));
         }
         let detected = || Denial::detected(p, tx, stream, self.detect_rules.get(profile)?);
-        let noticed = || Denial::noticed(p, tx, stream, &self.noticed);
+        let noticed = || Denial::noticed(p, tx, stream, self.noticed.get(profile)?);
         if let Some(denial) = Denial::waived(p, tx, stream).or_else(detected).or_else(noticed) {
             denial.put(&mut v, req);
         }

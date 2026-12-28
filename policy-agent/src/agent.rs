@@ -5791,6 +5791,30 @@ mod tests {
         assert_eq!(logged, [below, request, &passed, below, request, &passed, &denied]);
     }
 
+    /// The limit was one for all, and what a quiet listener noticed got lost.
+    #[tokio::test]
+    async fn a_busy_listener_does_not_take_the_log_of_a_quiet_one() {
+        let path = events_path();
+        let rule = "SecRuleEngine On\nSecRule REQUEST_URI \"@contains odd\" \"id:920350,phase:1,pass,log,msg:'Odd'\"\n";
+        let profile = json!({"directives": rule});
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "busy",
+            "waf_profiles": {"busy": profile, "quiet": profile},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        for _ in 0..40 {
+            assert_eq!(agent.handle(&waf_req(http_request(), "busy", "/odd")).await.action, "allow");
+        }
+        assert_eq!(agent.handle(&waf_req(http_request(), "quiet", "/odd")).await.action, "allow");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let logged = events_of("waf", &path, 1).await;
+        let of = |name: &str| logged.iter().filter(|e| e["detail"]["profile"] == name).count();
+        assert_eq!(of("quiet"), 1);
+        // Two seconds' worth at most, if a new one began in between.
+        assert!((5..=10).contains(&of("busy")), "{}", of("busy"));
+    }
+
     /// A virtual patch that only detects has rules that let through, and left
     /// no trace: nobody could tell whether it may block.
     #[tokio::test]

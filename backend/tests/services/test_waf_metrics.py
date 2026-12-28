@@ -445,5 +445,73 @@ def test_latest_lines_miss_and_repeat_nothing_if_the_log_is_rotated_meanwhile(tm
     assert next(lines) == "4"
     log.rename(tmp_path / "agent.log.1")
     log.write_text("5\n")
-    assert list(lines) == ["3"]
+    assert list(lines) == ["3", "2", "1"]
     assert [x for x in waf_metrics.latest_lines() if x] == ["5", "4", "3"]
+
+
+def _event(n, module="waf", action="deny", listener=1, **detail):
+    detail = {"profile": f"listener_{listener}", **detail}
+    match = {"action": action, "module": module, "client": "1.2.3.4", "uri": f"/{n}", "unique_id": f"r{n}", "detail": detail}
+    return json.dumps({"time": datetime.now(UTC).isoformat(), "match": match}, separators=(",", ":"))
+
+
+def test_harmless_hits_do_not_push_out_what_was_blocked(temp_agent_paths, monkeypatch, client):
+    """After half an hour of them, there was no blocked event left to make an exception from."""
+    monkeypatch.setattr(waf_metrics.settings, "WAF_LOG_RETENTION_LINES", 10)
+    monkeypatch.setattr(waf_metrics, "_signal_agent_reopen", lambda: True)
+    log = Path(temp_agent_paths["log"])
+    log.write_text("\n".join([_event("denied"), _event("found", action="pass"), _event("ban", module="bans")]) + "\n")
+    for turn in range(4):
+        with log.open("a") as f:
+            f.writelines(_event(f"{turn}-{i}", action="pass", noticed=True) + "\n" for i in range(20))
+        assert waf_metrics.prune_waf_log_file() > 10
+    log.write_text(_event("last") + "\n")
+
+    events = client.get("/api/v1/waf/logs?limit=1000").json()["events"]
+    assert [e["uri"] for e in events if not e.get("noticed")] == ["/last", "/ban", "/found", "/denied"]
+    # Those of the current file and the one before, as always.
+    assert sum(1 for e in events if e.get("noticed")) == 20
+
+
+def test_what_was_blocked_is_kept_for_each_listener_and_not_forever(temp_agent_paths, monkeypatch):
+    monkeypatch.setattr(waf_metrics, "_KEPT_PER_LISTENER", 3)
+    old = json.loads(_event("old")) | {"time": (datetime.now(UTC) - timedelta(days=8)).isoformat()}
+    lines = [json.dumps(old), _event("quiet", listener=2), *(_event(i) for i in range(9))]
+    rotated = Path(temp_agent_paths["log"] + ".1")
+    rotated.write_text("\n".join(lines) + "\n")
+    # The second time as if it was interrupted before the log was renamed.
+    for _ in range(2):
+        waf_metrics._keep_blocked()
+        kept = Path(waf_metrics._kept_path()).read_text().splitlines()
+        assert [json.loads(line)["match"]["uri"] for line in kept] == ["/quiet", "/6", "/7", "/8"]
+
+
+def test_only_the_waf_is_counted_as_the_waf(db, temp_agent_paths):
+    modules = ["waf", "bans", "rules", "ratelimit", "policy", "armor"]
+    lines = [_event(m, module=m) for m in modules]
+    lines.append(json.dumps({"action": "deny", "rule_id": "1", "client": "1.2.3.4", "uri": "/old-agent"}))
+    Path(temp_agent_paths["log"]).write_text("\n".join(lines) + "\n")
+    assert waf_metrics.sample_waf_metrics()
+    assert [m.uri for m in db.query(WafMetric).order_by(WafMetric.id)] == ["/waf", "/old-agent"]
+
+
+def test_an_old_line_is_not_counted_as_a_new_one(db, temp_agent_paths):
+    """Such as after the database was away, or if the place in the log is lost."""
+    now = datetime.now(UTC)
+    times = {"old": now - timedelta(days=8), "recent": now - timedelta(days=2), "ahead": now + timedelta(hours=1)}
+    lines = [json.dumps(json.loads(_event(n)) | {"time": t.isoformat()}) for n, t in times.items()]
+    Path(temp_agent_paths["log"]).write_text("\n".join(lines) + "\n")
+    assert waf_metrics.sample_waf_metrics()
+    stored = {m.uri: m.captured_at.replace(tzinfo=UTC) for m in db.query(WafMetric)}
+    assert set(stored) == {"/recent", "/ahead"}
+    assert stored["/recent"] == times["recent"]
+    assert now - timedelta(seconds=1) <= stored["/ahead"] <= datetime.now(UTC)
+
+
+def test_top_paths_are_without_the_query(db, temp_agent_paths):
+    lines = [_event(n) for n in ("shop?q=1", "shop?q=2", "shop", "cart?")]
+    Path(temp_agent_paths["log"]).write_text("\n".join(lines) + "\n")
+    assert waf_metrics.sample_waf_metrics()
+    now = datetime.now(UTC)
+    top = waf_metrics.get_waf_summary(db, now - timedelta(minutes=5), now + timedelta(minutes=1))["top_uris"]
+    assert [(t["uri"], t["hits"]) for t in top] == [("/shop", 3), ("/cart", 1)]
