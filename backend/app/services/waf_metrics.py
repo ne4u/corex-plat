@@ -4,8 +4,10 @@ import os
 import re
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, BinaryIO
 
 import geoip2.database
 from sqlalchemy import text
@@ -242,6 +244,29 @@ def _offset_path() -> str:
 
 def _rotated_path() -> str:
     return settings.POLICY_AGENT_LOG_PATH + ".1"
+
+
+def _backwards(f: BinaryIO, block: int = 1 << 16) -> Iterator[str]:
+    """The lines of a file, the last first, without all of it in memory."""
+    rest = b""
+    position = f.seek(0, os.SEEK_END)
+    while position:
+        size = min(block, position)
+        position = f.seek(position - size)
+        rest, *lines = (f.read(size) + rest).split(b"\n")
+        yield from (line.decode("utf-8", "replace") for line in reversed(lines))
+    yield rest.decode("utf-8", "replace")
+
+
+def latest_lines() -> Iterator[str]:
+    """The lines of the log, the latest first, then those from before it was rotated."""
+    last = None
+    for path in (settings.POLICY_AGENT_LOG_PATH, _rotated_path()):
+        with suppress(FileNotFoundError), open(path, "rb") as f:
+            # Rotated in between: this is the file that was just read.
+            if (inode := os.fstat(f.fileno()).st_ino) != last:
+                last = inode
+                yield from _backwards(f)
 
 
 def _read_offsets() -> dict:

@@ -2485,7 +2485,8 @@
       "redirected": "Redirected",
       "challenged": "Challenged",
       "wouldBlock": "Would have been blocked",
-      "noticed": "Suspicious, not blocked"
+      "noticed": "Suspicious, not blocked",
+      "passed": "Let through"
     },
     "severity": {
       "EMERGENCY": "Emergency",
@@ -2499,6 +2500,7 @@
     },
     "events": {
       "description": "Requests that matched signatures, the latest first. If one of them was fine, make an exception for just that signature, field and path.",
+      "descriptionAll": "What the WAF and the other protections did, the latest first. Exceptions are for hits of signatures: choose “{{name}}” to see only those.",
       "descriptionGrouped": "The same signature, field and path in one row. Many addresses with the same hit are often normal visitors. Many hits from one address are often an attack.",
       "view": "View",
       "byRequest": "By request",
@@ -2506,10 +2508,13 @@
       "search": "Search events",
       "result": "Result",
       "allResults": "All results",
+      "protection": "Protection",
+      "allProtections": "All protections",
       "limit": "Number of events",
       "last": "Last {{number}}",
       "empty": "There are no WAF events yet. They show up once a request matches a signature.",
-      "nothingOn": "Nothing can show up here: no listener has a WAF policy that is on.",
+      "emptyAll": "There are no events yet. They show up once a protection acts on a request.",
+      "nothingOn": "No listener has a WAF policy that is on, so no hits of signatures can show up here.",
       "time": "Time",
       "request": "Request",
       "signatures": "Signatures",
@@ -2601,6 +2606,18 @@
         "pass": "Passes"
       },
       "logBadge": "Virtual patch"
+    },
+    "protections": {
+      "waf": "WAF Signatures",
+      "rules": "Security Rules",
+      "ratelimit": "Rate Limits",
+      "bans": "Bans",
+      "policy": "Request size limits",
+      "armor": "API Armor",
+      "req_fp": "Request fingerprints",
+      "logic": "Business Logic",
+      "leak_watch": "Leak watch",
+      "governance": "Agent Governance"
     }
   },
   "ciphers": {

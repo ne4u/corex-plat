@@ -60,7 +60,7 @@ export default function Waf() {
   const fileRef = useRef<HTMLInputElement>(null)
 
   const tab = TABS.find(({ id }) => id === params.get('tab'))?.id ?? 'policies'
-  const filter: EventFilter = { result: params.get('result') ?? '', listener: params.get('listener') ?? '', search: params.get('search') ?? '', view: params.get('view') ?? '' }
+  const filter: EventFilter = { module: params.get('module') ?? '', result: params.get('result') ?? '', listener: params.get('listener') ?? '', search: params.get('search') ?? '', view: params.get('view') ?? '' }
   const setFilter = (change: Partial<EventFilter>) =>
     setParams({ tab: 'events', ...Object.fromEntries(Object.entries({ ...filter, ...change }).filter(([, value]) => value)) }, { replace: true })
 

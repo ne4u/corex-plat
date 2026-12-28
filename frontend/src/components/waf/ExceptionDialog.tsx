@@ -22,7 +22,7 @@ const CHANGES = ['pass', 'deny'] as const
 const LOOK_BACK = 500
 
 const loadOptions = (): Promise<SignatureOptions> => wafExceptions.options().then(({ data }) => data)
-const loadEvents = (): Promise<WafEvent[]> => waf.logs(LOOK_BACK).then(({ data }) => readEvents(data))
+const loadEvents = (): Promise<WafEvent[]> => waf.logs(LOOK_BACK, { module: 'waf' }).then(({ data }) => readEvents(data))
 
 interface Form {
   name: string

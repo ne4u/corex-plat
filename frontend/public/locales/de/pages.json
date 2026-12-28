@@ -1899,7 +1899,8 @@
       "redirected": "Umgeleitet",
       "challenged": "Challenge gestellt",
       "wouldBlock": "Wäre blockiert worden",
-      "noticed": "Verdächtig, nicht blockiert"
+      "noticed": "Verdächtig, nicht blockiert",
+      "passed": "Durchgelassen"
     },
     "severity": {
       "EMERGENCY": "Notfall",
@@ -1913,6 +1914,7 @@
     },
     "events": {
       "description": "Anfragen, auf die Signaturen zutrafen, die neuesten zuerst. War eine davon in Ordnung, erstellen Sie eine Ausnahme nur für diese Signatur, dieses Feld und diesen Pfad.",
+      "descriptionAll": "Was die WAF und die anderen Schutzfunktionen getan haben, das Neueste zuerst. Ausnahmen gibt es für Treffer von Signaturen: Wählen Sie „{{name}}“, um nur diese zu sehen.",
       "descriptionGrouped": "Gleiche Signatur, gleiches Feld und gleicher Pfad in einer Zeile. Viele Adressen mit demselben Treffer sind oft normale Besucher. Viele Treffer von einer Adresse sind oft ein Angriff.",
       "view": "Ansicht",
       "byRequest": "Nach Anfrage",
@@ -1920,10 +1922,13 @@
       "search": "Ereignisse suchen",
       "result": "Ergebnis",
       "allResults": "Alle Ergebnisse",
+      "protection": "Schutz",
+      "allProtections": "Alle Schutzfunktionen",
       "limit": "Anzahl der Ereignisse",
       "last": "Letzte {{number}}",
       "empty": "Es gibt noch keine WAF-Ereignisse. Sie erscheinen, sobald eine Signatur auf eine Anfrage zutrifft.",
-      "nothingOn": "Hier kann nichts erscheinen: Kein Listener hat eine eingeschaltete WAF-Richtlinie.",
+      "emptyAll": "Es gibt noch keine Ereignisse. Sie erscheinen, sobald eine Schutzfunktion bei einer Anfrage eingreift.",
+      "nothingOn": "Kein Listener hat eine aktive WAF-Richtlinie. Deshalb können hier keine Treffer von Signaturen erscheinen.",
       "time": "Zeit",
       "request": "Anfrage",
       "signatures": "Signaturen",
@@ -2015,6 +2020,18 @@
         "pass": "Lässt durch"
       },
       "logBadge": "Virtueller Patch"
+    },
+    "protections": {
+      "waf": "WAF-Signaturen",
+      "rules": "Sicherheitsregeln",
+      "ratelimit": "Ratenlimits",
+      "bans": "Sperren",
+      "policy": "Größenlimits für Anfragen",
+      "armor": "API Armor",
+      "req_fp": "Anfrage-Fingerprints",
+      "logic": "Geschäftslogik",
+      "leak_watch": "Leck-Überwachung",
+      "governance": "Agent-Governance"
     }
   },
   "ciphers": {

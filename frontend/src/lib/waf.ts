@@ -83,6 +83,8 @@ export interface EventSignature {
 }
 
 export interface WafEvent {
+  /** Which protection it is from. Older agents were only a WAF, and do not say. */
+  module?: string | null
   time?: string | null
   unique_id?: string | null
   action?: string | null
@@ -319,8 +321,14 @@ export const BLANK_EXCEPTION: ExceptionFields = {
 export const readEvents = ({ events }: { events?: WafEvent[] }): WafEvent[] =>
   (events ?? []).map((event) => (/^\d+(\.\d+)?$/.test(event.time ?? '') ? { ...event, time: new Date(Number(event.time) * 1000).toISOString() } : event))
 
-/** The signatures behind an event. Older agents name one, and not what it matched. */
+/** What writes events in the policy agent. All but the WAF have a page of their own, or none. */
+export const PROTECTIONS = ['waf', 'rules', 'ratelimit', 'bans', 'policy', 'armor', 'req_fp', 'logic', 'leak_watch', 'governance'] as const
+export type Protection = (typeof PROTECTIONS)[number]
+export const protectionOf = ({ module }: WafEvent) => module || 'waf'
+
+/** The signatures behind an event. Older agents name one, and not what it matched. Only the WAF has them. */
 export function signaturesOf(event: WafEvent): EventSignature[] {
+  if (protectionOf(event) !== 'waf') return []
   if (event.rules?.length) return event.rules
   return event.rule_id ? [{ rule_id: event.rule_id, severity: event.severity ?? null, msg: event.msg ?? null }] : []
 }
@@ -331,11 +339,15 @@ export function pathOf(uri: string | null | undefined): string {
   try { return decodeURIComponent(path) } catch { return path }
 }
 
-export type Outcome = 'blocked' | 'redirected' | 'challenged' | 'wouldBlock' | 'noticed'
-export function outcomeOf({ action, noticed }: WafEvent): Outcome {
+export type Outcome = 'blocked' | 'redirected' | 'challenged' | 'wouldBlock' | 'noticed' | 'passed'
+/** As _event_result in backend/app/api/v1/waf.py. */
+export function outcomeOf(event: WafEvent): Outcome {
+  const { action, noticed } = event
   if (action === 'redirect') return 'redirected'
   if (action === 'challenge') return 'challenged'
   if (action === 'deny' || action === 'drop' || action === 'block') return 'blocked'
+  // A rule that allows or only logs did what it is for.
+  if (protectionOf(event) !== 'waf') return 'passed'
   return noticed ? 'noticed' : 'wouldBlock'
 }
 

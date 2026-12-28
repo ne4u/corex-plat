@@ -163,7 +163,7 @@ export default function PolicyDialog({ data, policy, start, isNew, onSave, onClo
           options={(['detect', 'block', 'off'] as const).map((value) => ({ value, label: t(`pages:waf.modes.${value}`), hint: t(`pages:waf.modeHints.${value}`) }))}
         />
         {!isNew && modeOf(row) === 'detect' && mode === 'block' && !passes && (
-          <Warning action={<Link to="/waf?tab=events&result=wouldBlock" className={LINK} onClick={onClose}>{t('pages:waf.policyDialog.lookFirst')}</Link>}>
+          <Warning action={<Link to="/waf?tab=events&module=waf&result=wouldBlock" className={LINK} onClick={onClose}>{t('pages:waf.policyDialog.lookFirst')}</Link>}>
             {t('pages:waf.policyDialog.startsBlocking')}
           </Warning>
         )}
