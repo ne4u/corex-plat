@@ -45,6 +45,22 @@ def test_enable_core_bot_subscribes_feed(client, db):
     assert res.json()["feeds"] == []
 
 
+def test_turning_on_again_loads_a_list_that_failed(client, db):
+    g = _core(db, "googlebot")
+    with patch(FETCH, side_effect=OSError("no route")):
+        first = client.put(f"/api/v1/verified-bots/{g.id}", json={"enabled": True}).json()
+    assert first["enabled"] is True and first["feeds"][0]["refresh_ok"] is False
+    with _fetch_ok():
+        again = client.put(f"/api/v1/verified-bots/{g.id}", json={"enabled": True}).json()
+    assert again["feeds"][0]["refresh_ok"] is True
+    assert db.query(DynamicFeed).filter_by(catalog_id="googlebot").one().last_entry_count == 1
+
+
+def test_test_endpoint_refuses_what_is_no_address(client):
+    res = client.post("/api/v1/verified-bots/test", json={"user_agent": "Googlebot/2.1", "ip": "example.com"})
+    assert res.status_code == 422 and "not an IP address" in res.json()["detail"]
+
+
 def test_core_bot_definition_is_locked(client, db):
     g = _core(db, "googlebot")
     res = client.put(f"/api/v1/verified-bots/{g.id}", json={"user_agent_patterns": ["x"]})

@@ -6303,66 +6303,168 @@
   },
   "verifiedBots": {
     "title": "Verified Bots",
-    "addBot": "Add Custom Bot",
-    "description": "Bots that claim an identity by User-Agent or Web Bot Auth Signature-Agent, and how the policy agent proves the claim: published IP-range feeds, forward-confirmed reverse DNS, or Web Bot Auth signatures. Every entry is off until you enable it. Enabling a bot subscribes to its IP feeds.",
-    "ruleHint": "Use bot.verified, bot.matched, bot.verification_pending, bot.slug, bot.category and bot.verification_method in security and risk rules. bot.verification_pending is true while a first-time DNS or key lookup is still running, so `bot.matched and not bot.verified and not bot.verification_pending` catches impostors without penalizing genuine crawlers on a cold cache.",
-    "signatureOnly": "(Signature-Agent only)",
-    "toggleLabel": "Enable {{name}}",
-    "confirmDelete": "Delete verified bot {{name}}?",
-    "feedsSubscribed": "Subscribed {{name}}'s IP-range feeds. Apply the configuration to start verifying.",
-    "feedProblems": "{{name}} is enabled, but some IP feeds are not ready: {{feeds}}. Until they load, this bot can only be verified by its other methods.",
+    "addBot": "Add bot",
+    "description": "Any visitor can call itself Googlebot. For each bot that is on, coreX finds out whether a visit really comes from it. This alone blocks and allows nothing: what happens to real and fake bots is up to your rules.",
+    "search": "Search bots",
+    "noMatches": "No bot matches your search.",
+    "onOf": "{{on}} of {{total}} on",
+    "allOn": "Turn all on",
+    "allOff": "Turn all off",
+    "allOnLabel": "Turn all on: {{name}}",
+    "allOffLabel": "Turn all off: {{name}}",
+    "openDetails": "Details and notes",
+    "moreFor": "Actions for {{name}}",
+    "confirmDelete": "Delete {{name}}? Its visits are no longer recognized.",
+    "confirmDeleteRules": "These rules name it and will no longer match it: {{rules}}",
     "table": {
       "enabled": "On",
       "name": "Bot",
-      "category": "Category",
-      "userAgent": "User-Agent patterns",
-      "methods": "Verification",
-      "source": "Source"
+      "methods": "Proof of identity",
+      "state": "Status",
+      "more": "Actions"
     },
     "categories": {
-      "search": "Search",
-      "ai_crawler": "AI crawler",
-      "ai_agent": "AI agent",
+      "search": "Search engines",
+      "ai_crawler": "AI crawlers",
+      "ai_agent": "AI agents",
       "monitoring": "Monitoring",
-      "custom": "Custom"
+      "custom": "Other"
     },
-    "sources": {
-      "core": "Core",
-      "custom": "Custom"
+    "categoryHelp": {
+      "search": "Read your pages so that people find them. A site that blocks them can disappear from search results.",
+      "ai_crawler": "Collect pages to train AI models or to answer questions with them.",
+      "ai_agent": "Open your pages because a person asked an AI assistant to.",
+      "monitoring": "Check whether your site works.",
+      "custom": "Everything else."
+    },
+    "about": {
+      "googlebot": "Google. Finds pages for Google Search.",
+      "bingbot": "Microsoft. Finds pages for Bing.",
+      "applebot": "Apple. Finds pages for Siri, Spotlight and Safari.",
+      "gptbot": "OpenAI. Collects pages to train its models.",
+      "oai-searchbot": "OpenAI. Finds pages for search in ChatGPT.",
+      "claudebot": "Anthropic. Collects pages to train its models.",
+      "claude-user": "Anthropic. Opens pages when someone asks Claude about them.",
+      "claude-searchbot": "Anthropic. Finds pages for search in Claude.",
+      "perplexitybot": "Perplexity. Finds pages for its answers.",
+      "youbot": "You.com. Finds pages for its search.",
+      "chatgpt-user": "OpenAI. Opens pages when someone asks ChatGPT about them.",
+      "chatgpt-agent": "OpenAI. A browser that ChatGPT uses to do something for a person.",
+      "google-agent": "Google. Uses pages to do something that a person asked for."
     },
     "methods": {
-      "ipFeed": "IP feed",
-      "rdns": "rDNS",
-      "webBotAuth": "Web Bot Auth"
+      "list": "IP list",
+      "dns": "DNS name",
+      "signature": "Signature"
+    },
+    "state": {
+      "off": "Off",
+      "on": "Ready",
+      "loading": "Loading its IP list…",
+      "turningOn": "Turning on…",
+      "ranges_one": "{{count}} IP range, updated {{date}}",
+      "ranges_other": "{{count}} IP ranges, updated {{date}}",
+      "stale_one": "The last update failed. {{count}} IP range from {{date}} is still used.",
+      "stale_other": "The last update failed. {{count}} IP ranges from {{date}} are still used.",
+      "listMissing": "Its IP list is not loaded. Until it is, real visits can only prove themselves by: {{methods}}.",
+      "listMissingOnly": "Its IP list is not loaded. Until it is, real visits count as fake, too.",
+      "loadAgain": "Load again"
+    },
+    "facts": {
+      "userAgent": "Calls itself",
+      "lists": "Has an address in",
+      "dns": "Has a DNS name ending in",
+      "signature": "Signs its requests as",
+      "slug": "Name in rules"
     },
     "modal": {
-      "addTitle": "Add Custom Bot",
       "editTitle": "Edit {{name}}",
-      "coreLocked": "Core bots ship with coreX. Only Enabled and Notes can change; definitions update with releases.",
-      "slug": "Slug",
+      "builtIn": "It comes with coreX and is kept up to date by it, so you can only change the notes.",
       "name": "Name",
-      "category": "Category",
-      "enabled": "Enabled",
-      "userAgentPatterns": "User-Agent patterns (one regex per line)",
-      "userAgentHint": "A request is a candidate when any pattern matches its User-Agent. Leave empty to match on Signature-Agent alone. Lookaround and backreferences are not supported.",
-      "feeds": "IP-range feeds",
-      "feedsHint": "Trusted network feeds from the Security Lists catalog. A client IP inside any of them verifies the bot.",
-      "rdnsSuffixes": "rDNS suffixes (one per line)",
-      "signatureAgents": "Web Bot Auth signature agents (https origins)",
-      "notes": "Notes"
+      "nameInRules": "Rules know it as bot.slug \"{{slug}}\".",
+      "category": "Kind",
+      "categoryHelp": "Rules can use it as bot.category \"{{category}}\".",
+      "claimTitle": "How to recognize it",
+      "claimHelp": "What a visit says about itself. Anyone can say it, so it proves nothing yet.",
+      "userAgentPatterns": "User-Agent",
+      "userAgentHelp": "One regular expression per line. Capital letters matter. Can be empty for a bot that signs its requests.",
+      "proofTitle": "How it proves that it is real",
+      "proofHelp": "Enter at least one. If you enter several, one of them is enough.",
+      "rdnsSuffixes": "DNS name of its address",
+      "rdnsHelp": "What the name ends in, one per line. The name also has to lead back to the address.",
+      "signatureAgents": "Signature",
+      "signatureHelp": "The https address that publishes its keys (Web Bot Auth), one per line.",
+      "feeds": "Published IP list",
+      "feedsHelp": "coreX downloads the lists that you choose and keeps them up to date.",
+      "notes": "Notes",
+      "enabled": "Turn it on",
+      "enabledHelp": "Visits are checked as soon as you apply the configuration."
     },
-    "test": {
-      "title": "Test a request",
-      "description": "Shows which bot a request would match and runs the IP-feed and rDNS checks from the manager. Web Bot Auth signatures are checked only by the policy agent at request time.",
+    "problems": {
+      "name": "Enter a name.",
+      "claim": "Enter how to recognize the bot: a User-Agent, or the address of its signature.",
+      "proof": "Enter at least one proof. Without it, anyone could pretend to be this bot."
+    },
+    "check": {
+      "open": "Check a visit",
+      "title": "Check a visit",
+      "description": "Is a visitor really the bot that it claims to be? Copy the address and the User-Agent from the log.",
+      "ip": "IP address",
       "userAgent": "User-Agent",
-      "ip": "Client IP",
-      "headers": "Extra headers (Name: value, one per line)",
-      "includeDisabled": "Include disabled bots",
-      "run": "Test",
-      "noMatch": "No verified bot matches this request.",
-      "verified": "Verified ({{method}})",
-      "unverified": "Claimed, not verified",
-      "disabledNote": "This bot is disabled, so the policy agent ignores it."
+      "moreHeaders": "The visit was signed",
+      "headers": "Headers",
+      "headersHelp": "One per line, as Name: value. Needed are Signature-Agent, Signature and Signature-Input.",
+      "run": "Check",
+      "running": "Checking…",
+      "needsIp": "Enter the IP address of the visitor.",
+      "none": "This visit does not claim to be any of these bots. It is treated like any other visitor.",
+      "verdict": {
+        "verified": "This is really {{name}}",
+        "failed": "This only pretends to be {{name}}",
+        "unknown": "It is not clear whether this is really {{name}}"
+      },
+      "list": {
+        "found": "The address is in the IP list {{list}}.",
+        "notFound": "The address is not in the IP list of the bot.",
+        "notLoaded": "The IP list of the bot is not loaded, so the address cannot be looked up.",
+        "notLoadedOff": "The IP list of the bot is only loaded once you turn the bot on, so the address cannot be looked up."
+      },
+      "dns": {
+        "confirmed": "The address belongs to {{host}}.",
+        "noAnswer": "The name server did not answer. Try again in a moment.",
+        "noName": "The address has no DNS name. It should end in {{names}}.",
+        "notConfirmed": "The address claims the name {{host}}, but that name leads to another address.",
+        "other": "The address belongs to {{host}}. The name should end in {{names}}."
+      },
+      "signature": {
+        "present": "The visit is signed, but the signature can only be checked while the visit happens.",
+        "missing": "The visit is not signed."
+      },
+      "isOff": "{{name}} is off, so its visits are not checked at the moment."
+    },
+    "rules": {
+      "title": "What happens to these visits",
+      "description": "The rules that use what coreX found out about a bot.",
+      "none": "No active rule uses it yet, so real and fake bots are treated like all other visitors.",
+      "onlyRisk": "Risk scoring is off, so the risk rules do nothing: real and fake bots are treated like all other visitors.",
+      "setUp": "Set up rules",
+      "kinds": {
+        "security": "Security rule",
+        "risk": "Risk rule",
+        "limit": "Rate limit"
+      },
+      "points": "{{points}} risk",
+      "scoringOff": "No effect: risk scoring is off",
+      "fieldsTitle": "Use it in your own rules",
+      "fields": {
+        "matched": "The visit says that it is one of the bots that are on.",
+        "verified": "It has proved it.",
+        "verification_pending": "The first check of this address is still running. The next visit has the answer.",
+        "slug": "Which bot, for example \"googlebot\".",
+        "category": "Which kind: \"search\", \"ai_crawler\", \"ai_agent\", \"monitoring\" or \"custom\".",
+        "verification_method": "The proof: \"ip_feed\", \"rdns\" or \"web_bot_auth\"."
+      },
+      "fakeHint": "This finds fake bots, without the real ones that are still being checked:"
     }
   },
   "businessLogic": {

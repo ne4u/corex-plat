@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 
 CATEGORIES = ("search", "ai_crawler", "ai_agent", "monitoring", "custom")
 CORE_EDITABLE_FIELDS = frozenset({"enabled", "notes"})
-RDNS_TIMEOUT_SECONDS = 0.2
+# Longer than in the agent, which keeps the answer of a slow name server for the next request. The admin sees only one.
+RDNS_TIMEOUT_SECONDS = 2.0
 UA_MATCH_TIMEOUT_SECONDS = 1.0
 
 _GOOGLE_RDNS = [".googlebot.com", ".google.com"]
@@ -179,11 +180,13 @@ def _copy(v: Any) -> Any:
 
 
 def ensure_feeds(db: Session, bot: VerifiedBot) -> list[dict[str, Any]]:
-    """Subscribe to (or re-enable) every catalog feed the bot verifies against.
+    """Subscribe to (or re-enable) every catalog feed the bot verifies against,
+    and load those again that have no addresses yet.
 
     Returns one status dict per feed; failures are reported, not raised, so an
     offline install still enables the bot (its lists just stay empty).
     """
+    from .security_list_feeds import refresh_feed
     from .threat_feed_catalog import CatalogError, subscribe
 
     results = []
@@ -193,7 +196,16 @@ def ensure_feeds(db: Session, bot: VerifiedBot) -> list[dict[str, Any]]:
             if not feed.enabled:
                 feed.enabled = True
                 db.commit()
-            results.append({"catalog_id": fid, "ok": True, "feed_id": feed.id, "created": False})
+            status = {"catalog_id": fid, "ok": True, "feed_id": feed.id, "created": False}
+            if not feed.last_entry_count:
+                try:
+                    refresh = refresh_feed(db, feed)
+                except Exception as exc:
+                    logger.warning("Refresh of catalog feed %s failed: %s", fid, exc)
+                    db.rollback()
+                    refresh = {"ok": False, "error": str(exc)}
+                status.update(refresh_ok=bool(refresh.get("ok")), error=refresh.get("error"))
+            results.append(status)
             continue
         try:
             out = subscribe(db, fid, starter_rule="none")
@@ -254,22 +266,32 @@ def _with_timeout(fn, *args):
         pool.shutdown(wait=False)
 
 
-def check_rdns(ip: str, suffixes: list[str]) -> tuple[bool, str | None]:
-    """PTR → suffix match → forward-confirm. Any failure is (False, host-or-None)."""
+def _no_such_name(exc: Exception) -> bool:
+    """Whether the name server answered that there is nothing, instead of not answering."""
+    if isinstance(exc, socket.herror):
+        return exc.errno in (1, 4)  # HOST_NOT_FOUND, NO_DATA
+    return isinstance(exc, socket.gaierror) and exc.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None))
+
+
+def check_rdns(ip: str, suffixes: list[str]) -> tuple[bool, str | None, bool]:
+    """PTR → suffix match → forward-confirm, as (confirmed, host-or-None, answered).
+
+    Without an answer (timeout, broken name server), "not confirmed" proves nothing.
+    """
     if not suffixes:
-        return False, None
+        return False, None, True
     try:
         host = (_with_timeout(_reverse_lookup, ip) or "").rstrip(".").lower()
-    except Exception:
-        return False, None
+    except Exception as exc:
+        return False, None, _no_such_name(exc)
     if not host or not any(host.endswith(s) for s in suffixes):
-        return False, host or None
+        return False, host or None, True
     try:
         addrs = _with_timeout(_forward_lookup, host)
-    except Exception:
-        return False, host
+    except Exception as exc:
+        return False, host, _no_such_name(exc)
     want = ipaddress.ip_address(ip)
-    return any(_same_ip(a, want) for a in addrs), host
+    return any(_same_ip(a, want) for a in addrs), host, True
 
 
 def _same_ip(a: str, want) -> bool:
@@ -279,17 +301,20 @@ def _same_ip(a: str, want) -> bool:
         return False
 
 
-def _ip_in_lists(db: Session, ip, list_names: list[str]) -> str | None:
+def _ip_in_lists(db: Session, ip, list_names: list[str]) -> tuple[str | None, int]:
+    """The list that has the address, and how many of the lists have any entries."""
+    filled = 0
     if not list_names:
-        return None
+        return None, filled
     for lst in db.query(NetworkList).filter(NetworkList.name.in_(list_names)).all():
+        filled += bool(lst.entries)
         for e in lst.entries:
             try:
                 if ip in ipaddress.ip_network(e.value, strict=False):
-                    return lst.name
+                    return lst.name, filled
             except ValueError:
                 continue
-    return None
+    return None, filled
 
 
 def select_candidate(bots: list[VerifiedBot], user_agent: str, signature_agent: str) -> VerifiedBot | None:
@@ -366,43 +391,58 @@ def signature_agent_origins(raw: str) -> list[str]:
 
 
 def check_request(db: Session, user_agent: str, ip: str, headers: dict[str, str], include_disabled: bool) -> dict[str, Any]:
-    q = db.query(VerifiedBot)
-    if not include_disabled:
-        q = q.filter(VerifiedBot.enabled.is_(True))
-    bots = q.order_by(VerifiedBot.id).all()
+    """What the agent would find out about a request.
+
+    A bot that is off is only looked for when no bot that is on matches, as the
+    agent sees only those. ``verdict`` is None without a bot, or
+
+    - ``verified``: the request comes from the bot,
+    - ``failed``: it only claims to,
+    - ``unknown``: a check could not be made (a list has no addresses yet, the
+      name server did not answer, or only the agent can check the signature).
+    """
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError as exc:
+        raise VerifiedBotError(f"{ip!r} is not an IP address") from exc
+    bots = db.query(VerifiedBot).order_by(VerifiedBot.id).all()
     lower = {k.lower(): v for k, v in (headers or {}).items()}
-    bot = select_candidate(bots, user_agent, lower.get("signature-agent", ""))
+    agent = lower.get("signature-agent", "")
+    bot = select_candidate([b for b in bots if b.enabled], user_agent, agent)
+    if bot is None and include_disabled:
+        bot = select_candidate([b for b in bots if not b.enabled], user_agent, agent)
     result: dict[str, Any] = {
-        "matched": bot is not None, "verified": False, "method": None,
+        "matched": bot is not None, "verified": False, "verdict": None, "method": None,
         "slug": None, "name": None, "category": None, "enabled": None, "checks": {},
     }
     if bot is None:
         return result
-    result.update(slug=bot.slug, name=bot.name, category=bot.category, enabled=bool(bot.enabled))
-    try:
-        addr = ipaddress.ip_address(ip)
-    except ValueError:
-        result["checks"]["error"] = "invalid IP"
-        return result
+    result.update(slug=bot.slug, name=bot.name, category=bot.category, enabled=bool(bot.enabled), verdict="verified")
 
-    list_names = _feed_list_names(db, list(bot.feed_catalog_ids or []))
-    hit = _ip_in_lists(db, addr, list_names)
-    result["checks"]["ip_feed"] = {"lists": list_names, "matched_list": hit}
+    feed_ids = list(bot.feed_catalog_ids or [])
+    list_names = _feed_list_names(db, feed_ids)
+    hit, filled = _ip_in_lists(db, addr, list_names)
+    loaded = bool(hit) or filled >= len(feed_ids)
+    result["checks"]["ip_feed"] = {"lists": list_names, "matched_list": hit, "loaded": loaded}
     if hit:
         result.update(verified=True, method="ip_feed")
         return result
 
-    ok, host = check_rdns(ip, list(bot.rdns_suffixes or []))
-    result["checks"]["rdns"] = {"suffixes": list(bot.rdns_suffixes or []), "host": host, "confirmed": ok}
+    ok, host, answered = check_rdns(str(addr), list(bot.rdns_suffixes or []))
+    result["checks"]["rdns"] = {
+        "suffixes": list(bot.rdns_suffixes or []), "host": host, "confirmed": ok, "answered": answered,
+    }
     if ok:
         result.update(verified=True, method="rdns")
         return result
 
+    signed = False
     if bot.signature_agents:
-        has_sig = "signature" in lower and "signature-input" in lower
+        signed = "signature" in lower and "signature-input" in lower
         result["checks"]["web_bot_auth"] = {
             "signature_agents": list(bot.signature_agents),
-            "signature_present": has_sig,
+            "signature_present": signed,
             "note": "Signatures are verified by the policy agent only.",
         }
+    result["verdict"] = "failed" if loaded and answered and not signed else "unknown"
     return result
