@@ -6,6 +6,7 @@ import os
 import zipfile
 from unittest.mock import MagicMock, patch
 
+import pytest
 from app.services import crs_downloader
 from app.services.crs_downloader import (
     _next_snapshot_id,
@@ -449,18 +450,59 @@ def test_a_failed_download_keeps_the_version_in_use(db, tmp_path, monkeypatch):
     assert get_crs_status(db)["files_present"] is True
 
 
+def _other_files() -> bytes:
+    """The same version, but not the same files."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(_make_crs_zip())) as old, zipfile.ZipFile(buf, "w") as new:
+        for name in old.namelist():
+            new.writestr(name, old.read(name) + b"# another file\n")
+    return buf.getvalue()
+
+
 def test_a_refused_apply_brings_the_files_back(db, tmp_path, monkeypatch):
     monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
     assert _download(db, _make_crs_zip())["ok"]
     before = _files(tmp_path)
     refused = {"rejected": True, "message": "the agent does not load it"}
-    buf = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(_make_crs_zip())) as old, zipfile.ZipFile(buf, "w") as new:
-        for name in old.namelist():
-            new.writestr(name, old.read(name) + b"# another file\n")
     with patch("app.services.angie.apply_config", return_value=refused):
-        res = _download(db, buf.getvalue(), pending=False)
+        res = _download(db, _other_files(), pending=False)
     assert res["ok"] is False and res["error"] == "the agent does not load it"
+    assert _files(tmp_path) == before
+    assert len(list_crs_snapshots(db)) == 1
+
+
+def test_a_refused_version_is_not_offered(db, tmp_path, monkeypatch):
+    """Nor does it push out one that works."""
+    monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
+    monkeypatch.setattr(crs_downloader.settings, "CRS_SNAPSHOT_MAX", 1)
+    assert _download(db, _make_crs_zip())["ok"]
+    before = _files(tmp_path)
+    with patch("app.services.angie.apply_config", return_value={"rejected": True, "message": "no"}):
+        assert not _download(db, _make_crs_zip("4.1.0"), pending=False, tag="v4.1.0")["ok"]
+    assert [s["version"] for s in list_crs_snapshots(db)] == ["v4.0.0"]
+    assert _files(tmp_path) == before
+    assert get_setting(db, "crs_active_version") == "4.0.0"
+
+
+@pytest.mark.parametrize("step", ["_next_snapshot_id", "set_setting", "_activate"])
+def test_an_error_after_the_download_keeps_the_version_in_use(db, tmp_path, monkeypatch, step):
+    monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
+    assert _download(db, _make_crs_zip())["ok"]
+    before = _files(tmp_path)
+    with patch.object(crs_downloader, step, side_effect=RuntimeError("database is locked")), pytest.raises(RuntimeError):
+        _download(db, _other_files())
+    assert _files(tmp_path) == before
+    assert get_crs_status(db)["files_present"] is True
+
+
+def test_an_error_after_a_refused_apply_keeps_the_version_in_use(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
+    assert _download(db, _make_crs_zip())["ok"]
+    before = _files(tmp_path)
+    with (patch("app.services.angie.apply_config", return_value={"rejected": True, "message": "no"}),
+          patch("app.services.config.mark_config_applied", side_effect=RuntimeError("database is locked")),
+          pytest.raises(RuntimeError)):
+        _download(db, _other_files(), pending=False)
     assert _files(tmp_path) == before
 
 

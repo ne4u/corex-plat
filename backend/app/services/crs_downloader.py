@@ -49,6 +49,16 @@ def get_active_crs_version(db: Session) -> str | None:
     return val if val else None
 
 
+def crs_setup(db: Session) -> str | None:
+    """The settings that the CRS in use comes with, or None if it is not there."""
+    version = get_active_crs_version(db)
+    try:
+        with open(os.path.join(_crs_dir(version), "crs-setup.conf.example"), encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except (OSError, TypeError):
+        return None
+
+
 def get_pinned_crs_version(db: Session) -> str | None:
     """Return the user-pinned CRS version, or None for 'latest'."""
     val = get_setting(db, "crs_pinned_version")
@@ -200,30 +210,47 @@ def _install(db: Session, version: str, file_hash: str, work: str, created_by: s
     except Exception as exc:
         logger.warning("rx normalization skipped for %s: %s", dest, exc)
 
-    if os.path.exists(dest):
-        os.rename(dest, old)
-    os.rename(new, dest)
+    placed, key = False, ""
 
     def put_back() -> None:
+        """What was there before, and nothing of this version. Once is enough."""
+        nonlocal placed, key
+        if placed:
+            placed = False
+            shutil.rmtree(dest, ignore_errors=True)
         if os.path.exists(old):
-            shutil.rmtree(dest)
             os.rename(old, dest)
+        if key:
+            db.query(Setting).filter(Setting.key == key).delete()
+            db.commit()
+            key = ""
 
-    snapshot_id = _next_snapshot_id(db)
-    snapshot_data = {
-        "id": snapshot_id,
-        "version": version,
-        "dir_version": dir_version,
-        "file_hash": file_hash,
-        "file_path": dest,
-        "created_at": _utcnow().replace(tzinfo=None).isoformat(),
-        "created_by": created_by,
-    }
-    set_setting(db, f"crs_snapshot_{snapshot_id}", json.dumps(snapshot_data))
+    try:
+        if os.path.exists(dest):
+            os.rename(dest, old)
+        os.rename(new, dest)
+        placed = True
 
-    _prune_crs_snapshots(db)
-
-    applied, refusal = _activate(db, dir_version, created_by, put_back)
+        snapshot_id = _next_snapshot_id(db)
+        snapshot_data = {
+            "id": snapshot_id,
+            "version": version,
+            "dir_version": dir_version,
+            "file_hash": file_hash,
+            "file_path": dest,
+            "created_at": _utcnow().replace(tzinfo=None).isoformat(),
+            "created_by": created_by,
+        }
+        key = f"crs_snapshot_{snapshot_id}"
+        set_setting(db, key, json.dumps(snapshot_data))
+        applied, refusal = _activate(db, dir_version, created_by, put_back)
+    except Exception:
+        # The caller deletes what is not in place.
+        db.rollback()
+        put_back()
+        raise
+    if not refusal:
+        _prune_crs_snapshots(db)
     return {"ok": not refusal, "version": version, "file_hash": file_hash, "applied": applied, "error": refusal}
 
 
