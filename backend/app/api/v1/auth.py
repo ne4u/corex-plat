@@ -1,9 +1,10 @@
 from zoneinfo import available_timezones
 
-from fastapi import APIRouter, Depends, Form, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
+from ...core.middleware import access_token_payload
 from ...models.auth import UserPreference
 from ...schemas.users import (
     ChangePasswordRequest,
@@ -161,11 +162,12 @@ def change_password_endpoint(
 
 @router.get("/auth/session")
 def get_session_settings_endpoint(
+    request: Request,
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
     _=Depends(rate_limit),
 ):
-    return get_session_settings(user, db)
+    return get_session_settings(user, db, access_token_payload(request))
 
 
 # ---------------------------------------------------------------------------

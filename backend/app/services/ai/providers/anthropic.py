@@ -7,11 +7,11 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from .base import (
+    Answer,
     Event,
     Message,
     ProviderAdapter,
     ProviderError,
-    extract_json_object,
     http_client,
     iter_sse_data,
     parse_arguments,
@@ -21,6 +21,8 @@ from .base import (
 ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
 ANTHROPIC_VERSION = "2023-06-01"
 MAX_TOKENS = 4096
+# A whole review in one answer.
+MAX_JSON_TOKENS = 16_000
 
 
 class AnthropicAdapter(ProviderAdapter):
@@ -139,10 +141,10 @@ class AnthropicAdapter(ProviderAdapter):
             }
         yield {"type": "done", "stop_reason": stop_reason}
 
-    async def complete_json(self, system: str, user: str, model: str) -> dict[str, Any]:
+    async def _complete(self, system: str, user: str, model: str, *, json_mode: bool) -> Answer:
         body = {
             "model": model,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": MAX_JSON_TOKENS,
             "system": system + "\n\nRespond with a single JSON object and nothing else.",
             "messages": [{"role": "user", "content": user}],
         }
@@ -151,7 +153,7 @@ class AnthropicAdapter(ProviderAdapter):
             await raise_for_status(resp)
             data = resp.json()
         text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
-        return extract_json_object(text)
+        return Answer(text, data.get("stop_reason"))
 
     async def list_models(self) -> list[str]:
         async with http_client() as client:

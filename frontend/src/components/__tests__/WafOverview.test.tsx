@@ -40,14 +40,14 @@ beforeEach(() => {
 describe('WafOverview', () => {
   it('compares with nothing if the events of that time are deleted already', async () => {
     h.summary.mockResolvedValue({ data: summary({ previous_kpis: null }) })
-    render(<WafOverview range={604800} rangeLabel="7d" />)
+    render(<WafOverview timeWindow={{ seconds: 604800 }} />)
     expect(await screen.findByTestId('waf-kpi-blocked')).toHaveTextContent('20')
     expect(screen.queryAllByTestId('waf-kpi-trend')).toHaveLength(0)
   })
 
   it('renders KPI values and trends against the previous window', async () => {
     h.summary.mockResolvedValue({ data: summary() })
-    render(<WafOverview range={3600} rangeLabel="1h" />)
+    render(<WafOverview timeWindow={{ seconds: 3600 }} />)
 
     expect(await screen.findByTestId('waf-kpi-blocked')).toHaveTextContent('20')
     expect(screen.getByTestId('waf-kpi-detected')).toHaveTextContent('10')
@@ -71,7 +71,7 @@ describe('WafOverview', () => {
   it('requests the selected range and reports loading', async () => {
     h.summary.mockResolvedValue({ data: summary() })
     const onLoadingChange = vi.fn()
-    render(<WafOverview range={3600} rangeLabel="1h" onLoadingChange={onLoadingChange} />)
+    render(<WafOverview timeWindow={{ seconds: 3600 }} onLoadingChange={onLoadingChange} />)
     await screen.findByTestId('waf-overview')
     const [from, to] = h.summary.mock.calls[0]
     expect(new Date(to).getTime() - new Date(from).getTime()).toBeCloseTo(3600 * 1000, -3)
@@ -83,7 +83,7 @@ describe('WafOverview', () => {
     h.summary.mockResolvedValue({
       data: summary({ heatmap: [{ time: '2026-12-21T09:00:00+00:00', count: 5 }] }),
     })
-    render(<WafOverview range={86400} rangeLabel="1d" />)
+    render(<WafOverview timeWindow={{ seconds: 86400 }} />)
     expect(await screen.findByText('When attacks happen')).toBeInTheDocument()
   })
 
@@ -91,14 +91,14 @@ describe('WafOverview', () => {
     h.summary.mockResolvedValue({
       data: summary({ kpis: kpis(), previous_kpis: kpis(), timeline: [], categories: [], top_rules: [], top_uris: [], top_clients: [], countries: {}, severity: [] }),
     })
-    render(<WafOverview range={300} rangeLabel="5m" />)
+    render(<WafOverview timeWindow={{ seconds: 300 }} />)
     expect(await screen.findByText('No WAF events captured in the selected time range.')).toBeInTheDocument()
     expect(screen.queryByTestId('waf-overview')).not.toBeInTheDocument()
   })
 
   it('shows an error when the summary fails to load', async () => {
     h.summary.mockRejectedValue(new Error('boom'))
-    render(<WafOverview range={300} rangeLabel="5m" />)
+    render(<WafOverview timeWindow={{ seconds: 300 }} />)
     expect(await screen.findByText('boom')).toBeInTheDocument()
   })
 })

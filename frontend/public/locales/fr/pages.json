@@ -310,7 +310,22 @@
       "nativeCompression": "Gzip/Deflate",
       "brotliZstd": "Brotli/Zstd",
       "webp": "WebP",
-      "savedOverTime": "Bande passante économisée au fil du temps"
+      "savedOverTime": "Bande passante économisée au fil du temps",
+      "cache": "Cache",
+      "totalHint": "Données que vos backends n'ont pas eu à envoyer ou vos visiteurs à télécharger.",
+      "nothing": "Rien n'a été économisé sur cette période.",
+      "hints": {
+        "cache": "Servi depuis le cache, pas par un backend",
+        "brotliZstd": "Réponses compressées pour les navigateurs modernes",
+        "nativeCompression": "Réponses compressées pour les autres navigateurs",
+        "webp": "Images converties dans un format plus léger"
+      },
+      "perInterval": "Octets économisés par intervalle",
+      "byBackend": "Économies par backend",
+      "deletedBackend": "Backend supprimé",
+      "failed": "Échec du chargement des métriques de bande passante. Nouvel essai toutes les 30 secondes.",
+      "showAll": "Afficher les {{n}}",
+      "showLess": "Afficher moins"
     },
     "frontendCharts": {
       "frontStatusCodeCount": "Nombre de codes de statut frontend",
@@ -362,8 +377,6 @@
       "countryMap": "Carte des pays"
     },
     "systemMetrics": "Métriques système",
-    "stickTableMetrics": "Métriques des tables stick",
-    "stickTableEntries": "Nombre d'entrées des tables stick",
     "status": {
       "refresh": "Actualiser",
       "pause": "Mettre en pause",
@@ -461,7 +474,8 @@
         "pagesTotal": "Pages totales",
         "pagesUsed": "Pages utilisées",
         "memory": "Mémoire",
-        "usage": "Utilisation"
+        "usage": "Utilisation",
+        "reserved": "Réservée"
       },
       "caches": {
         "title": "Caches",
@@ -476,6 +490,28 @@
         "maxSize": "Taille maximale",
         "usage": "Utilisation"
       }
+    },
+    "zones": {
+      "agentTitle": "Bannissements, limites de débit et visiteurs de confiance",
+      "bans": "Bannissements actifs",
+      "rateLimits": "Compteurs de limite de débit",
+      "trusted": "Visiteurs de confiance",
+      "cacheTitle": "Taille du cache sur disque",
+      "fullTitle": "Zones mémoire presque pleines",
+      "fullHint": "Une zone pleine peut perdre des entrées. L'onglet Statut liste toutes les zones."
+    },
+    "chart": {
+      "more": "+{{n}} de plus"
+    },
+    "window": {
+      "custom": "Personnalisée",
+      "title": "Période personnalisée",
+      "from": "De",
+      "to": "À",
+      "invalid": "Le début doit précéder la fin et être dans le passé.",
+      "hint": "Ou faites glisser la souris sur un graphique pour y sélectionner une période.",
+      "back": "Revenir à la période précédente",
+      "noData": "Aucune donnée pour cette période. Les anciennes métriques sont supprimées après un certain temps."
     }
   },
   "auditLogs": {

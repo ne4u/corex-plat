@@ -63,7 +63,7 @@ def test_plaintext_force_https_listener_is_redirect_only(db):
     cfg = angie.generate_config(db)
 
     assert "proxy_pass  http://plain_force_backend;" not in cfg
-    assert "return  301 https://$host$request_uri;" in cfg
+    assert "error_page  590  =301  https://$host$request_uri;" in cfg
     assert "location ~ ^/\\.well-known/acme-challenge/[A-Za-z0-9_-]+$" in cfg
 
 
@@ -76,7 +76,7 @@ def test_plaintext_force_https_infers_single_tls_target_port(db):
 
     cfg = angie.generate_config(db)
 
-    assert "return  301 https://$host:8443$request_uri;" in cfg
+    assert "error_page  590  =301  https://$host:8443$request_uri;" in cfg
 
 
 def test_canonical_companion_dedupes_legacy_plaintext_redirect(db):
@@ -92,7 +92,8 @@ def test_canonical_companion_dedupes_legacy_plaintext_redirect(db):
     # The legacy row itself is the :80 redirect server; no second competing
     # plaintext companion is generated for the TLS listener.
     assert cfg.count("listen  0.0.0.0:80") == 1
-    assert cfg.count("return  301 https://$host$request_uri;") == 1
+    assert cfg.count("=301  https://$host$request_uri;") == 1
+    assert "return  301" not in cfg
 
 
 def test_duplicate_enabled_listener_binds_fail_generation(db):

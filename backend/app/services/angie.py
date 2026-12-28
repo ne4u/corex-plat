@@ -49,6 +49,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -81,6 +82,7 @@ from app.services.listener_validation import (
     is_canonical_force_https,
     is_legacy_force_https,
     is_tcp_listener,
+    legacy_redirect_listeners,
     normalize_bind_address,
     redirect_target,
     shares_wildcard_socket,
@@ -1812,7 +1814,7 @@ def _emit_visitor_scheme(db: Session) -> str:
     ])
 
 
-def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
+def _emit_real_ip(backend: Backend, db: Session, header: str | None = None) -> list[str]:
     """CDN restore_client_ip → real_ip module.
 
     HAProxy read the FIRST XFF entry (req.hdr_ip(hdr,1)); nginx's
@@ -1824,7 +1826,7 @@ def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
     matching the ungated set-src exposure documented in the UI."""
     if not getattr(backend, "restore_client_ip", False):
         return []
-    hdr = _safe_token(getattr(backend, "client_ip_header", None) or "X-Forwarded-For")
+    hdr = _safe_token(header or getattr(backend, "client_ip_header", None) or "X-Forwarded-For")
     networks, comments = _trusted_networks(db)
     out = [
         f"real_ip_header  {hdr};",
@@ -2882,10 +2884,88 @@ def _emit_server_timing(listener: Listener, db: Session, ctx: _GenCtx) -> list[s
 
 # -- Redirects -----------------------------------------------------
 # HAProxy ran redirects in the request phase before use_backend —
-# server-level `if ($uri ~ ...) { return N ... }` reproduces that
-# ordering exactly (nginx `if` in server context allows return/set,
-# and for a response page, `rewrite ... last` goes to a location of the
-# rule that returns its status with its own page).
+# server-level `if ($uri ~ ...) { set …; goto … }` reproduces that
+# ordering exactly. For a response page, `rewrite ... last` goes to a
+# location of the rule that returns its status with its own page; the
+# agent sees the request on its way to that page.
+#
+# Not `return N` in the `if`: Angie runs that before it asks the policy agent,
+# so a redirect got past every rate limit and security rule. `try_files` comes
+# after the agent. It ends in a status of our own, which `error_page` makes a
+# redirect of; no visitor sees it, and no application can send it there.
+_REDIRECT_STATUS = 590
+_TO_HTTPS, _BY_RULE = "https", "rule"  # `redirected` in policy-agent/src/modules/rules.rs
+
+
+def _checked_redirect_body(kind: str, answer: list[str], ctx: _GenCtx) -> str:
+    """Location that redirects whoever the policy agent does not stop."""
+    return "\n".join([
+        # No application gets the request. So a redirect works without the
+        # agent as well, and nobody has to wait for a body to be checked.
+        "xngin_fail  open;",
+        "xngin_body_inspect  off;",
+        *ctx.cur_listener_vars,
+        f'xngin_var     redirect     "{kind}";',
+        *answer,
+    ])
+
+
+def _redirect_with_status(code: int, target: str, error_pages: list[str]) -> list[str]:
+    """For an address with its scheme: `error_page` takes others for a path of ours."""
+    return [
+        *error_pages,  # one `error_page` here ends those of the server
+        f"error_page  {_REDIRECT_STATUS}  ={code}  {target};",
+        f"try_files  /.cx-redirect  ={_REDIRECT_STATUS};",
+    ]
+
+
+def _first_real_ip(backends: Iterable[Backend | None], db: Session) -> list[str]:
+    """How the first of these backends that restores the address of the visitor
+    does it. No backend gets a redirected request, but the visitors of a CDN
+    must not share one rate limit."""
+    return next(filter(None, (_emit_real_ip(b, db) for b in backends if b)), [])
+
+
+def _real_ip_of_sites(listeners: list[Listener], ctx: _GenCtx, db: Session) -> list[str]:
+    """How a listener that only leads to these ones restores the address of the
+    visitor. It must not believe more than their sites do, as rules and limits
+    go by that address."""
+    from app.models.proxy import BackendRule
+
+    ids = {listener.id for listener in listeners}
+    backend_ids = {listener.default_backend_id for listener in listeners} | {
+        rule.backend_id for rule in db.query(BackendRule).filter(
+            BackendRule.listener_id.in_(ids), BackendRule.enabled.is_(True))}
+    backends = [ctx.backends[i] for i in sorted(backend_ids - {None}) if i in ctx.backends]
+    restoring = [b for b in backends if b.restore_client_ip]
+    # Without a list of trusted networks, a backend that restores it believes everybody.
+    if not restoring or (len(restoring) < len(backends) and not _trusted_networks(db)[0]):
+        return []
+    # Only one header can be used here. CDNs add the visitor to X-Forwarded-For,
+    # but may pass on what a visitor writes in the header of another CDN.
+    names = {(b.client_ip_header or "X-Forwarded-For").lower() for b in restoring}
+    return _emit_real_ip(restoring[0], db, None if len(names) == 1 else "X-Forwarded-For")
+
+
+def _emit_redirect_locations(
+    used: set[tuple[int, bool]], error_pages: list[str], real_ip: list[str], ctx: _GenCtx,
+) -> list[str]:
+    """Where `_emit_redirects` sends a request that a redirect is for."""
+    out: list[str] = []
+    for code, absolute in sorted(used):
+        name = _redirect_name(code, absolute)
+        if absolute:
+            answer = _redirect_with_status(code, "$cx_redirect_to", error_pages)
+        else:
+            # Angie completes a path with the scheme, host and port, but only here.
+            answer = [f"try_files  /.cx-redirect  {name}_send;"]
+            out.append(_block(f"location {name}_send", f"return  {code} $cx_redirect_to;"))
+        out.append(_block(f"location {name}", _checked_redirect_body(_BY_RULE, [*answer, *real_ip], ctx)))
+    return out
+
+
+def _redirect_name(code: int, absolute: bool) -> str:
+    return f"@cx_redirect_{code}" + ("" if absolute else "_path")
 
 # Angie copies variables as they are. In a header or query string, a line break
 # from the decoded path would start a new line of the message.
@@ -2913,8 +2993,8 @@ _SET_RAW_PATH = 'if ($request_uri ~ "^(?<cx_raw_path>[^?]*)") { }'
 _RAW_PATH = "${cx_raw_path}"
 
 
-def _redirect_action(r: Redirect, target: str, pattern: str, ctx: _GenCtx) -> str:
-    """What the `if` of a redirect does when the path matches `pattern`."""
+def _redirect_action(r: Redirect, target: str, ctx: _GenCtx, used: set[tuple[int, bool]]) -> str:
+    """What the `if` of a redirect does when the path matches its pattern."""
     if r.preserve_query:
         # After the target's own query string, and before its #part.
         url, hash_, part = target.partition("#")
@@ -2925,18 +3005,19 @@ def _redirect_action(r: Redirect, target: str, pattern: str, ctx: _GenCtx) -> st
                 ctx.http_maps.append(_AND_ARGS_MAP)
         target = f"{url}{joint}$args{hash_}{part}"
     code = r.code if r.code in (301, 302, 303, 307, 308) else 302
-    if r.type == "regex" and re.search(r"\$\d", target):
-        # `$1` is a part of the decoded path: as it is, "a%3Fb" would lead to
-        # another page. Angie only encodes it again in the arguments of a
-        # rewrite. The `?` at the end leaves out the visitor's own ones.
-        return f'rewrite {_map_quote(pattern)} {_map_quote(f"/?{target}?")}; return {code} $args;'
-    return f"return {code} {_map_quote(target)};"
+    absolute = bool(re.match(r"https?://", target, re.I))
+    used.add((code, absolute))
+    # `$1` is a part of the decoded path: as it is, "a%3Fb" would lead to
+    # another page. `set` encodes it again, which `return` does not.
+    return f"set $cx_redirect_to {_map_quote(target)}; goto {_redirect_name(code, absolute)};"
 
 
-def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
+def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> tuple[list[str], set[tuple[int, bool]]]:
+    """The lines for the server, and what `_emit_redirect_locations` has to add."""
     from app.models.routing import Redirect
 
     out: list[str] = []
+    used: set[tuple[int, bool]] = set()
     for r in db.query(Redirect).order_by(Redirect.priority, Redirect.id).all():
         if not _matches_listener(r, listener):
             continue
@@ -2971,8 +3052,8 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
             out.append(_SET_RAW_PATH)
         if _has_decoded_path(target, src) and _NO_LINE_BREAKS not in out:
             out.append(_NO_LINE_BREAKS)
-        out.append(f"if ($uri ~ {_map_quote(pat)}) {{ {_redirect_action(r, target, pat, ctx)} }}")
-    return out
+        out.append(f"if ($uri ~ {_map_quote(pat)}) {{ {_redirect_action(r, target, ctx, used)} }}")
+    return out, used
 
 
 # -- Rewrites ------------------------------------------------------
@@ -3813,8 +3894,8 @@ def _listener_has_challenge_action(db: Session, listener: Listener) -> bool:
     business-logic rule).
 
     force_https plain-HTTP listeners redirect everything to HTTPS — the
-    challenge must fire on the TLS listener after the redirect (the old
-    emit skipped these exactly the same way)."""
+    challenge must fire on the TLS listener after the redirect. The agent
+    leaves it out for requests that `_TO_HTTPS` marks."""
     if listener.force_https and not listener.ssl_enabled:
         return False
     # WAF rules — action or rate-limited action.
@@ -4343,19 +4424,29 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         ctx.server_add_headers = [line for line in out if line.startswith("add_header")]
         return out
 
+    error_pages = [line for line in [*lines, *listener_section_opts] if _directive(line) == "error_page"] or [
+        line for line in _render_angie_options(_global_raw_options(db))[1] if _directive(line) == "error_page"]
+
     # Legacy ownership model: plaintext force-HTTPS rows are redirect-only.
     # They never proxy their default backend or evaluate routing rules; ACME
     # remains available so HTTP-01 validation can complete over plaintext.
     if is_legacy_force_https(listener):
         all_listeners = db.query(Listener).filter(Listener.enabled.is_(True)).all()
         target = redirect_target("$host", inferred_legacy_target_port(listener, all_listeners))
+        real_ip = _first_real_ip([ctx.backends.get(listener.default_backend_id)], db)
+        if not real_ip and listener.proxy_protocol:
+            real_ip = ["real_ip_header  proxy_protocol;", *_emit_proxy_protocol_sources(db)]
         return _block("server", "\n".join([
             *default_listen,
             f"server_name  {name};",
             *before_certs,
             *lines,
             *headers({listener.default_backend_id or 0}),
-            *_force_https_redirect_locations(target),
+            # It often has no backend: those of the sites that it leads to know.
+            *(real_ip or _real_ip_of_sites(legacy_redirect_listeners(listener, all_listeners), ctx, db)),
+            *_emit_acme_locations(),
+            _block("location /", _checked_redirect_body(
+                _TO_HTTPS, _redirect_with_status(301, target, error_pages), ctx)),
             *listener_section_opts,
         ]))
     after_certs = lines
@@ -4371,7 +4462,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # selection — the same ordering HAProxy's request-phase emit had
     # (redirect → rewrite → route).
     real_ip = _emit_server_real_ip(listener, rows, ctx, db)
-    redirects = _emit_redirects(listener, db, ctx)
+    redirects, redirect_kinds = _emit_redirects(listener, db, ctx)
     rewrites = _emit_rewrites(listener, db, ctx)
     pages = any(f"location = {_EP_PATH}" in line for line in [*lines, *redirects])
     if redirects or rewrites:
@@ -4460,6 +4551,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         # Before the location bodies, which depend on them.
         header_lines = headers({default_id, *(route.rule.backend_id for route in checked)})
         own_locations = [*page_protect_locations(), *endpoints]
+        redirect_real_ip = [] if ctx.server_realip_active else _first_real_ip(
+            [backend, *(ctx.backends[route.rule.backend_id] for route in checked)], db) or ctx.location_real_ip
 
         guard = _emit_internal_path_guard(internal_patterns) if checked else []
         routing: list[str] = []
@@ -4496,6 +4589,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
             *real_ip,
             *_emit_site_routing(default_id, checked, ctx, bool(redirects or own_locations), pages),
             *redirects,
+            *_emit_redirect_locations(redirect_kinds, error_pages, redirect_real_ip, ctx),
             *(line for host, line in rewrites if not host or rewrite_sites[host] is site),
             *guard,
             *routing,
@@ -4560,8 +4654,7 @@ def _emit_acme_locations() -> list[str]:
 
 
 def _force_https_redirect_locations(target: str) -> list[str]:
-    """ACME-exempt redirect locations shared by canonical companions and
-    legacy plaintext force-HTTPS listeners."""
+    """ACME-exempt redirect locations of canonical companions."""
     return _emit_acme_locations() + [
         _block("location /", f"return  301 {target};")
     ]

@@ -310,7 +310,22 @@
       "nativeCompression": "Gzip/Deflate",
       "brotliZstd": "Brotli/Zstd",
       "webp": "WebP",
-      "savedOverTime": "随时间节省的带宽"
+      "savedOverTime": "随时间节省的带宽",
+      "cache": "缓存",
+      "totalHint": "后端无需发送或访客无需下载的数据。",
+      "nothing": "此时间范围内没有节省任何流量。",
+      "hints": {
+        "cache": "由缓存而非后端响应",
+        "brotliZstd": "为现代浏览器压缩的响应",
+        "nativeCompression": "为其他浏览器压缩的响应",
+        "webp": "转换为更小格式的图片"
+      },
+      "perInterval": "每个时间间隔节省的字节数",
+      "byBackend": "按后端统计的节省量",
+      "deletedBackend": "已删除的后端",
+      "failed": "加载带宽指标失败。每 30 秒重试一次。",
+      "showAll": "显示全部 {{n}} 项",
+      "showLess": "收起"
     },
     "frontendCharts": {
       "frontStatusCodeCount": "前端状态码计数",
@@ -362,8 +377,6 @@
       "countryMap": "国家/地区地图"
     },
     "systemMetrics": "系统指标",
-    "stickTableMetrics": "粘性表指标",
-    "stickTableEntries": "粘性表条目数",
     "status": {
       "refresh": "刷新",
       "pause": "暂停",
@@ -461,7 +474,8 @@
         "pagesTotal": "总页数",
         "pagesUsed": "已用页数",
         "memory": "内存",
-        "usage": "使用率"
+        "usage": "使用率",
+        "reserved": "已保留"
       },
       "caches": {
         "title": "缓存",
@@ -476,6 +490,28 @@
         "maxSize": "最大大小",
         "usage": "使用率"
       }
+    },
+    "zones": {
+      "agentTitle": "封禁、速率限制和受信任的访客",
+      "bans": "有效封禁",
+      "rateLimits": "速率限制计数器",
+      "trusted": "受信任的访客",
+      "cacheTitle": "磁盘上的缓存大小",
+      "fullTitle": "即将占满的内存区",
+      "fullHint": "区域占满后可能会丢失条目。“状态”选项卡列出了所有区域。"
+    },
+    "chart": {
+      "more": "另有 {{n}} 项"
+    },
+    "window": {
+      "custom": "自定义",
+      "title": "自定义时间范围",
+      "from": "从",
+      "to": "到",
+      "invalid": "开始时间必须早于结束时间，且必须是过去的时间。",
+      "hint": "也可以在图表上拖动来选择时间范围。",
+      "back": "返回上一个时间范围",
+      "noData": "此时间范围内没有数据。较早的指标会在一段时间后删除。"
     }
   },
   "auditLogs": {

@@ -50,6 +50,8 @@ export interface LiveSharedZone {
   pages_total: number
   percent_used: number
   bytes_total: number
+  /** Taken as a whole by its owner, so always full. */
+  reserved?: boolean
 }
 
 export interface LiveCache {

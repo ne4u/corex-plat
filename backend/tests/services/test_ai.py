@@ -15,7 +15,7 @@ from app.services.ai.providers import anthropic as anthropic_mod
 from app.services.ai.providers import gemini as gemini_mod
 from app.services.ai.providers import openai as openai_mod
 from app.services.ai.providers.anthropic import AnthropicAdapter
-from app.services.ai.providers.base import ProviderError
+from app.services.ai.providers.base import ProviderError, extract_json_object
 from app.services.ai.providers.gemini import GeminiAdapter, sanitize_schema
 from app.services.ai.providers.openai import OpenAIAdapter
 
@@ -281,6 +281,144 @@ async def test_openai_complete_json(monkeypatch):
     data = await OpenAIAdapter("sk").complete_json("sys", "user", "gpt-5-mini")
     assert data == {"risk_score": 40}
     assert json.loads(reqs[0].content)["response_format"] == {"type": "json_object"}
+
+
+ANSWER = {"summary": "Fine.", "suggestions": [{"kind": "note", "reason": "r"}]}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{}",
+        "```json\n{}\n```",
+        "Here you go: {}",
+        "Sure, for {{your site}}:\n\n{}\n\nReplace {{nonce}} later.",
+        "Sure, for {{your site}}: ```json {} ```",
+        '<think>Is {{"a": 1}} right?\n{{"summary": "a draft"}}\n</think>\n{}',
+        "The opening tag is missing, {{as here}}</think>{}",
+        # No tag at the end of the thoughts.
+        'First try:\n{{"summary": "a draft", "suggestions": []}}\nNot good.\n{}',
+        'First try: {{"summary": "a draft", "suggestions": []}}\n**Final answer:** {}',
+        'It should be like\n{{"summary": "...", "suggestions": [...]}}\n{}',
+        '{}\n\nFor example:\n{{"nonce": "abc"}}',
+    ],
+)
+def test_json_is_found_in_what_models_write_around_it(text):
+    assert extract_json_object(text.format(json.dumps(ANSWER))) == ANSWER
+
+
+def test_json_may_have_line_breaks_in_strings():
+    assert extract_json_object('{"summary": "One.\nTwo."}') == {"summary": "One.\nTwo."}
+
+
+def test_a_part_of_a_broken_answer_is_not_the_answer():
+    whole = '{"summary": "s", "suggestions": [\n{"kind": "note"},\n{"kind": "note"}\n]}'
+    for text in (whole[:-2], whole[:-12], whole[:12], "", None, "Looks good."):
+        with pytest.raises(ProviderError):
+            extract_json_object(text)
+
+
+def test_a_draft_is_not_the_answer_if_that_was_cut_off():
+    draft = '{"summary": "a draft", "suggestions": []}'
+    with pytest.raises(ProviderError):
+        extract_json_object(f"{draft}\nBetter:\n{json.dumps(ANSWER)[:-20]}")
+
+
+def _answers(monkeypatch, *answers):
+    """An OpenAI-compatible provider that gives these answers, one after the other."""
+    left = list(answers)
+
+    def handler(request):
+        answer = left.pop(0)
+        if isinstance(answer, (Exception, httpx.Response)):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        content, reason = answer
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}, "finish_reason": reason}]})
+
+    return _mock(monkeypatch, openai_mod, handler)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [("", "stop"), (None, "length"), ("Looks good to me.", "stop"), ('{"summary": "cut', "length")])
+async def test_an_unusable_answer_is_asked_for_again(monkeypatch, first):
+    reqs = _answers(monkeypatch, first, (json.dumps(ANSWER), "stop"))
+    assert await OpenAIAdapter("sk").complete_json("sys", "user", "m") == ANSWER
+    again = json.loads(reqs[1].content)
+    assert "JSON object only" in again["messages"][0]["content"] and "response_format" not in again
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer,message",
+    [
+        (("", "stop"), r"empty answer \(stop\)"),
+        (('{"summary": "cut', "length"), "output limit"),
+        (("Looks good to me.", "stop"), "requested format"),
+        (httpx.ReadTimeout(""), "No answer from the model within 120 seconds"),
+    ],
+)
+async def test_the_error_says_what_was_wrong_with_the_answer(monkeypatch, answer, message):
+    _answers(monkeypatch, answer, answer)
+    with pytest.raises(ProviderError, match=message):
+        await OpenAIAdapter("sk").complete_json("sys", "user", "m")
+
+
+GATEWAY_PAGE = "<!DOCTYPE html>\n<html><head>\n<title>1min.ai | 504:\n Gateway time-out</title></head><body>...</body></html>"
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_that_gives_up_is_a_reason_for_another_model(monkeypatch):
+    reqs = _answers(monkeypatch, httpx.Response(504, text=GATEWAY_PAGE))
+    with pytest.raises(ProviderError, match="before the model was done. Choose a model that is faster") as err:
+        await OpenAIAdapter("sk").complete_json("sys", "user", "m")
+    assert err.value.status_code == 504 and len(reqs) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_error_page_is_shown_as_its_title(monkeypatch):
+    _mock(monkeypatch, openai_mod, lambda r: httpx.Response(504, text=GATEWAY_PAGE))
+    with pytest.raises(ProviderError) as err:
+        await _collect(OpenAIAdapter("sk").stream_chat([{"role": "user", "content": "x"}], [], "m"))
+    assert str(err.value) == "Provider returned HTTP 504: 1min.ai | 504: Gateway time-out"
+
+
+@pytest.mark.asyncio
+async def test_a_model_without_json_mode_is_asked_without_it(monkeypatch):
+    refusal = httpx.Response(400, json={"error": {"message": "response_format is not supported with this model"}})
+    reqs = _answers(monkeypatch, refusal, (json.dumps(ANSWER), "stop"))
+    assert await OpenAIAdapter("sk").complete_json("sys", "user", "m") == ANSWER
+    assert ["response_format" in json.loads(r.content) for r in reqs] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_other_errors_are_not_tried_again(monkeypatch):
+    reqs = _answers(monkeypatch, httpx.Response(200, json={"error": {"message": "Out of credits"}}))
+    with pytest.raises(ProviderError, match="Out of credits"):
+        await OpenAIAdapter("sk").complete_json("sys", "user", "m")
+    assert len(reqs) == 1
+
+
+@pytest.mark.asyncio
+async def test_answer_in_parts_with_thoughts(monkeypatch):
+    parts = [{"type": "thinking", "thinking": [{"type": "text", "text": "{hm}"}]}, {"type": "text", "text": json.dumps(ANSWER)}]
+    _answers(monkeypatch, (parts, "stop"))
+    assert await OpenAIAdapter("sk").complete_json("sys", "user", "m") == ANSWER
+
+
+@pytest.mark.asyncio
+async def test_anthropic_and_gemini_say_when_the_answer_is_cut_off(monkeypatch):
+    cut = '{"summary": "cut'
+    _mock(
+        monkeypatch,
+        anthropic_mod,
+        lambda r: httpx.Response(200, json={"content": [{"type": "text", "text": cut}], "stop_reason": "max_tokens"}),
+    )
+    _mock(monkeypatch, gemini_mod, lambda r: httpx.Response(200, json={"candidates": [{"content": {}, "finishReason": "MAX_TOKENS"}]}))
+    for adapter in (AnthropicAdapter("k"), GeminiAdapter("k")):
+        with pytest.raises(ProviderError, match="output limit"):
+            await adapter.complete_json("s", "u", "m")
 
 
 @pytest.mark.asyncio

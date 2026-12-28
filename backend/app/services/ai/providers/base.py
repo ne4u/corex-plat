@@ -17,14 +17,17 @@ Messages use one provider-neutral shape::
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from ....core.config import get_settings
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 Event = dict[str, Any]
@@ -61,6 +64,9 @@ class ProviderError(Exception):
         return min((n for n in found if n >= 1000), default=None)
 
 
+_HTML_TITLE_RE = re.compile(r"<title>(.*?)</title>", re.I | re.S)
+
+
 def http_client() -> httpx.AsyncClient:
     """Return a new client for provider calls (tests monkeypatch this)."""
     return httpx.AsyncClient(
@@ -76,7 +82,9 @@ async def raise_for_status(resp: httpx.Response) -> None:
         body = (await resp.aread()).decode("utf-8", errors="replace")
     except Exception:
         body = ""
-    detail = body
+    # A gateway in front of the provider answers with a whole web page.
+    page = _HTML_TITLE_RE.search(body)
+    detail = " ".join(page.group(1).split()) if page else body
     try:
         data = json.loads(body)
         err = data.get("error") if isinstance(data, dict) else None
@@ -106,27 +114,42 @@ async def iter_sse_data(resp: httpx.Response) -> AsyncIterator[str]:
         yield "\n".join(buf)
 
 
-_JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
+# Reasoning models can put their thoughts before the answer, sometimes without the opening tag.
+_THOUGHTS_END_RE = re.compile(r"</think(?:ing)?>", re.I)
+# At the start of a line, after words as in "Here it is: {", or in a code fence.
+_OBJECT_START_RE = re.compile(r"(?:^(?:[\w*#][^\"{}\n]*)?|```(?:json)?\s*)(\{)", re.M | re.I)
+_LOOKS_LIKE_JSON_RE = re.compile(r'\{\s*"')
+# Not strict: models write line breaks inside of strings.
+_json_decoder = json.JSONDecoder(strict=False)
 
 
-def extract_json_object(text: str) -> dict[str, Any]:
-    """Parse the first JSON object from model output (tolerates code fences / prose)."""
-    text = (text or "").strip()
-    candidates = [text]
-    m = _JSON_BLOCK_RE.search(text)
-    if m:
-        candidates.insert(0, m.group(1))
-    start, end = text.find("{"), text.rfind("}")
-    if start != -1 and end > start:
-        candidates.append(text[start : end + 1])
-    for c in candidates:
-        try:
-            data = json.loads(c)
-        except (json.JSONDecodeError, ValueError):
+def extract_json_object(text: str | None) -> dict[str, Any]:
+    """Parse the JSON object in model output (tolerates thoughts, code fences and prose around it).
+
+    Thoughts without a tag at their end can have drafts of the answer. So a later
+    object counts if it has all that the one before has."""
+    text = _THOUGHTS_END_RE.split(text or "")[-1].strip()
+    starts = [m.start(1) for m in _OBJECT_START_RE.finditer(text)]
+    starts.append(text.find("{"))
+    answer: dict[str, Any] | None = None
+    done = 0
+    for start in starts:
+        # A part of an object is not the answer, nor is one of a broken object.
+        if start < done:
             continue
-        if isinstance(data, dict):
-            return data
-    raise ProviderError("Model did not return a JSON object")
+        try:
+            found, done = _json_decoder.raw_decode(text, start)
+        except json.JSONDecodeError as exc:
+            done = exc.pos
+            # What came before was a draft, and this is the answer, but cut off.
+            if _LOOKS_LIKE_JSON_RE.match(text, start):
+                answer = None
+            continue
+        if answer is None or found.keys() >= answer.keys():
+            answer = found
+    if answer is None:
+        raise ProviderError("Model did not return a JSON object")
+    return answer
 
 
 def parse_arguments(raw: Any) -> dict[str, Any]:
@@ -139,6 +162,33 @@ def parse_arguments(raw: Any) -> dict[str, Any]:
     except (json.JSONDecodeError, TypeError):
         return {"_raw": str(raw)}
     return data if isinstance(data, dict) else {"_value": data}
+
+
+_OTHER_MODEL = "Choose a model that is faster or reasons less."
+
+
+@dataclass
+class Answer:
+    """What a model said, and why it stopped."""
+
+    text: str
+    stop_reason: str | None = None
+
+    @property
+    def problem(self) -> str:
+        """Why there is no JSON in it, for the user."""
+        if (self.stop_reason or "").lower() in ("length", "max_tokens"):
+            return f"The model reached its output limit before the answer was complete. {_OTHER_MODEL}"
+        if not self.text.strip():
+            reason = f" ({self.stop_reason})" if self.stop_reason else ""
+            return f"The model returned an empty answer{reason}. Try again, or try a different model."
+        return "The model did not answer in the requested format. Try again, or try a different model."
+
+
+_ASK_AGAIN = (
+    "\n\nAn earlier answer to this request was empty, incomplete or not valid JSON. "
+    "Answer with the JSON object only, start with { and keep it short."
+)
 
 
 class ProviderAdapter:
@@ -156,8 +206,52 @@ class ProviderAdapter:
         raise NotImplementedError
         yield {}
 
-    async def complete_json(self, system: str, user: str, model: str) -> dict[str, Any]:  # pragma: no cover
+    async def _complete(self, system: str, user: str, model: str, *, json_mode: bool) -> Answer:  # pragma: no cover
         raise NotImplementedError
+
+    async def complete_json(self, system: str, user: str, model: str) -> dict[str, Any]:
+        """Return the JSON object the model answers with. Asks once more if there is none in the first answer."""
+        try:
+            try:
+                answer = await self._complete(system, user, model, json_mode=True)
+            except ProviderError as exc:
+                # Not every model behind a compatible API has a JSON mode.
+                if exc.status_code != 400 or "response_format" not in str(exc):
+                    raise
+                answer = await self._complete(system, user, model, json_mode=False)
+            try:
+                return extract_json_object(answer.text)
+            except ProviderError:
+                self._log_unusable(model, answer)
+            # Without the JSON mode, as some models return nothing in it.
+            answer = await self._complete(system + _ASK_AGAIN, user, model, json_mode=False)
+        except httpx.TimeoutException as exc:
+            raise ProviderError(
+                f"No answer from the model within {settings.AI_HTTP_TIMEOUT_SECONDS} seconds. {_OTHER_MODEL}"
+            ) from exc
+        except ProviderError as exc:
+            # 524 is the one of Cloudflare.
+            if exc.status_code not in (504, 524):
+                raise
+            raise ProviderError(
+                f"The provider ended the request before the model was done. {_OTHER_MODEL}", exc.status_code
+            ) from exc
+        try:
+            return extract_json_object(answer.text)
+        except ProviderError as exc:
+            self._log_unusable(model, answer)
+            raise ProviderError(answer.problem) from exc
+
+    def _log_unusable(self, model: str, answer: Answer) -> None:
+        logger.warning(
+            "No JSON object from %s model %s: stop reason %s, %d characters, start %r, end %r",
+            self.name,
+            model,
+            answer.stop_reason,
+            len(answer.text),
+            answer.text[:200],
+            answer.text[-100:],
+        )
 
     async def list_models(self) -> list[str]:  # pragma: no cover
         raise NotImplementedError

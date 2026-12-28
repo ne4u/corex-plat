@@ -374,6 +374,10 @@ def get_bytes_saved() -> dict[int, dict[str, int]]:
 # their existing consumers (MCP, /haproxy-stats, snapshot sampling).
 # ---------------------------------------------------------------------------
 
+# nginx-recode takes all pages of its zone at the start and manages them itself.
+# So this zone is always full, which says nothing about the images in it.
+RESERVED_ZONES = {"recode_webp"}
+
 LIVE_SLAB_WARN_PCT = 80
 LIVE_SLAB_CRIT_PCT = 95
 LIVE_CACHE_WARN_PCT = 95
@@ -513,6 +517,7 @@ def _live_shared_zones(root: dict[str, Any]) -> list[dict[str, Any]]:
             "pages_total": total,
             "percent_used": _pct(used, total),
             "bytes_total": total * _ANGIE_PAGE_SIZE,
+            "reserved": name in RESERVED_ZONES,
         })
     return out
 
@@ -573,6 +578,8 @@ def _live_alerts(
                 add("warning", "peer_busy", target, peer["connections"])
 
     for zone in shared_zones:
+        if zone["reserved"]:
+            continue
         if zone["percent_used"] >= LIVE_SLAB_CRIT_PCT:
             add("problem", "zone_full", zone["name"], zone["percent_used"])
         elif zone["percent_used"] >= LIVE_SLAB_WARN_PCT:

@@ -67,8 +67,9 @@ def test_a_redirect_encodes_the_groups_of_its_pattern(db):
     /new/a?b, and of /old/100%25 to the invalid /new/100%."""
     cfg = _redirect(db, r"^/old/(\d{4})/(.*)$", "https://new.test/$2?year=$1", code=308)
     pattern = r'"^/old/(\\d{4})/(.*)$"'
-    assert (f"if ($uri ~ {pattern}) {{ rewrite {pattern} "
-            '"/?https://new.test/$2?year=$1?"; return 308 $args; }') in cfg
+    # `set` encodes them, which `return` and `error_page` do not.
+    assert (f"if ($uri ~ {pattern}) {{ "
+            'set $cx_redirect_to "https://new.test/$2?year=$1"; goto @cx_redirect_308; }') in cfg
 
 
 @pytest.mark.parametrize("kind, source, target, expected", [
@@ -81,7 +82,7 @@ def test_a_redirect_encodes_the_groups_of_its_pattern(db):
 def test_a_redirect_keeps_its_target(db, kind, source, target, expected):
     """`#part` became "part", and `'`, `;` and braces were left out."""
     cfg = _redirect(db, source, target, type=kind)
-    assert f'if ($uri ~ "^/old") {{ return 301 "{expected}"; }}' in cfg
+    assert f'if ($uri ~ "^/old") {{ set $cx_redirect_to "{expected}"; goto @cx_redirect_301; }}' in cfg
 
 
 @pytest.mark.parametrize("target, expected", [
@@ -92,7 +93,7 @@ def test_a_redirect_keeps_its_target(db, kind, source, target, expected):
 ])
 def test_the_visitors_query_string_is_added_where_it_belongs(db, target, expected):
     cfg = _redirect(db, "^/old", target, preserve_query=True)
-    assert f'return 301 "{expected}";' in cfg
+    assert f'set $cx_redirect_to "{expected}";' in cfg
     assert cfg.count("map $is_args $cx_and {") == expected.count("$cx_and")
 
 
@@ -115,7 +116,7 @@ def test_a_redirect_cannot_get_line_breaks_from_the_path(db, source, target, ref
     cfg = _redirect(db, source, target)
     assert cfg.count(REFUSED) == int(refused)
     if refused:
-        assert cfg.index(REFUSED) < cfg.index("return 301")
+        assert cfg.index(REFUSED) < cfg.index("goto @cx_redirect_301")
 
 
 @pytest.mark.parametrize("target, kind, refused", [
@@ -173,9 +174,9 @@ def test_the_query_string_of_both_cannot_get_line_breaks_from_the_path(db):
 ])
 def test_a_redirect_can_use_expressions_of_haproxy(db, target, expected, raw):
     cfg = _redirect(db, "^/", target)
-    assert f'return 301 "{expected}";' in cfg
+    assert f'set $cx_redirect_to "{expected}";' in cfg
     assert cfg.count(RAW_PATH) == raw
-    assert not raw or cfg.index(RAW_PATH) < cfg.index("return 301")
+    assert not raw or cfg.index(RAW_PATH) < cfg.index("goto @cx_redirect_301")
     assert REFUSED not in cfg
 
 
@@ -220,7 +221,7 @@ ACME = 'if ($uri ~ "^/\\\\.well-known/acme-challenge/") { break; }'
 
 @pytest.mark.parametrize("add, rule", [
     (lambda db: _rewrite(db, "^/", "/cyber$uri"), "rewrite "),
-    (lambda db: _redirect(db, "^/", "https://new.test/"), "return 301"),
+    (lambda db: _redirect(db, "^/", "https://new.test/"), "goto @cx_redirect_301"),
 ])
 def test_lets_encrypt_is_answered_before_redirects_and_rewrites(db, add, rule):
     cfg = add(db)

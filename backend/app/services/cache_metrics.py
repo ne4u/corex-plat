@@ -164,7 +164,10 @@ def get_cache_metrics(
     Angie's status does not have the number of objects in a cache:
     ``disk_cache_objects`` is always 0.
 
-    Returns {"snapshots": [...], "summary": {...}, "backends": [...]}.
+    ``backends`` are those with a cache. ``savings`` are all that saved bytes in
+    any way, the one that saved the most first.
+
+    Returns {"snapshots": [...], "summary": {...}, "backends": [...], "savings": [...]}.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
     if to_ts is None:
@@ -246,6 +249,10 @@ def get_cache_metrics(
 
     # --- What compression and WebP saved ---
     prev_saved: dict[tuple[int, str], int] = {}
+    savings: dict[int, dict[str, int]] = {
+        bid: {"cache_bytes_saved": totals["bytes_saved"], **dict.fromkeys(_SAVED.values(), 0)}
+        for bid, totals in per_backend.items()
+    }
     for snap in snapshots:
         for how, name in _SAVED.items():
             value = (snap.bytes_saved or {}).get(how)
@@ -256,7 +263,11 @@ def get_cache_metrics(
             if snap.created_at >= from_ts:
                 bucket = _ensure_bucket(_bucket(snap.created_at, step))
                 if before is not None:
-                    bucket[name] += _counter_delta(value, before)
+                    rise = _counter_delta(value, before)
+                    bucket[name] += rise
+                    of_backend = savings.setdefault(
+                        snap.backend_id, dict.fromkeys(("cache_bytes_saved", *_SAVED.values()), 0))
+                    of_backend[name] += rise
 
     # --- Build response ---
     result_snapshots: list[dict[str, Any]] = []
@@ -350,7 +361,23 @@ def get_cache_metrics(
         for bid, totals in sorted(per_backend.items())
     ]
 
-    return {"snapshots": result_snapshots, "summary": summary, "backends": per_backend_result}
+    names = {bid: name for bid, name in db.query(Backend.id, Backend.name)}
+    savings_result = sorted(
+        (
+            # No name: the backend is deleted.
+            {"backend_id": bid, "name": names.get(bid), **saved, "total_bandwidth_saved": sum(saved.values())}
+            for bid, saved in savings.items()
+            if any(saved.values())
+        ),
+        key=lambda row: (-row["total_bandwidth_saved"], row["backend_id"]),
+    )
+
+    return {
+        "snapshots": result_snapshots,
+        "summary": summary,
+        "backends": per_backend_result,
+        "savings": savings_result,
+    }
 
 
 def _sampler_loop() -> None:

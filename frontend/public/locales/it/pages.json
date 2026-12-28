@@ -310,7 +310,22 @@
       "nativeCompression": "Gzip/Deflate",
       "brotliZstd": "Brotli/Zstd",
       "webp": "WebP",
-      "savedOverTime": "Banda risparmiata nel tempo"
+      "savedOverTime": "Banda risparmiata nel tempo",
+      "cache": "Cache",
+      "totalHint": "Dati che i backend non hanno dovuto inviare o i visitatori non hanno dovuto scaricare.",
+      "nothing": "Nessun risparmio in questo intervallo di tempo.",
+      "hints": {
+        "cache": "Risposte dalla cache, non da un backend",
+        "brotliZstd": "Risposte compresse per i browser moderni",
+        "nativeCompression": "Risposte compresse per tutti gli altri browser",
+        "webp": "Immagini convertite in un formato più piccolo"
+      },
+      "perInterval": "Byte risparmiati in ogni intervallo",
+      "byBackend": "Risparmio per backend",
+      "deletedBackend": "Backend eliminato",
+      "failed": "Impossibile caricare le metriche di banda. Nuovo tentativo ogni 30 secondi.",
+      "showAll": "Mostra tutti ({{n}})",
+      "showLess": "Mostra meno"
     },
     "frontendCharts": {
       "frontStatusCodeCount": "Conteggio Codici di Stato Front",
@@ -362,8 +377,6 @@
       "countryMap": "Mappa Paesi"
     },
     "systemMetrics": "Metriche di sistema",
-    "stickTableMetrics": "Metriche delle tabelle stick",
-    "stickTableEntries": "Conteggio voci delle tabelle stick",
     "status": {
       "refresh": "Aggiorna",
       "pause": "Pausa",
@@ -461,7 +474,8 @@
         "pagesTotal": "Pagine totali",
         "pagesUsed": "Pagine usate",
         "memory": "Memoria",
-        "usage": "Utilizzo"
+        "usage": "Utilizzo",
+        "reserved": "Riservata"
       },
       "caches": {
         "title": "Cache",
@@ -476,6 +490,28 @@
         "maxSize": "Dimensione massima",
         "usage": "Utilizzo"
       }
+    },
+    "zones": {
+      "agentTitle": "Ban, limiti di frequenza e visitatori attendibili",
+      "bans": "Ban attivi",
+      "rateLimits": "Contatori dei limiti di frequenza",
+      "trusted": "Visitatori attendibili",
+      "cacheTitle": "Dimensione della cache su disco",
+      "fullTitle": "Zone di memoria quasi piene",
+      "fullHint": "Una zona piena può perdere voci. La scheda Stato elenca tutte le zone."
+    },
+    "chart": {
+      "more": "+{{n}} altri"
+    },
+    "window": {
+      "custom": "Personalizzato",
+      "title": "Intervallo di tempo personalizzato",
+      "from": "Da",
+      "to": "A",
+      "invalid": "L'inizio deve precedere la fine ed essere nel passato.",
+      "hint": "Oppure trascina su un grafico per selezionare lì un intervallo.",
+      "back": "Torna all'intervallo precedente",
+      "noData": "Nessun dato per questo intervallo. Le metriche meno recenti vengono eliminate dopo un certo periodo."
     }
   },
   "auditLogs": {

@@ -30,7 +30,10 @@ api.interceptors.response.use(
       window.dispatchEvent(new CustomEvent('password-change-required'))
       return Promise.reject(err)
     }
-    if (err.response?.status === 401 && !err.config?.url?.startsWith('/auth/')) {
+    // An answer to the token before the last refresh says nothing about the current session.
+    const token = localStorage.getItem('token')
+    const current = !token || err.config?.headers?.Authorization === `Bearer ${token}`
+    if (err.response?.status === 401 && current && !err.config?.url?.startsWith('/auth/')) {
       localStorage.removeItem('token')
       clearAiChatStorage()
       window.location.href = '/login'
@@ -636,7 +639,7 @@ export const pageProtect = {
     content: (id: number) => api.get(`/page-protect/scripts/${id}/content`, { responseType: 'text' }),
     clientContent: (id: number) => api.get(`/page-protect/scripts/${id}/client-content`),
     // LLM refinement can take a while; allow up to the backend's provider timeout.
-    analyze: (id: number) => api.post(`/page-protect/scripts/${id}/analyze`, null, { timeout: 180_000 }),
+    analyze: (id: number) => api.post(`/page-protect/scripts/${id}/analyze`, null, { timeout: 300_000 }),
     analyzeAll: () => api.post('/page-protect/scripts/analyze-all'),
     analyses: (id: number) => api.get(`/page-protect/scripts/${id}/analyses`),
     variants: (id: number) => api.get(`/page-protect/scripts/${id}/variants`),
@@ -678,7 +681,7 @@ export const pageProtect = {
     api.get('/page-protect/recommend', { params: backendIds?.length ? { backend_ids: backendIds.join(',') } : {} }),
   // One model call; allow up to the backend's provider timeout.
   recommendReview: (data: { directives?: Record<string, string[]>; backend_ids?: number[] | null }) =>
-    api.post('/page-protect/recommend/review', data, { timeout: 180_000 }),
+    api.post('/page-protect/recommend/review', data, { timeout: 300_000 }),
 }
 
 export interface ExclusionInput {
@@ -829,7 +832,7 @@ export async function streamChat(
     }
     if (res.status === 403 && detail === 'password_change_required') {
       window.dispatchEvent(new CustomEvent('password-change-required'))
-    } else if (res.status === 401) {
+    } else if (res.status === 401 && localStorage.getItem('token') === token) {
       localStorage.removeItem('token')
       clearAiChatStorage()
       window.location.href = '/login'

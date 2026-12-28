@@ -96,6 +96,8 @@ class TOTPDisableRequest(BaseModel):
 class SessionSettingsResponse(BaseModel):
     timeout_minutes: int
     warning_seconds: int
+    # Of the token that was sent. The browser's clock may be wrong, so it cannot tell from ``exp`` alone.
+    expires_in: int | None = None
     password_expired: bool = False
     password_policy: dict[str, Any] = {}
 

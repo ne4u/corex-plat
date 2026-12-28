@@ -310,7 +310,22 @@
       "nativeCompression": "Gzip/Deflate",
       "brotliZstd": "Brotli/Zstd",
       "webp": "WebP",
-      "savedOverTime": "Largura de banda economizada ao longo do tempo"
+      "savedOverTime": "Largura de banda economizada ao longo do tempo",
+      "cache": "Cache",
+      "totalHint": "Dados que seus backends não precisaram enviar ou seus visitantes não precisaram baixar.",
+      "nothing": "Nada foi economizado neste período.",
+      "hints": {
+        "cache": "Respondido pelo cache, não por um backend",
+        "brotliZstd": "Respostas compactadas para navegadores modernos",
+        "nativeCompression": "Respostas compactadas para os demais navegadores",
+        "webp": "Imagens convertidas para um formato menor"
+      },
+      "perInterval": "Bytes economizados em cada intervalo",
+      "byBackend": "Economia por backend",
+      "deletedBackend": "Backend excluído",
+      "failed": "Falha ao carregar as métricas de largura de banda. Nova tentativa a cada 30 segundos.",
+      "showAll": "Mostrar todos ({{n}})",
+      "showLess": "Mostrar menos"
     },
     "frontendCharts": {
       "frontStatusCodeCount": "Contagem de Status Code Front",
@@ -362,8 +377,6 @@
       "countryMap": "Mapa de Países"
     },
     "systemMetrics": "Métricas do sistema",
-    "stickTableMetrics": "Métricas das tabelas stick",
-    "stickTableEntries": "Contagem de entradas das tabelas stick",
     "status": {
       "refresh": "Atualizar",
       "pause": "Pausar",
@@ -461,7 +474,8 @@
         "pagesTotal": "Páginas totais",
         "pagesUsed": "Páginas usadas",
         "memory": "Memória",
-        "usage": "Uso"
+        "usage": "Uso",
+        "reserved": "Reservada"
       },
       "caches": {
         "title": "Caches",
@@ -476,6 +490,28 @@
         "maxSize": "Tamanho máximo",
         "usage": "Uso"
       }
+    },
+    "zones": {
+      "agentTitle": "Banimentos, limites de taxa e visitantes confiáveis",
+      "bans": "Banimentos ativos",
+      "rateLimits": "Contadores de limite de taxa",
+      "trusted": "Visitantes confiáveis",
+      "cacheTitle": "Tamanho do cache em disco",
+      "fullTitle": "Zonas de memória quase cheias",
+      "fullHint": "Uma zona cheia pode perder entradas. A aba Status lista todas as zonas."
+    },
+    "chart": {
+      "more": "+{{n}} mais"
+    },
+    "window": {
+      "custom": "Personalizado",
+      "title": "Período personalizado",
+      "from": "De",
+      "to": "Até",
+      "invalid": "O início deve ser anterior ao fim e estar no passado.",
+      "hint": "Ou arraste sobre um gráfico para selecionar um período nele.",
+      "back": "Voltar ao período anterior",
+      "noData": "Não há dados para este período. As métricas antigas são excluídas depois de algum tempo."
     }
   },
   "auditLogs": {

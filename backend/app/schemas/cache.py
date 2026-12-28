@@ -145,6 +145,8 @@ class CacheMetricsResponse(BaseModel):
     summary: dict[str, Any] = Field(default_factory=dict)
     # The totals and how full the cache is, for each backend with samples.
     backends: list[dict[str, Any]] = Field(default_factory=list)
+    # What the cache, compression and WebP saved, for each backend that saved any.
+    savings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 __all__ = [

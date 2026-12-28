@@ -432,6 +432,9 @@ def test_cache_metrics_what_compression_and_webp_saved(client, db):
     assert sum(s["total_bandwidth_saved"] for s in data["snapshots"]) == 24_825
     # That is the list of the caches.
     assert [b["backend_id"] for b in data["backends"]] == [two.id]
+    # And this of all that saved something, the most first.
+    assert [(b["name"], b["total_bandwidth_saved"], b["webp_bytes_saved"], b["cache_bytes_saved"]) for b in data["savings"]] == [
+        ("saved_be2", 20_600, 20_000, 600), ("saved_be1", 4225, 0, 0)]
 
     summary = _metrics(client, f"step=300&backend_id={one.id}")["summary"]
     assert (summary["total_bandwidth_saved"], summary["hit_rate"]) == (4225, None)

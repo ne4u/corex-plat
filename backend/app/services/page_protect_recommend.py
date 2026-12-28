@@ -75,6 +75,13 @@ def _host(origin: str) -> str:
         return ""
 
 
+def path_of(url: str) -> str:
+    try:
+        return urlsplit(url).path or "/"
+    except ValueError:
+        return "/"
+
+
 @dataclass
 class _Origin:
     directive: str
@@ -83,6 +90,7 @@ class _Origin:
     in_window: int = 0
     late: int = 0
     urls: list[str] = field(default_factory=list)
+    paths: set[str] = field(default_factory=set)
     clients: set[str] = field(default_factory=set)
     evidence: set[str] = field(default_factory=set)
     flags: set[str] = field(default_factory=set)
@@ -95,6 +103,7 @@ class _Origin:
     manual: bool = False
 
     def add_url(self, url: str) -> None:
+        self.paths.add(path_of(url))
         if url not in self.urls and len(self.urls) < 5:
             self.urls.append(url)
 
@@ -273,8 +282,10 @@ def recommend_policy(db: Session, backend_ids: list[int] | None = None) -> dict[
             item.add_url(uri)
             if key:
                 item.clients.add(key)
-        elif (directive, origin) in origins and key:
-            origins[(directive, origin)].clients.add(key)
+        elif (directive, origin) in origins:
+            origins[(directive, origin)].paths.add(path_of(uri))
+            if key:
+                origins[(directive, origin)].clients.add(key)
 
     # --- Directives ---
     directives: dict[str, list[str]] = {"default-src": ["'self'"], "base-uri": ["'self'"], "form-action": ["'self'"]}
@@ -321,6 +332,7 @@ def recommend_policy(db: Session, backend_ids: list[int] | None = None) -> dict[
                 "occurrence_count": item.occurrence_count,
                 "distinct_ips": clients,
                 "sample_url": item.urls[0] if item.urls else "",
+                "paths": sorted(item.paths),  # for the AI review, not in the API
                 "evidence": sorted(item.evidence),
                 "flags": sorted(item.flags),
                 "category": item.category or item.rule_category,
