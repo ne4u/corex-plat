@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -155,6 +156,29 @@ def preflight() -> None:
             + ", ".join(conflicts)
             + ". This script tears down what it creates; remove those containers first."
         )
+
+
+PORT_TAKEN = re.compile(r"on endpoint (\S+) \(.*failed to bind host port \S+:(\d+)/(tcp|udp): address already in use")
+
+
+def start(env: dict, attempts: int = 3, pause: float = 10) -> None:
+    """Boot the stack. On the machines of GitHub, something else has port 443
+    now and then. The logs did not say what, so this shows it, and tries again.
+    Any other error is one of ours."""
+    for attempt in range(1, attempts + 1):
+        result = compose(env, "up", "-d", "--no-build", "--remove-orphans", check=False, capture=True)
+        print(result.stdout, flush=True)
+        if result.returncode == 0:
+            return
+        taken = PORT_TAKEN.search(result.stdout)
+        if not taken or attempt == attempts:
+            raise SmokeFailure(f"docker compose up failed ({result.returncode}), attempt {attempt}")
+        container, port, protocol = taken.groups()
+        print(f"::warning::Port {port}/{protocol} is taken by something else. Trying again.", flush=True)
+        subprocess.run(["sudo", "-n", "ss", "-anp", f"--{protocol}", f"sport = :{port}"], check=False)
+        # Docker could start this one without a network after such an error.
+        compose(env, "rm", "-sf", container, check=False)
+        time.sleep(pause)
 
 
 def inspect_container(name: str) -> dict | None:
@@ -783,7 +807,7 @@ def main() -> int:
     try:
         preflight()
         log(f"Starting stack (project={PROJECT}, data dir isolated)...")
-        compose(env, "up", "-d", "--no-build", "--remove-orphans")
+        start(env)
         wait_containers()
         smoke(env, env_values)
     except SmokeFailure as exc:
