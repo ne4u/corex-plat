@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listeners, rateLimits } from '../../services/api'
+import { formatSeconds } from '../businessLogic/model'
 import { presets } from '../../wizards/common'
 import type { Strictness } from '../../wizards/common'
 import {
@@ -10,7 +11,7 @@ import type { RateEnforceAction, RateLimitInput, RateTarget } from '../../wizard
 import Wizard, { ChoiceGroup, EnforceToggle, ListenerSelect, StrictnessPicker } from './Wizard'
 
 export default function RateLimitWizard({ onClose, onDone }: { onClose: () => void; onDone?: () => void }) {
-  const { t } = useTranslation('pages')
+  const { t, i18n } = useTranslation('pages')
   const [listenerList, setListenerList] = useState<any[]>([])
   const [target, setTarget] = useState<RateTarget>('login')
   const [path, setPath] = useState<string>(presets.rateLimit.targets.login.path_pattern ?? '')
@@ -85,11 +86,10 @@ export default function RateLimitWizard({ onClose, onDone }: { onClose: () => vo
               <StrictnessPicker value={strictness} onChange={setStrictness} />
               <p className="text-xs text-muted-foreground">
                 {t('pages:wizards.rateLimit.preview', {
-                  events: preview.events as number,
-                  window: preview.window_seconds as number,
-                  burst: preview.burst as number,
-                  duration: preview.duration_seconds as number,
-                })}
+                  limit: (preview.events as number) + (preview.burst as number),
+                  window: formatSeconds(preview.window_seconds as number, i18n.language),
+                })}{' '}
+                {t(`pages:wizards.rateLimit.over.${preview.action as string}`, { duration: formatSeconds(preview.duration_seconds as number, i18n.language) })}
               </p>
               <ListenerSelect listeners={listenerList} value={listenerId} onChange={setListenerId} allowAll />
               <EnforceToggle checked={enforce} onChange={setEnforce} />

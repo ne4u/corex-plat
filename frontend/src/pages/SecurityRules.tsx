@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, ShieldCheck, WandSparkles } from 'lucide-react'
-import { crowdsec, errorPages, listeners, securityRules } from '../services/api'
+import { errorPages, listeners, securityRules } from '../services/api'
 import { LoadState } from '../components/apiArmor/shared'
 import { TabHeader } from '../components/pageProtect/layout'
 import RuleDialog, { RuleFields } from '../components/securityRules/RuleDialog'
@@ -12,7 +12,7 @@ import useAction from '../hooks/useAction'
 import useConfirmedDelete from '../hooks/useConfirmedDelete'
 import useLoad from '../hooks/useLoad'
 import { notifyConfigChanged } from '../lib/configStatus'
-import { readsCrowdsec } from '../lib/crowdsec'
+import { missesCrowdsec } from '../lib/crowdsec'
 import { moveRule, readsResponse, RulesData, SecurityRule } from '../lib/securityRules'
 
 /** For the filter: only rules that name no listener. */
@@ -24,13 +24,7 @@ async function loadData(): Promise<RulesData> {
     // The page works without these.
     errorPages.list().then((res) => res.data, () => null),
   ])
-  const usesCrowdsec = (rules.data as SecurityRule[]).some(({ expression }) => readsCrowdsec(expression))
-  const crowdsecOff = usesCrowdsec && await crowdsec.settings.get().then(
-    (res) => !res.data.enabled,
-    // Its feature flag is off. Of anything else that goes wrong, nothing is known.
-    (err) => err?.response?.status === 403,
-  )
-  return { rules: rules.data, listeners: edges.data, pages, crowdsecOff }
+  return { rules: rules.data, listeners: edges.data, pages, crowdsecOff: await missesCrowdsec(rules.data) }
 }
 
 export default function SecurityRules() {
@@ -68,7 +62,7 @@ export default function SecurityRules() {
     return visible.length > 0 && (
       <RuleTable
         data={data!}
-        rules={visible}
+        rows={visible}
         all={rules.filter(inPhase)}
         busy={busy}
         onMove={(rule, target) => void run(rule.name, async () => {

@@ -3,9 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { Plus, X } from 'lucide-react'
 import ScopeField from '../ScopeField'
 import { Button, IconButton } from '../ui'
-import { Condition, Endpoint, ObjectRef, Scope, Source, splitAddress, Unit, UNIT_NAMES, unitOf, UNITS, withMissing } from './model'
+import { Condition, Endpoint, METHODS, ObjectRef, Scope, Source, splitAddress, Unit, UNIT_NAMES, unitOf, UNITS, withMissing } from './model'
 
-const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
 const CONDITION_SOURCES: Source[] = ['param', 'query', 'form', 'cookie']
 
 export function Field({ label, htmlFor, hint, children }: { label: string; htmlFor?: string; hint?: string; children: ReactNode }) {
@@ -245,7 +244,8 @@ export function Section({ title, children }: { title: string; children: ReactNod
 export function MoreOptions({ title, used, children }: { title: string; used: boolean; children: ReactNode }) {
   const [open] = useState(used)
   return (
-    <details open={open} className="rounded-lg border border-border p-4">
+    // The browser can't point at a wrong value that is hidden, and saving would do nothing without a word.
+    <details open={open} onInvalidCapture={(e) => { e.currentTarget.open = true }} className="rounded-lg border border-border p-4">
       <summary className="cursor-pointer text-sm font-medium">{title}</summary>
       <div className="mt-4 space-y-4">{children}</div>
     </details>

@@ -1,3 +1,4 @@
+import { crowdsec } from '../services/api'
 import type { RiskRule } from './riskScoring'
 import { SecurityRule, withoutTexts } from './securityRules'
 
@@ -48,7 +49,14 @@ export interface DecisionPage {
 }
 
 export interface XdpState {
-  settings: { enabled: boolean; mode: 'off' | 'monitor' | 'enforce'; mirror_crowdsec: boolean; allow_cidrs?: string[] }
+  settings: {
+    enabled: boolean
+    mode: 'off' | 'monitor' | 'enforce'
+    ja4t_mode?: 'off' | 'monitor' | 'enforce'
+    mirror_crowdsec: boolean
+    mirror_rate_bans?: boolean
+    allow_cidrs?: string[]
+  }
   /** The kernel sees a CDN or load balancer instead of visitors. */
   realip_active: boolean
   agent: { mirror_crowdsec?: boolean; mirrored?: { crowdsec?: number; skipped_crowdsec?: number } } | null
@@ -59,6 +67,16 @@ export const DECISION_VARIANT: Record<string, 'error' | 'warning'> = { ban: 'err
 
 /** Whether an expression uses what CrowdSec says about an address. */
 export const readsCrowdsec = (expression: string | null) => /\bcrowdsec\./i.test(withoutTexts(expression))
+
+/** Whether some of these read what CrowdSec says while it is off. */
+export async function missesCrowdsec(rules: { expression: string | null }[]): Promise<boolean> {
+  if (!rules.some(({ expression }) => readsCrowdsec(expression))) return false
+  return crowdsec.settings.get().then(
+    (res) => !res.data.enabled,
+    // Its feature flag is off. Of anything else that goes wrong, nothing is known.
+    (err) => err?.response?.status === 403,
+  )
+}
 
 /** As the last part of translation keys. */
 export type Connection = 'off' | 'stillOn' | 'noAgent' | 'unapplied' | 'failing' | 'ok' | 'connecting'
