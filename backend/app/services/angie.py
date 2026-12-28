@@ -110,8 +110,10 @@ _DYNAMIC_MODULES = [
     "ngx_http_headers_more_filter_module.so",
     "ngx_http_dynamic_limit_req_module.so",
     "ngx_http_cache_purge_module.so",
-    "ngx_http_image_filter_module.so",
 ]
+# Only where something uses it: an HA node that still has an older image lacks
+# it, and would refuse the whole config.
+_RECODE_MODULE = "ngx_http_recode_module.so"
 
 _MODULES_DIR = "/usr/lib/angie/modules"
 
@@ -296,7 +298,8 @@ def generate_main_section(db: Session | None = None) -> str:
         # opt-in. angie/entrypoint.sh turns it off on a node without them.
         lines.append("quic_bpf  on;")
     lines += ["", "# dynamic modules"]
-    lines += [f"load_module  {_MODULES_DIR}/{m};" for m in _DYNAMIC_MODULES]
+    modules = [*_DYNAMIC_MODULES, *([_RECODE_MODULE] if _webp_used(db) else [])]
+    lines += [f"load_module  {_MODULES_DIR}/{m};" for m in modules]
     lines.append("")
     lines.append(_block("events", "\n".join([
         f"worker_connections  {connections};",
@@ -1595,13 +1598,12 @@ def _in_module(line: str, module: str) -> str:
     return re.sub(r"^proxy_", f"{module}_", line)
 
 
-def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session, convert: bool = False) -> str:
-    """Shared upstream pass body for proxy locations and WebP fallbacks.
+def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
+    """Upstream pass body of a proxy location.
 
     Includes the pass itself, TLS profile, request headers, real-IP, and
-    listener vars. `convert` goes through generate_webp_server instead of
-    straight to the backend. For FastCGI and gRPC, `_location_proxy_body` still
-    has to put the lines through `_in_module`.
+    listener vars. For FastCGI and gRPC, `_location_proxy_body` still has to put
+    the lines through `_in_module`.
     """
     module = _proxy_module(backend)
     # Upstream TLS is backend-canonical. `proxy_ssl` doesn't exist in
@@ -1610,12 +1612,6 @@ def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session, convert: bo
     scheme = ("grpc" if module == "grpc" else "http") + ("s" if backend.upstream_tls_enabled else "")
     if module == "fastcgi":
         lines = _fcgi_location_body(backend, backend.fcgi_app)
-    elif convert:
-        lines = [
-            f"proxy_pass  http://{settings.IMG_2_WEBP_SOCKET};",
-            "proxy_http_version  1.1;",
-            f'proxy_set_header  {_WEBP_HEADER}  "{backend.id}";',
-        ]
     else:
         lines = [
             f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
@@ -1624,8 +1620,7 @@ def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session, convert: bo
             *_next_upstream_lines(backend, ctx),
             *_emit_upstream_tls_profile(backend, db, "http"),
         ]
-    if not convert:
-        lines += _silence_lines(backend, module, db)
+    lines += _silence_lines(backend, module, db)
     if backend.host_header:
         lines.append(f'proxy_set_header  Host  {_map_quote(backend.host_header)};')
     elif module != "fastcgi":  # which gets it unchanged, with the port
@@ -1648,15 +1643,12 @@ def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session, convert: bo
     return "\n".join(lines)
 
 
-def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session, role: str = "site") -> str:
-    """`role` is "site" for a routed location, or "convert" or "raw" for the
-    two that `_webp_locations` adds."""
-    convert = role == "convert"
+def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
     module = _proxy_module(backend)
-    lines = _site_location_lines(backend, ctx) + _upstream_pass_body(backend, ctx, db, convert).splitlines()
+    lines = _site_location_lines(backend, ctx) + _upstream_pass_body(backend, ctx, db).splitlines()
     if module == "proxy":
-        lines += _emit_cache_location(backend, ctx, convert)
-        lines += _emit_webp_location(backend, role)
+        lines += _emit_cache_location(backend, ctx)
+        lines += _emit_webp_location(backend)
     if module != "grpc":
         lines += _emit_compression_location(backend)
     lines = _with_request_header_rules(lines, backend, db, ctx)
@@ -1870,7 +1862,6 @@ class _GenCtx:
         # generate (rewrite guards, conditional header values) —
         # emitted in generate_http_section before the servers.
         self.http_maps: list[str] = []
-        self.webp_backends: dict[int, Backend] = {}
         self.err_codes: set[tuple[int, int]] = set()
         # Server-Timing: metrics flag + beacon-trust (cxid) — same
         # sources haproxy.py resolved.
@@ -2328,7 +2319,7 @@ def _cached_by_response(cc: CacheConfig) -> bool:
     return any(r.action == "cache" and r.match_type in _RESPONSE_MATCH_TYPES for r in active_rules(cc))
 
 
-def _cache_valid_lines(cc: CacheConfig, ttl: int, convert: bool) -> list[str]:
+def _cache_valid_lines(cc: CacheConfig, ttl: int) -> list[str]:
     """`proxy_cache_valid` lines: how long a cached response stays."""
     keep = set(_CACHE_GOOD_STATUS)
     for rule in cc.rules or []:
@@ -2337,10 +2328,6 @@ def _cache_valid_lines(cc: CacheConfig, ttl: int, convert: bool) -> list[str]:
                 code = code.strip()
                 keep |= set(range(int(code[0]) * 100, int(code[0]) * 100 + 100)) \
                     if code.endswith("xx") else {int(code)}
-    if convert:
-        # The loopback server's answer for "cannot be converted" is worth
-        # keeping, but its 502 and 504 stand for a failed backend.
-        keep = (keep | {415}) - {502, 504}
     codes = " ".join(str(code) for code in sorted(keep) if 200 <= code <= 599)
     return [
         f"proxy_cache_valid  {codes} {ttl}s;",
@@ -2403,12 +2390,10 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
                 rbody.append(f"{_map_quote('~' + pat)}  {1 if r.action == 'bypass' else 0};")
             # No rule on the response matches: a rule on the request decides.
             rbody.append(f"{_map_quote('~' + r'^0\|')}  0;")
-            # volatile: @webp_raw_* must not reuse the verdict on the response
-            # that @webp_convert_* got earlier in the same request.
             lines.append(_block(
                 f'map "{_cache_var(backend, "bypass")}|$upstream_http_content_type|$upstream_status" '
                 f'{_cache_var(backend, "nostore")}',
-                "\n".join(["volatile;", *rbody])))
+                "\n".join(rbody)))
 
         if cc.haproxy_rfc7234_compliance:
             any_rfc7234 = True
@@ -2423,7 +2408,7 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
     return lines
 
 
-def _emit_cache_location(backend: Backend, ctx: _GenCtx, convert: bool = False) -> list[str]:
+def _emit_cache_location(backend: Backend, ctx: _GenCtx) -> list[str]:
     cc = ctx.cache_configs.get(backend.id)
     if not cc:
         return []
@@ -2440,8 +2425,7 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx, convert: bool = False) 
         r.enabled and r.match_type in _RESPONSE_MATCH_TYPES for r in (cc.rules or [])
     ) else ""
     # process-vary parity: Accept joins the key so variants don't collide.
-    # Converted images are cached next to the originals.
-    variant = (" $http_accept" if cc.haproxy_process_vary else "") + (" webp" if convert else "")
+    variant = " $http_accept" if cc.haproxy_process_vary else ""
     # The URL as the backend gets it. In the decoded $uri, /a%3Fb=1 looks like
     # /a?b=1, and its response would be stored for the other page. The scheme
     # is part of it because of backends that redirect HTTP to HTTPS.
@@ -2449,7 +2433,7 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx, convert: bool = False) 
     return [
         f"proxy_cache  {zone};",
         f'proxy_cache_key  "$cx_scheme://$host$request_uri{rewritten}{variant}";',
-        *_cache_valid_lines(cc, ttl, convert),
+        *_cache_valid_lines(cc, ttl),
         # A response to a login or token belongs to that visitor only.
         # A WebSocket must get its backend, not the page stored for that URL.
         f"proxy_cache_bypass  {bypass} $http_authorization $cx_upgrade;",
@@ -2575,101 +2559,36 @@ def _emit_compression_location(backend: Backend) -> list[str]:
 
 
 # ------------------------------------------------------------------
-# Image→WebP — lua.img_2_webp parity via ngx_http_image_filter_module
+# Image→WebP — ngx_http_recode_module (https://github.com/ne4u/nginx-recode)
 # ------------------------------------------------------------------
 
-# The image filter reports a problem (a palette PNG, a GIF, no image at all)
-# as a 415 while the response is already on its way. `error_page` cannot start
-# another proxied request at that point, and the client gets an empty reply.
-# So images are converted behind an extra hop: a loopback server, whose 415 is
-# an ordinary upstream response that `proxy_intercept_errors` can act on.
-#
-#   routed location --goto--> @webp_convert_x --> loopback server --> backend
-#                                    \--415--> @webp_raw_x --> backend
-_WEBP_HEADER = "X-Corex-Webp-Backend"
-# Only requests that an <img> would make: a page load also accepts image/webp,
-# and would be fetched twice. GIFs always fail, the other formats gain nothing.
-_WEBP_OK_MAP = """map "$request_method$http_range|$http_accept|$uri" $webp_ok {
-    default  0;
-    "~*^GET\\|(?![^|]*text/html)[^|]*image/webp[^|]*\\|(?!.*\\.(?:gif|svgz?|webp|avif|ico)$)"  1;
-}"""
+# The module looks at what the backend sends, and at the Accept header of the
+# visitor. It sets `Vary: Accept` for images itself. What it cannot convert
+# goes out as it came. The proxy cache only has the originals: the module keeps
+# the converted images, by their content.
+_WEBP_LARGEST = 1 << 30  # The module takes no larger `webp_max_length`.
 
 
 def _webp_enabled(backend: Backend) -> bool:
     return bool((backend.options or {}).get("img_2_webp_enabled")) and _proxy_module(backend) == "proxy"
 
 
-def _emit_webp_location(backend: Backend, role: str) -> list[str]:
+def _webp_used(db: Session | None) -> bool:
+    return db is not None and any(map(_webp_enabled, db.query(Backend)))
+
+
+def _emit_webp_location(backend: Backend) -> list[str]:
     if not _webp_enabled(backend):
         return []
-    name = _safe_name(backend.name)
-    lines = ["add_header  Vary  Accept  always;"]
-    if role == "site":
-        lines.append(_block("if ($webp_ok)", f"goto  @webp_convert_{name};"))
-    elif role == "convert":
-        lines += [
-            "proxy_intercept_errors  on;",
-            f"error_page  415 502 504  = @webp_raw_{name};",
-            "recursive_error_pages  on;",
-        ]
-    return lines
-
-
-def _webp_locations(backend: Backend, ctx: _GenCtx, db: Session) -> list[str]:
-    """The two extra locations of a server block that routes to `backend`."""
-    ctx.webp_backends[backend.id] = backend
-    if _WEBP_OK_MAP not in ctx.http_maps:
-        ctx.http_maps.append(_WEBP_OK_MAP)
-    name = _safe_name(backend.name)
+    opts = backend.options or {}
+    quality = opts.get("img_2_webp_quality")
+    quality = settings.IMG_2_WEBP_DEFAULT_QUALITY if quality in (None, "") else int(quality)
+    max_size = int(opts.get("img_2_webp_max_size") or settings.IMG_2_WEBP_MAX_FILE_SIZE)
     return [
-        _block(f"location @webp_{role}_{name}", _location_proxy_body(backend, ctx, db, role))
-        for role in ("convert", "raw")
+        "webp  on;",
+        f"webp_quality  {max(0, min(100, quality))};",
+        f"webp_max_length  {max(1, min(_WEBP_LARGEST, max_size))};",
     ]
-
-
-def generate_webp_server(db: Session, ctx: _GenCtx) -> str:
-    """Loopback server that fetches images from the backends and converts
-    them. Request headers arrive ready for the backend and are passed on."""
-    if not ctx.webp_backends:
-        return ""
-    lines = [
-        f"listen  {settings.IMG_2_WEBP_SOCKET};",
-        "server_name  cx-webp;",
-        "access_log  off;",
-        # ip_hash and hash $remote_addr need the client's address.
-        "set_real_ip_from  unix:;",
-        "real_ip_header  X-Real-IP;",
-    ]
-    locations = [
-        _block("location /", "return  404;"),
-        _block("location @failed", "return  502;"),
-    ]
-    for backend in ctx.webp_backends.values():
-        opts = backend.options or {}
-        quality = opts.get("img_2_webp_quality")
-        quality = settings.IMG_2_WEBP_DEFAULT_QUALITY if quality in (None, "") else int(quality)
-        max_size = int(opts.get("img_2_webp_max_size") or settings.IMG_2_WEBP_MAX_FILE_SIZE)
-        scheme = "https" if backend.upstream_tls_enabled else "http"
-        lines.append(_block(f'if ($http_{_WEBP_HEADER.lower().replace("-", "_")} = "{backend.id}")',
-                            f"goto  @backend_{backend.id};"))
-        locations.append(_block(f"location @backend_{backend.id}", "\n".join([
-            f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
-            "proxy_http_version  1.1;",
-            f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
-            *_next_upstream_lines(backend, ctx),
-            *_emit_upstream_tls_profile(backend, db, "http"),
-            "proxy_set_header  Host  $http_host;",
-            'proxy_set_header  Connection  "";',
-            f'proxy_set_header  {_WEBP_HEADER}  "";',
-            # Past the image filter, which would make it a 415. That one is
-            # cached, and would outlast the failure.
-            "proxy_intercept_errors  on;",
-            "error_page  500 502 503 504  = @failed;",
-            "image_filter  convert webp;",
-            f"image_filter_webp_quality  {max(1, min(100, quality))};",
-            f"image_filter_buffer  {max(1, max_size)};",
-        ])))
-    return _block("server", "\n".join(lines + locations))
 
 
 # ------------------------------------------------------------------
@@ -4495,16 +4414,13 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     listener_section_opts = [
         line for line in listener_section_opts if _directive(line) != "server_name"
     ]
-    proxied: dict[tuple, tuple[str, list[str]]] = {}
+    proxied: dict[tuple, str] = {}
 
-    def proxy(backend: Backend) -> tuple[str, list[str]]:
-        """Location body and WebP locations of a backend, for any block."""
+    def proxy(backend: Backend) -> str:
+        """Location body of a backend, for any block."""
         key = (backend.id, *_site_location_lines(backend, ctx), *ctx.server_add_headers)
         if key not in proxied:
-            proxied[key] = (
-                _location_proxy_body(backend, ctx, db),
-                _webp_locations(backend, ctx, db) if _webp_enabled(backend) else [],
-            )
+            proxied[key] = _location_proxy_body(backend, ctx, db)
         return proxied[key]
 
     blocks: list[str] = []
@@ -4524,17 +4440,16 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         guard = _emit_internal_path_guard(internal_patterns) if checked else []
         routing: list[str] = []
         locations: list[str] = []
-        webp: dict[int, list[str]] = {}
         for route in checked:
             # First match wins. `goto` does not alter $uri, so the named
             # target preserves normal proxy behavior.
             routing += _emit_backend_rule_route(route, bool(guard))
-            body, webp[route.rule.backend_id] = proxy(ctx.backends[route.rule.backend_id])
-            locations.append(_block(f"location @cx_br_{int(route.rule.id)}", body))
+            locations.append(_block(
+                f"location @cx_br_{int(route.rule.id)}", proxy(ctx.backends[route.rule.backend_id])))
         if to_mcp and not whole:
             body = _mcp_gateway_proxy_body(ctx)
         elif backend:
-            body, webp[backend.id] = proxy(backend)
+            body = proxy(backend)
         else:
             # Not `return`: Angie runs that before it asks the policy agent, so
             # a request that a security rule blocks would get the 503 as well.
@@ -4563,7 +4478,6 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
             *own_locations,
             *acme,
             *locations,
-            *(line for extra in webp.values() for line in extra),
             *(listener_section_opts if is_default else _site_listener_options(listener_section_opts)),
         ])))
 
@@ -4972,7 +4886,7 @@ def generate_http_tuning(db: Session, raw: dict[str, str] | None = None) -> list
     """http{}-scope timeouts/retries/buffers/client limits (see angie_tuning).
 
     Emitted once at http scope so every proxy location inherits them,
-    including the WebP fallback and backend-rule named locations. Raises
+    including the backend-rule named locations. Raises
     angie_tuning.BufferGroupError when the effective proxy buffer settings
     would make Angie reject the config.
     """
@@ -5100,6 +5014,8 @@ def generate_http_section(db: Session) -> str:
         "server_names_hash_bucket_size  512;",
         f"server_names_hash_max_size  {max(512, 4 * ctx.most_server_names)};",
     )
+    if _webp_used(db):
+        parts += unless_raw(f"webp_cache  {settings.IMG_2_WEBP_CACHE_SIZE};")
     # Maps collected during server generation must precede the servers.
     if ctx.http_maps:
         # A rewrite or header rule adds the same map for each of its listeners.
@@ -5109,7 +5025,6 @@ def generate_http_section(db: Session) -> str:
         parts.append(fh)
     parts.append(generate_status_server(ctx, db))
     parts.append(generate_page_protect_sink_server(db))
-    parts.append(generate_webp_server(db, ctx))
     return _block("http", "\n".join(p for p in parts if p))
 
 

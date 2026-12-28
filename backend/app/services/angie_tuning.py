@@ -108,8 +108,8 @@ class Knob:
 
 
 # ---- http{} : upstream (proxy) behaviour --------------------------------
-# Applied at http scope so every proxy location (primary, WebP fallback,
-# named backend-rule locations) inherits them. MCP gateway locations set
+# Applied at http scope so every proxy location (primary, named
+# backend-rule locations) inherits them. MCP gateway locations set
 # their own proxy_read_timeout/proxy_send_timeout and keep overriding.
 HTTP_PROXY_KNOBS: tuple[Knob, ...] = (
     Knob("proxy_connect_timeout", "5s", "duration"),

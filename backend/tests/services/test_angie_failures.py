@@ -89,12 +89,6 @@ def test_unchecked_backends_keep_the_other_retry_conditions(db, setting, raw, ex
     assert re.findall(r"proxy_next_upstream  (.*);", location) == ([expected] if expected else [])
 
 
-def test_image_conversion_uses_the_same_retry_conditions(db):
-    _pool(db, checked=False, options={"img_2_webp_enabled": True})
-    loopback = angie.generate_config(db).split("server_name  cx-webp;", 1)[1]
-    assert WITHOUT_STATUS in loopback
-
-
 def test_mcp_replicas_are_not_taken_out_by_error_responses(db):
     team = Team(name="T", slug="t")
     db.add(team)

@@ -1,20 +1,14 @@
-"""Angie image-to-WebP conversion: the routed location, the loopback server
-that converts, and the @webp_raw_* fallback. Checked against a live Angie."""
+"""Angie image-to-WebP conversion with ngx_http_recode_module. What the module
+does with a response is tested in its own repository."""
 
+import json
 import re
 
 import pytest
-from app.core.config import get_settings
-from app.models.cache import CacheConfig, CacheRule
 from app.models.proxy import BackendRule
 from app.services import angie
+from app.services.settings import set_setting
 from tests.factories import make_backend, make_cache_config, make_fcgi_app, make_listener, make_server
-
-settings = get_settings()
-
-
-def _fallback_block(cfg: str, backend_name: str) -> str:
-    return _named_block(cfg, f"location @webp_raw_{backend_name} {{")
 
 
 def _named_block(cfg: str, marker: str) -> str:
@@ -30,106 +24,9 @@ def _named_block(cfg: str, marker: str) -> str:
     raise AssertionError(f"unclosed block: {marker}")
 
 
-def test_webp_emits_filter_and_fallback_location(db):
-    backend = make_backend(db, name="webp_backend")
-    backend.options = {"img_2_webp_enabled": True, "img_2_webp_quality": 70}
-    make_server(db, backend.id)
-    make_listener(db, backend=backend, name="webp_in")
-    db.flush()
-
-    cfg = angie.generate_config(db)
-
-    assert "image_filter_webp_quality  70;" in cfg
-    assert "error_page  415 502 504  = @webp_raw_webp_backend;" in cfg
-    assert "location @webp_raw_webp_backend" in cfg
-    fallback = _fallback_block(cfg, "webp_backend")
-    assert "proxy_pass  http://webp_backend;" in fallback
-    assert "proxy_set_header  Connection  $cx_connection;" in fallback
-    assert 'proxy_set_header  Host  $host;' in fallback
-    assert 'xngin_var  backend_id  "' in fallback
-
-
-def test_webp_fallback_uses_upstream_tls_and_host_header(db):
-    backend = make_backend(db, name="webp_tls")
-    backend.options = {"img_2_webp_enabled": True, "img_2_webp_quality": 80}
-    backend.upstream_tls_enabled = True
-    backend.host_header = "origin.example.com"
-    make_server(db, backend.id)
-    make_listener(db, backend=backend, name="webp_tls_in")
-    db.flush()
-
-    cfg = angie.generate_config(db)
-    fallback = _fallback_block(cfg, "webp_tls")
-
-    assert "proxy_pass  https://webp_tls;" in fallback
-    assert 'proxy_set_header  Host  "origin.example.com";' in fallback
-    assert "proxy_set_header  Connection  $cx_connection;" in fallback
-
-
-def test_webp_fallback_includes_listener_vars(db):
-    backend = make_backend(db, name="webp_vars")
-    backend.options = {"img_2_webp_enabled": True}
-    make_server(db, backend.id)
-    make_listener(db, backend=backend, name="webp_vars_in")
-    db.flush()
-
-    cfg = angie.generate_config(db)
-    fallback = _fallback_block(cfg, "webp_vars")
-
-    assert 'xngin_var  backend_id  "' in fallback
-    assert "listener_id" in fallback
-    assert "listener_name" in fallback
-
-
-def test_webp_quality_and_max_size_clamping(db):
-    backend = make_backend(db, name="webp_clamp")
-    backend.options = {
-        "img_2_webp_enabled": True,
-        "img_2_webp_quality": 150,
-        "img_2_webp_max_size": 2048,
-    }
-    make_server(db, backend.id)
-    make_listener(db, backend=backend, name="webp_clamp_in")
-    db.flush()
-
-    cfg = angie.generate_config(db)
-
-    assert "image_filter_webp_quality  100;" in cfg
-    assert "image_filter_buffer  2048;" in cfg  # no `b` suffix: "invalid value"
-
-
-def test_webp_default_quality_when_unset(db):
-    backend = make_backend(db, name="webp_defaults")
-    backend.options = {"img_2_webp_enabled": True}
-    make_server(db, backend.id)
-    make_listener(db, backend=backend, name="webp_defaults_in")
-    db.flush()
-
-    cfg = angie.generate_config(db)
-
-    assert "image_filter_webp_quality  80;" in cfg
-    assert "image_filter_buffer  10000000;" in cfg
-
-
-def test_webp_not_emitted_when_disabled(db):
-    backend = make_backend(db, name="no_webp")
-    backend.options = {"img_2_webp_enabled": False}
-    make_server(db, backend.id)
-    make_listener(db, backend=backend, name="no_webp_in")
-    db.flush()
-
-    cfg = angie.generate_config(db)
-
-    assert "image_filter  " not in cfg
-    assert "$webp_ok" not in cfg
-    assert "cx-webp" not in cfg
-    assert "image_filter_webp_quality" not in cfg
-    assert "@webp_raw_" not in cfg
-
-
-def _webp_config(db, cached=False, **fields):
+def _webp_config(db, cached=False, options=None, **fields):
     backend = make_backend(db, name="img", **fields)
-    backend.options = {"img_2_webp_enabled": True}
+    backend.options = {"img_2_webp_enabled": True, **(options or {})}
     make_server(db, backend.id)
     if cached:
         make_cache_config(db, backend.id, haproxy_enabled=True)
@@ -138,137 +35,104 @@ def _webp_config(db, cached=False, **fields):
     return backend, angie.generate_config(db)
 
 
-def test_images_are_converted_in_the_loopback_server_only(db):
-    """`image_filter` is not allowed in `if`. In the routed location itself, a
-    failed conversion ends in an empty reply, even with an error_page."""
-    backend, cfg = _webp_config(db)
-
-    site = _named_block(cfg, "location / {")
-    convert = _named_block(cfg, "location @webp_convert_img {")
-    server = cfg[cfg.index("server_name  cx-webp;"):]
-
-    assert cfg.count("image_filter  ") == 1
-    assert "image_filter  convert webp;" in server
-    assert f"listen  {settings.IMG_2_WEBP_SOCKET};" in cfg
-    assert "proxy_pass  http://img;" in server
-
-    assert "proxy_pass  http://img;" in site
-    assert "goto  @webp_convert_img;" in _named_block(site, "if ($webp_ok) {")
-    assert f"proxy_pass  http://{settings.IMG_2_WEBP_SOCKET};" in convert
-    assert f'proxy_set_header  X-Corex-Webp-Backend  "{backend.id}";' in convert
-    assert f'if ($http_x_corex_webp_backend = "{backend.id}")' in server
-    assert "proxy_intercept_errors  on;" in convert
-    assert "$webp_ok" not in convert + _fallback_block(cfg, "img")
+def _webp_lines(block: str) -> list[str]:
+    return [line.strip() for line in block.splitlines() if line.strip().startswith("webp")]
 
 
-@pytest.mark.parametrize("method, accept, uri, converted", [
-    ("GET", "image/avif,image/webp,image/*,*/*;q=0.8", "/a.jpg", True),
-    ("GET", "image/webp", "/media/1", True),
-    ("GET", "image/*,*/*;q=0.8", "/a.jpg", False),
-    # Would be fetched twice, because the page is not an image.
-    ("GET", "text/html,application/xhtml+xml,image/avif,image/webp,*/*;q=0.8", "/page", False),
-    # Would be sent to the backend twice.
-    ("POST", "image/webp,*/*", "/form", False),
-    ("HEAD", "image/webp,*/*", "/a.jpg", False),
-    # Always refused by the image filter, or already small.
-    ("GET", "image/webp,*/*", "/a.gif", False),
-    ("GET", "image/webp,*/*", "/a.SVG", False),
-    ("GET", "image/webp,*/*", "/a.webp", False),
-    ("GET", "*/*", "/image/webp", False),
+@pytest.mark.parametrize("options, quality, largest", [
+    ({}, 80, 10_000_000),
+    ({"img_2_webp_quality": None, "img_2_webp_max_size": None}, 80, 10_000_000),
+    ({"img_2_webp_quality": "", "img_2_webp_max_size": ""}, 80, 10_000_000),
+    ({"img_2_webp_quality": 70, "img_2_webp_max_size": 2048}, 70, 2048),
+    # The form offers 0 to 100, and the module takes all of them.
+    ({"img_2_webp_quality": 0}, 0, 10_000_000),
+    ({"img_2_webp_quality": 150}, 100, 10_000_000),
+    ({"img_2_webp_quality": -1, "img_2_webp_max_size": -1}, 0, 1),
+    # The module refuses more than 1 GB, and Angie the whole config with it.
+    ({"img_2_webp_max_size": 5_000_000_000}, 80, 1 << 30),
 ])
-def test_which_requests_are_converted(db, method, accept, uri, converted):
+def test_settings_of_the_backend(db, options, quality, largest):
+    _, cfg = _webp_config(db, options=options)
+    assert _webp_lines(_named_block(cfg, "location / {")) == [
+        "webp  on;", f"webp_quality  {quality};", f"webp_max_length  {largest};"]
+
+
+def test_images_are_converted_on_the_way_out(db):
+    """They took a second request to an internal server of Angie, and a third
+    one to the backend if that server could not convert them."""
+    _, cfg = _webp_config(db, upstream_tls_enabled=True, host_header="origin.example.com")
+    location = _named_block(cfg, "location / {")
+
+    assert cfg.count("proxy_pass  https://img;") == location.count("proxy_pass  https://img;") == 1
+    assert 'proxy_set_header  Host  "origin.example.com";' in location
+    assert not re.search(r"image_filter|cx-webp|@webp|Corex-Webp|\$webp_ok", cfg)
+    # The module does that, and for images only.
+    assert "Vary" not in cfg
+
+
+def _modules(cfg: str) -> list[str]:
+    return re.findall(r"load_module\s+\S+/(\S+);", cfg)
+
+
+def test_module_is_loaded_instead_of_the_image_filter(db):
     _, cfg = _webp_config(db)
-    source, pattern = re.search(r'map "([^"]+)" \$webp_ok \{\s+default  0;\s+"~\*([^"]+)"  1;', cfg).groups()
-    value = source.replace("$request_method", method).replace("$http_range", "")
-    value = value.replace("$http_accept", accept).replace("$uri", uri)
-    assert bool(re.search(pattern, value, re.I)) is converted
+    modules = _modules(cfg)
+    assert modules[0] == "ngx_http_xngin_module.so"
+    assert modules.count("ngx_http_recode_module.so") == 1
+    assert "ngx_http_image_filter_module.so" not in modules
 
 
-def test_range_requests_are_not_converted(db):
-    _, cfg = _webp_config(db)
-    source, pattern = re.search(r'map "([^"]+)" \$webp_ok \{\s+default  0;\s+"~\*([^"]+)"  1;', cfg).groups()
-    assert source.startswith("$request_method$http_range|")
-    assert not re.search(pattern, "GETbytes=0-9|image/webp|/a.jpg", re.I)
+def test_without_webp_an_older_node_still_takes_the_config(db):
+    """Its image does not have the module."""
+    _, cfg = _webp_config(db, options={"img_2_webp_enabled": False})
+    assert _webp_lines(cfg) == []
+    assert "ngx_http_recode_module.so" not in _modules(cfg)
 
 
-def test_converted_images_have_their_own_cache_key(db):
+def test_fastcgi_backend_has_no_webp(db):
+    _, cfg = _webp_config(db, fcgi_app_id=make_fcgi_app(db).id)
+    assert _webp_lines(cfg) == []
+    assert "ngx_http_recode_module.so" not in _modules(cfg)
+
+
+def test_only_originals_are_in_the_proxy_cache(db):
+    """The module keeps the converted images itself, by their content."""
     _, cfg = _webp_config(db, cached=True)
-
-    def key(marker):
-        return re.search(r'proxy_cache_key  "([^"]+)";', _named_block(cfg, marker)).group(1)
-
-    site = key("location / {")
-    assert key("location @webp_raw_img {") == site
-    assert key("location @webp_convert_img {") == site + " webp"
+    assert re.findall(r'proxy_cache_key  "([^"]+)";', cfg) == ["$cx_scheme://$host$request_uri $http_accept"]
+    assert " 415 " not in cfg
 
 
-def test_backend_failures_are_not_cached_by_the_conversion(db):
-    """An outage left a cached 502 behind in the raw location, which reused the
-    verdict of the convert location and saw a list of two statuses."""
-    backend, _ = _webp_config(db, cached=True)
-    config = db.query(CacheConfig).filter_by(backend_id=backend.id).one()
-    db.add(CacheRule(cache_config_id=config.id, match_type="status_code", pattern="5xx", action="bypass", tier="memory"))
-    db.flush()
-    db.expire_all()
-
-    cfg = angie.generate_config(db)
-    convert = _named_block(cfg, "location @webp_convert_img {")
-    nostore = f"$cache_{backend.id}_nostore"
-
-    assert f"{nostore} $http_authorization $cx_upgrade;" in convert
-    assert f"{nostore} $http_authorization $cx_upgrade;" in _fallback_block(cfg, "img")
-    rules = re.search(rf'map "[^"]+" {re.escape(nostore)} {{(.*?)\n    }}', cfg, re.S)[1]
-    assert "volatile;" in rules
-    # "Cannot be converted" is remembered, a failed backend is not.
-    stored = " ".join(re.findall(r"proxy_cache_valid  (.*) \d+s;", convert)).split()
-    assert "415" in stored
-    assert not {"any", "502", "504"} & set(stored)
-    server = cfg[cfg.index("server_name  cx-webp;"):]
-    assert "error_page  500 502 503 504  = @failed;" in server
-    assert "image_filter" not in _named_block(server, "location @failed {")
-
-
-def test_webp_without_cache_and_with_routing_rules(db):
-    """`$webp_ok` was only defined when a cached backend used WebP."""
+def test_every_route_to_the_backend_converts(db):
     backend, _ = _webp_config(db)
     plain = make_backend(db, name="plain")
     make_server(db, plain.id)
     listener = make_listener(db, backend=plain, name="second", bind_port=81)
-    for i in (1, 2):
-        db.add(BackendRule(listener_id=listener.id, backend_id=backend.id, name=f"r{i}", value=f"/{i}"))
+    rules = [
+        BackendRule(listener_id=listener.id, backend_id=backend.id, name=f"r{i}", value=f"/{i}")
+        for i in (1, 2)
+    ]
+    db.add_all(rules)
     db.flush()
 
-    cfg = angie.generate_config(db)
+    second = angie.generate_config(db)
+    second = second[second.index("listen  0.0.0.0:81"):]
 
-    assert cfg.count("$webp_ok {") == 1
-    assert cfg.count("server_name  cx-webp;") == 1
-    second = cfg[cfg.index("listen  0.0.0.0:81"):cfg.index("server_name  cx-webp;")]
-    # Two routes share one pair of extra locations.
-    assert second.count("goto  @webp_convert_img;") == 2
-    assert second.count("location @webp_convert_img {") == 1
-    assert second.count("location @webp_raw_img {") == 1
+    for rule in rules:
+        assert "webp  on;" in _named_block(second, f"location @cx_br_{rule.id} {{")
+    assert _webp_lines(_named_block(second, "location / {")) == []
 
 
-def test_webp_loopback_server_uses_upstream_tls_and_client_address(db):
-    _, cfg = _webp_config(db, upstream_tls_enabled=True, host_header="origin.example.com")
-    convert = _named_block(cfg, "location @webp_convert_img {")
-    server = cfg[cfg.index("server_name  cx-webp;"):]
-
-    assert 'proxy_set_header  Host  "origin.example.com";' in convert
-    assert "proxy_pass  https://img;" in server
-    assert "proxy_set_header  Host  $http_host;" in server
-    assert "real_ip_header  X-Real-IP;" in server
-
-
-@pytest.mark.parametrize("quality, expected", [(0, 1), (None, 80), (100, 100)])
-def test_webp_quality_stays_in_the_range_angie_accepts(db, quality, expected):
-    backend, _ = _webp_config(db)
-    backend.options = {"img_2_webp_enabled": True, "img_2_webp_quality": quality}
+def test_memory_for_converted_images_is_set_once(db):
+    _webp_config(db)
+    other = make_backend(db, name="other", options={"img_2_webp_enabled": True})
+    make_server(db, other.id)
+    make_listener(db, backend=other, name="other_in", bind_port=81)
     db.flush()
-    assert f"image_filter_webp_quality  {expected};" in angie.generate_config(db)
+    assert re.findall(r"^    webp_cache  (.*);", angie.generate_config(db), re.M) == ["64m"]
 
 
-def test_fastcgi_backend_has_no_webp_locations(db):
-    app = make_fcgi_app(db)
-    _, cfg = _webp_config(db, fcgi_app_id=app.id)
-    assert "webp" not in cfg
+def test_global_option_replaces_the_memory_for_converted_images(db):
+    """Angie refuses a directive that is there twice."""
+    set_setting(db, "haproxy_global_options", json.dumps([{"directive": "webp_cache", "value": "256m"}]))
+    _, cfg = _webp_config(db)
+    assert re.findall(r"webp_cache\s+(.*);", cfg) == ["256m"]
