@@ -85,12 +85,12 @@ def update_verified_bot(
             raise HTTPException(
                 status_code=422, detail=f"Core bots only allow enabled and notes to change (got {', '.join(locked)})"
             )
-    was_enabled = bool(bot.enabled)
     for k, v in _normalize(data).items():
         setattr(bot, k, v)
     _require_method(bot)
     db.commit()
-    return _saved(db, bot, bool(bot.enabled) and (not was_enabled or "feed_catalog_ids" in data))
+    # Also when it is on already: this is how a list that could not be loaded is tried again.
+    return _saved(db, bot, bool(bot.enabled) and ("enabled" in data or "feed_catalog_ids" in data))
 
 
 @router.delete("/verified-bots/{bot_id}")
@@ -110,7 +110,8 @@ def test_verified_bot(
     body: VerifiedBotTestRequest, db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)
 ):
     """Which bot would a request match, and does it pass the IP-feed / rDNS
-    checks? Web Bot Auth signatures are only verified by the policy agent."""
+    checks? ``verdict`` is ``verified``, ``failed`` or ``unknown`` (a check could
+    not be made). Web Bot Auth signatures are only verified by the policy agent."""
     try:
         return vb.check_request(db, body.user_agent, body.ip, body.headers, body.include_disabled)
     except vb.VerifiedBotError as exc:

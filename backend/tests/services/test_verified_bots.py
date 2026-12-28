@@ -1,6 +1,9 @@
 """Verified bots — core pack seeding, feed wiring, validation, candidate
 selection, backend-side IP-feed/rDNS checks and the bundle section."""
 
+import json
+import socket
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -106,6 +109,12 @@ def test_validators_normalize():
         vb.validate_feed_ids(["tor_exits_does_not_exist"])
 
 
+def test_page_says_what_each_core_bot_is_for():
+    pages = Path(__file__).parents[3] / "frontend/public/locales/en/pages.json"
+    about = json.loads(pages.read_text(encoding="utf-8"))["verifiedBots"]["about"]
+    assert set(about) == {spec["slug"] for spec in vb.CORE_BOTS}
+
+
 def _bots(db, enable=()):
     vb.seed_core_pack(db)
     for slug in enable:
@@ -181,10 +190,78 @@ def test_check_request_spoofed_ua_vs_feed_ip(db, monkeypatch):
     assert vb.check_request(db, "GPTBot/1.1", "1.2.3.4", {}, include_disabled=True)["enabled"] is False
 
 
+def _raise(exc):
+    def lookup(_):
+        raise exc
+    return lookup
+
+
+NO_NAME = socket.herror(1, "Unknown host")
+
+
+def test_verdict_says_when_a_check_could_not_be_made(db, monkeypatch):
+    _bots(db, enable=("googlebot",))
+    ua = "Mozilla/5.0 (compatible; Googlebot/2.1)"
+
+    def verdict(ip="203.0.113.9"):
+        return vb.check_request(db, ua, ip, {}, include_disabled=False)["verdict"]
+
+    monkeypatch.setattr(vb, "_reverse_lookup", _raise(NO_NAME))
+    assert verdict() == "unknown"  # nobody has loaded the list yet
+    with _fetch_ok():
+        vb.ensure_feeds(db, db.query(VerifiedBot).filter_by(slug="googlebot").one())
+    assert verdict() == "failed"
+    assert verdict("66.249.64.5") == "verified"
+    for no_answer in (TimeoutError(), socket.herror(2, "Host name lookup failure"), socket.gaierror(socket.EAI_AGAIN, "")):
+        monkeypatch.setattr(vb, "_reverse_lookup", _raise(no_answer))
+        assert verdict() == "unknown"
+    monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "host.evil.example")
+    assert verdict() == "failed"
+    monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl.googlebot.com")
+    monkeypatch.setattr(vb, "_forward_lookup", _raise(socket.gaierror(socket.EAI_NONAME, "")))
+    assert verdict() == "failed"
+
+
+def test_verdict_of_a_signed_request_is_left_to_the_agent(db):
+    _bots(db, enable=("chatgpt-agent",))
+    named = {"Signature-Agent": '"https://chatgpt.com"'}
+    signed = {**named, "Signature": "sig1=:x:", "Signature-Input": "sig1=()"}
+    verdicts = [vb.check_request(db, "Mozilla/5.0", "1.2.3.4", h, include_disabled=False)["verdict"] for h in ({}, named, signed)]
+    assert verdicts == [None, "failed", "unknown"]
+
+
+def test_a_bot_that_is_off_does_not_hide_one_that_is_on(db, monkeypatch):
+    monkeypatch.setattr(vb, "_reverse_lookup", _raise(NO_NAME))
+    _bots(db)
+    db.add(VerifiedBot(slug="own", name="Own", category="custom", source="custom", enabled=True, user_agent_patterns=["Googlebot"],
+                       rdns_suffixes=[".own.example"], feed_catalog_ids=[], signature_agents=[]))
+    db.commit()
+    assert vb.check_request(db, "Googlebot/2.1", "1.2.3.4", {}, include_disabled=True)["slug"] == "own"
+
+
+def test_check_request_wants_an_address(db):
+    with pytest.raises(vb.VerifiedBotError, match="not an IP address"):
+        vb.check_request(db, "Googlebot", "example.com", {}, include_disabled=True)
+
+
+def test_ensure_feeds_loads_an_empty_list_again(db):
+    _bots(db, enable=("googlebot",))
+    g = db.query(VerifiedBot).filter_by(slug="googlebot").one()
+    with patch(FETCH, side_effect=OSError("no route")):
+        assert vb.ensure_feeds(db, g)[0]["refresh_ok"] is False
+        again = vb.ensure_feeds(db, g)[0]
+    assert again["refresh_ok"] is False and "no route" in again["error"]
+    with _fetch_ok():
+        assert vb.ensure_feeds(db, g)[0]["refresh_ok"] is True
+    with patch(FETCH) as fetch:
+        assert vb.ensure_feeds(db, g)[0]["ok"] is True
+    fetch.assert_not_called()  # it has addresses, and is loaded on schedule
+
+
 def test_rdns_forward_confirm(monkeypatch):
     monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl-66-249-66-1.googlebot.com.")
     monkeypatch.setattr(vb, "_forward_lookup", lambda host: {"66.249.66.1"})
-    assert vb.check_rdns("66.249.66.1", [".googlebot.com"]) == (True, "crawl-66-249-66-1.googlebot.com")
+    assert vb.check_rdns("66.249.66.1", [".googlebot.com"]) == (True, "crawl-66-249-66-1.googlebot.com", True)
     # PTR points at the right suffix but forward lookup doesn't come back
     monkeypatch.setattr(vb, "_forward_lookup", lambda host: {"10.9.9.9"})
     assert vb.check_rdns("66.249.66.1", [".googlebot.com"])[0] is False
@@ -199,7 +276,7 @@ def test_rdns_timeout_fails_open(monkeypatch):
     monkeypatch.setattr(vb, "RDNS_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: time.sleep(1.0) or "x.googlebot.com")
     start = time.monotonic()
-    assert vb.check_rdns("66.249.66.1", [".googlebot.com"]) == (False, None)
+    assert vb.check_rdns("66.249.66.1", [".googlebot.com"]) == (False, None, False)
     assert time.monotonic() - start < 0.5
 
 
