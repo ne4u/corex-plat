@@ -3,7 +3,7 @@
 import pytest
 from app.api.v1 import captcha
 from app.core.config import get_settings
-from app.services.settings import get_setting, set_setting
+from app.services.settings import get_cap_keys, get_setting, set_setting
 from tests.api.test_waf_api import _seed_cid, _use_fake_valkey
 
 
@@ -140,6 +140,50 @@ def test_deleting_a_key_forgets_it_if_it_was_used(client, db, cap, key, left):
     assert _saved(db) == left
 
 
+@pytest.mark.parametrize("saved", ["nothing", "the same key", "another key"])
+def test_a_deleted_key_does_not_come_back_from_the_environment(client, db, cap, monkeypatch, saved):
+    from app.api.v1 import waf
+
+    def used():
+        db.expire_all()
+        cfg = get_settings()
+        now = client.get("/api/v1/captcha/settings").json()
+        key, secret = waf._get_provider_site_key(db, "cap", cfg), waf._get_provider_secret(db, "cap", cfg)
+        assert (now["cap_site_key"], now["cap_secret_configured"]) == (key, bool(secret))
+        return key, secret
+
+    env_key = get_settings().CAPTCHA_SITE_KEY
+    cap.keys[env_key] = "sk-env"
+    key = "old1" if saved == "another key" else env_key
+    if saved != "nothing":
+        set_setting(db, "cap_site_key", key)
+        set_setting(db, "cap_secret", cap.keys[key])
+    assert used()[0] == key
+
+    assert client.delete(f"/api/v1/captcha/keys/{key}").status_code == 200
+    assert used() == (None, None)
+    assert client.post("/api/v1/captcha/check", json={"provider": "cap", "site_key": "x"}).json()["reason"] == "secret"
+
+    # A new key in the environment counts, and one from the page before that.
+    monkeypatch.setattr(get_settings(), "CAPTCHA_SITE_KEY", "env2")
+    assert used() == ("env2", get_settings().CAPTCHA_SECRET)
+    client.post("/api/v1/captcha/keys", json={"use": True})
+    assert used() == ("new1", "sk-new1")
+
+
+def test_deleting_the_key_of_the_environment_leaves_another_one_in_use(client, db, cap):
+    env_key = get_settings().CAPTCHA_SITE_KEY
+    cap.keys[env_key] = "sk-env"
+    set_setting(db, "cap_site_key", "old1")
+    set_setting(db, "cap_secret", "sk-old1")
+    assert client.delete(f"/api/v1/captcha/keys/{env_key}").status_code == 200
+    assert _saved(db) == ("old1", "sk-old1")
+    # It is gone for the time after that too.
+    set_setting(db, "cap_site_key", None)
+    set_setting(db, "cap_secret", None)
+    assert get_cap_keys(db) == (None, None)
+
+
 def test_a_refused_admin_key_does_not_sign_the_user_out(client, monkeypatch):
     async def refused(method, path, json_body=None, timeout=15):
         return _Answer({"error": "Unauthorized"}, 401)
@@ -151,17 +195,15 @@ def test_a_refused_admin_key_does_not_sign_the_user_out(client, monkeypatch):
 
 
 @pytest.mark.parametrize("path", ["keys", "keys/old1/use"])
-@pytest.mark.parametrize("outdated", [True, False])
-def test_using_a_key_brings_a_widget_that_can_solve_it(client, db, cap, path, outdated):
+@pytest.mark.parametrize("newer", [{}, {"cap_widget_cdn_url": "https://x.test/w.js"}, {"cap_widget_wasm_url": "https://x.test/w.wasm"}])
+def test_using_a_key_brings_a_widget_that_can_solve_it(client, db, cap, path, newer):
     before = client.get("/api/v1/captcha/settings").json()
-    cap.info = captcha.CapAssetsInfo(suggested_widget_url="https://x.test/w.js", suggested_wasm_url="https://x.test/w.wasm", outdated=outdated)
+    cap.info = captcha.CapAssetsInfo(outdated=bool(newer), newer_urls=newer)
     assert client.post(f"/api/v1/captcha/{path}", json={"use": True}).status_code == 200
     after = client.get("/api/v1/captcha/settings").json()
-    urls = ("cap_widget_cdn_url", "cap_widget_wasm_url")
-    if outdated:
-        assert [after[url] for url in urls] == ["https://x.test/w.js", "https://x.test/w.wasm"]
-    else:
-        assert [after[url] for url in urls] == [before[url] for url in urls]
+    # The address of a file that is not too old stays, because it may be an own one.
+    for name in ("cap_widget_cdn_url", "cap_widget_wasm_url"):
+        assert after[name] == newer.get(name, before[name])
 
 
 def test_widget_files_are_there_before_the_answer(client, cap):
@@ -244,8 +286,10 @@ def test_check_asks_nobody_without_keys(client, provider):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("seconds", "lifetime"), [("0", None), ("600", "Max-Age=600")])
-def test_a_solved_challenge_counts_until_the_browser_closes_with_0(client, db, monkeypatch, seconds, lifetime):
+@pytest.mark.parametrize(("seconds", "lifetime", "remembered"), [("0", None, 3600), ("600", "Max-Age=600", 600)])
+def test_with_0_a_solved_challenge_counts_until_the_browser_closes_but_an_hour_at_most(
+    client, db, monkeypatch, seconds, lifetime, remembered
+):
     from app.services.captcha_providers import CapProvider
 
     async def solved(self, token, secret, remote_ip=None):
@@ -254,6 +298,9 @@ def test_a_solved_challenge_counts_until_the_browser_closes_with_0(client, db, m
     monkeypatch.setattr(CapProvider, "verify", solved)
     set_setting(db, "captcha_valid_seconds", seconds)
     fake = _use_fake_valkey(monkeypatch)
+    kept = {}
+    keep = fake.set
+    monkeypatch.setattr(fake, "set", lambda key, value, ex=None, nx=False: kept.update({key: ex}) or keep(key, value, ex, nx))
     _seed_cid(fake, "ttl", {"i": 9, "t": "security", "n": "bots", "r": "r1", "u": "/"})
     answer = client.post("/api/v1/waf/verify-captcha", data={"cid": "ttl", "cap_token": "t"}, follow_redirects=False)
     cookie = answer.headers["set-cookie"]
@@ -261,3 +308,4 @@ def test_a_solved_challenge_counts_until_the_browser_closes_with_0(client, db, m
     # Max-Age=0 would make the browser drop it at once.
     assert ("Max-Age" in cookie) is (lifetime is not None)
     assert lifetime is None or lifetime in cookie
+    assert [ex for key, ex in kept.items() if key.startswith("cap:_cv:")] == [remembered]

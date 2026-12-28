@@ -39,7 +39,7 @@ const SETTINGS = {
 }
 const USED = { cap_site_key: 'k1', cap_secret_configured: true }
 const KEYS = [{ siteKey: 'k1', name: 'coreX', created: 1760000000000 }, { siteKey: 'k2', name: 'Contact form', created: 1760000000000 }]
-const ASSETS = { available: true, enabled: false, widget_version: '0.1.69', suggested_widget_url: 'https://cdn.example/new.js', suggested_wasm_url: 'https://cdn.example/new.wasm', outdated: false }
+const ASSETS = { available: true, enabled: false, widget_version: '0.1.69', outdated: false, newer_urls: {} }
 const INVISIBLE = { id: 1, name: 'Bots', enabled: true, action: 'challenge', challenge_mode: 'pow' }
 
 interface Setup { settings?: object; keys?: object[] | null; assets?: object | null; rules?: object[]; tab?: string }
@@ -217,6 +217,17 @@ describe('CAPTCHA settings', () => {
     await click('Save')
     await waitFor(() => expect(api.captcha.settings.update).toHaveBeenCalledWith({ cap_widget_source: 'service' }))
   })
+
+  it('names each file that is missing on the server', async () => {
+    setup({ keys: KEYS, settings: { ...USED, cap_widget_source: 'service' }, assets: { enabled: true } })
+    api.captcha.assets.validate.mockResolvedValueOnce({ data: { ok: false, results: [
+      { name: 'widget', checked: true, ok: true, error: null, status: 200 },
+      { name: 'hashwx', checked: true, ok: false, error: null, status: 503 },
+    ] } })
+    await userEvent.click(await screen.findByText('Files and addresses'))
+    await click('Check the files')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not found: hashwx.wasmHTTP 503')
+  })
 })
 
 describe('CAPTCHA warnings', () => {
@@ -237,9 +248,9 @@ describe('CAPTCHA warnings', () => {
   })
 
   it('replaces files that are too old for Cap with a click', async () => {
-    setup({ keys: KEYS, settings: USED, assets: { outdated: true } })
+    setup({ keys: KEYS, settings: USED, assets: { outdated: true, newer_urls: { cap_widget_cdn_url: 'https://cdn.example/new.js' } } })
     await click('Use version 0.1.69')
-    expect(api.captcha.settings.update).toHaveBeenCalledWith({ cap_widget_cdn_url: ASSETS.suggested_widget_url, cap_widget_wasm_url: ASSETS.suggested_wasm_url })
+    expect(api.captcha.settings.update).toHaveBeenCalledWith({ cap_widget_cdn_url: 'https://cdn.example/new.js' })
   })
 
   it('leads to the settings from the other tabs', async () => {

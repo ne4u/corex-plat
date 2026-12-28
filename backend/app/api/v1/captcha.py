@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ...core.config import get_settings
 from ...models.waf import ChallengeEvent
-from ...services.settings import get_setting, set_setting
+from ...services.settings import CAP_RETIRED_ENV_KEY, get_cap_keys, get_setting, set_setting
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
 router = APIRouter()
@@ -347,7 +347,7 @@ def _cap_reason(res: Any) -> str:
 
 def _cap_key_in_use(db: Session) -> str | None:
     """Site key that native challenges are made with."""
-    return get_setting(db, "cap_site_key") or settings.CAPTCHA_SITE_KEY
+    return get_cap_keys(db)[0]
 
 
 def _use_cap_key(db: Session, site_key: str, secret: str) -> None:
@@ -361,8 +361,7 @@ def _build_captcha_settings(db: Session) -> CaptchaSettings:
     provider = get_setting(db, "captcha_provider", "cap") or "cap"
     ttl = int(get_setting(db, "captcha_valid_seconds", "3600") or 3600)
     # Cap (Native)
-    cap_site_key = get_setting(db, "cap_site_key") or settings.CAPTCHA_SITE_KEY
-    cap_secret = get_setting(db, "cap_secret") or settings.CAPTCHA_SECRET
+    cap_site_key, cap_secret = get_cap_keys(db)
     # reCAPTCHA
     recaptcha_site_key = get_setting(db, "recaptcha_site_key") or settings.RECAPTCHA_SITE_KEY
     recaptcha_secret = get_setting(db, "recaptcha_secret") or settings.RECAPTCHA_SECRET
@@ -657,6 +656,9 @@ class CapAssetsInfo(BaseModel):
     # The challenge page loads files from before those that Cap goes with. Visitors
     # cannot solve anything then once Cap has a new kind of puzzle.
     outdated: bool = False
+    # Settings to save against that: only for the files that are too old, so that
+    # an own address of the other one stays.
+    newer_urls: dict[str, str] = {}
     error: str | None = None
 
 
@@ -765,10 +767,6 @@ async def get_cap_assets_info(
     info.widget_version = widget_ver
     info.wasm_version = wasm_ver
     info.available = api_answered or widget_ver is not None or probe_status is not None
-    saved = _build_captcha_settings(db)
-    info.outdated = saved.cap_widget_source != "service" and (
-        _is_older(saved.cap_widget_cdn_url, widget_ver) or _is_older(saved.cap_widget_wasm_url, wasm_ver)
-    )
     # Suggest version-matched CDN URLs; 'latest' is a valid jsDelivr
     # specifier when the exact version couldn't be detected.
     info.suggested_widget_url = (
@@ -777,6 +775,13 @@ async def get_cap_assets_info(
     info.suggested_wasm_url = (
         f"https://cdn.jsdelivr.net/npm/@cap.js/wasm@{wasm_ver or 'latest'}/browser/cap_wasm_bg.wasm"
     )
+    saved = _build_captcha_settings(db)
+    if saved.cap_widget_source != "service":
+        if _is_older(saved.cap_widget_cdn_url, widget_ver):
+            info.newer_urls["cap_widget_cdn_url"] = info.suggested_widget_url
+        if _is_older(saved.cap_widget_wasm_url, wasm_ver):
+            info.newer_urls["cap_widget_wasm_url"] = info.suggested_wasm_url
+    info.outdated = bool(info.newer_urls)
     if not info.available:
         info.error = api_error or "Installed Cap instance does not expose asset info"
     elif probe_status == 404 and not widget_ver:
@@ -803,9 +808,8 @@ async def enable_cap_assets(
 async def _fit_cap_widget(db: Session) -> None:
     """Make the challenge page load files that can solve what Cap asks, if its own are too old for that."""
     info = await get_cap_assets_info(db=db)
-    if info.outdated:
-        set_setting(db, "cap_widget_cdn_url", info.suggested_widget_url)
-        set_setting(db, "cap_widget_wasm_url", info.suggested_wasm_url)
+    for name, url in info.newer_urls.items():
+        set_setting(db, name, url)
 
 
 class CapAssetsValidateRequest(BaseModel):
@@ -817,7 +821,7 @@ class CapAssetsValidateRequest(BaseModel):
 
 
 class CapAssetCheck(BaseModel):
-    name: str  # "widget" or "wasm"
+    name: str  # "widget", "wasm" or "hashwx"
     url: str
     checked: bool = True  # False = can't verify from the backend
     ok: bool = False
@@ -885,12 +889,13 @@ async def validate_cap_assets(
             or settings.CAPTCHA_WIDGET_WASM_URL
         )
     cap_path = settings.CAPTCHA_PROXY_PATH.rstrip("/")
-    results = list(
-        await asyncio.gather(
-            _probe_asset_url("widget", widget_url, cap_path),
-            _probe_asset_url("wasm", wasm_url, cap_path),
-        )
-    )
+    files = [("widget", widget_url), ("wasm", wasm_url)]
+    if source == "service":
+        files.append(("hashwx", f"{cap_path}/assets/hashwx.wasm"))
+    results = list(await asyncio.gather(*(_probe_asset_url(name, url, cap_path) for name, url in files)))
+    # Cap answers 503 for a file that it has not downloaded, and 404 for one that it does not know. An older Cap
+    # does not know this one, and has no puzzles that need it.
+    results = [r for r in results if not (r.name == "hashwx" and r.status == 404)]
     return CapAssetsValidateResponse(
         ok=all(r.ok or not r.checked for r in results),
         results=results,
@@ -974,9 +979,12 @@ async def delete_cap_key(
 ):
     """Delete a Cap site key. Native challenges are not set up any more if they used it."""
     answer = await _cap_json("DELETE", f"/server/keys/{site_key}")
-    if get_setting(db, "cap_site_key") == site_key:
+    if _cap_key_in_use(db) == site_key:
+        set_setting(db, CAP_RETIRED_ENV_KEY, settings.CAPTCHA_SITE_KEY)
         set_setting(db, "cap_site_key", None)
         set_setting(db, "cap_secret", None)
+    elif site_key == settings.CAPTCHA_SITE_KEY:
+        set_setting(db, CAP_RETIRED_ENV_KEY, site_key)
     return answer
 
 
@@ -1037,7 +1045,7 @@ async def check_captcha_keys(
     """
     saved = _build_captcha_settings(db)
     site_key = (body.site_key or "").strip() or getattr(saved, f"{body.provider}_site_key")
-    secret = (body.secret or "").strip() or get_setting(db, f"{body.provider}_secret") or _env_secret(body.provider)
+    secret = (body.secret or "").strip() or _saved_secret(db, body.provider)
     if not site_key:
         return CaptchaCheckResponse(ok=False, reason="siteKey")
     if not secret:
@@ -1071,9 +1079,8 @@ async def check_captcha_keys(
     return CaptchaCheckResponse(ok=False, reason="unclear", error=", ".join(map(str, codes)) or res.text[:200])
 
 
-def _env_secret(provider: str) -> str | None:
-    return {
-        "cap": settings.CAPTCHA_SECRET,
-        "recaptcha": settings.RECAPTCHA_SECRET,
-        "turnstile": settings.TURNSTILE_SECRET,
-    }[provider]
+def _saved_secret(db: Session, provider: str) -> str | None:
+    if provider == "cap":
+        return get_cap_keys(db)[1]
+    from_env = {"recaptcha": settings.RECAPTCHA_SECRET, "turnstile": settings.TURNSTILE_SECRET}
+    return get_setting(db, f"{provider}_secret") or from_env[provider]

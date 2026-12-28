@@ -360,6 +360,31 @@ def test_validate_assets_service_mode_checks_cap_paths(client, monkeypatch):
     assert res.json()["ok"] is False
 
 
+@pytest.mark.parametrize(
+    ("source", "status", "names", "ok"),
+    [
+        ("service", 200, ["widget", "wasm", "hashwx"], True),
+        # Cap knows the file, but did not download it.
+        ("service", 503, ["widget", "wasm", "hashwx"], False),
+        # An older Cap does not know it, and has no puzzles for it.
+        ("service", 404, ["widget", "wasm"], True),
+        # The widget finds it by itself then.
+        ("cdn", 503, ["widget", "wasm"], True),
+    ],
+)
+def test_validate_assets_looks_for_the_module_of_newer_puzzles(client, monkeypatch, source, status, names, ok):
+    from app.api.v1.captcha import CapAssetCheck
+
+    async def fake_probe(name, url, cap_path):
+        code = status if url == "/_cap/assets/hashwx.wasm" else 200
+        return CapAssetCheck(name=name, url=url, ok=code == 200, status=code)
+
+    monkeypatch.setattr("app.api.v1.captcha._probe_asset_url", fake_probe)
+    answer = client.post("/api/v1/captcha/validate-assets", json={"cap_widget_source": source}).json()
+    assert [one["name"] for one in answer["results"]] == names
+    assert answer["ok"] is ok
+
+
 def test_validate_assets_empty_input_falls_back_to_defaults(client, monkeypatch):
     from app.api.v1.captcha import CapAssetCheck
 
@@ -480,28 +505,47 @@ def _cdn(name, version, path):
     return f"https://cdn.jsdelivr.net/npm/@cap.js/{name}@{version}/{path}"
 
 
+NEW_WIDGET = {"cap_widget_cdn_url": _cdn("widget", "0.1.69", "cap.min.js")}
+NEW_WASM = {"cap_widget_wasm_url": _cdn("wasm", "0.0.8", "browser/cap_wasm_bg.wasm")}
+
+
 @pytest.mark.parametrize(
-    ("settings", "outdated"),
+    ("settings", "newer"),
     [
-        ({"cap_widget_cdn_url": _cdn("widget", "0.1.57", "cap.min.js")}, True),
-        ({"cap_widget_wasm_url": _cdn("wasm", "0.0.7", "browser/cap_wasm_bg.wasm")}, True),
+        ({"cap_widget_cdn_url": _cdn("widget", "0.1.57", "cap.min.js")}, NEW_WIDGET),
+        ({"cap_widget_wasm_url": _cdn("wasm", "0.0.7", "browser/cap_wasm_bg.wasm")}, NEW_WASM),
+        (
+            {
+                "cap_widget_cdn_url": _cdn("widget", "0.1.57", "cap.min.js"),
+                "cap_widget_wasm_url": _cdn("wasm", "0.0.7", "browser/cap_wasm_bg.wasm"),
+            },
+            NEW_WIDGET | NEW_WASM,
+        ),
+        # An own address stays, also when the other file is too old.
+        (
+            {
+                "cap_widget_cdn_url": _cdn("widget", "0.1.57", "cap.min.js"),
+                "cap_widget_wasm_url": "https://static.example.com/cap.wasm",
+            },
+            NEW_WIDGET,
+        ),
         # 0.1.100 comes after 0.1.69
-        ({"cap_widget_cdn_url": _cdn("widget", "0.1.100", "cap.min.js")}, False),
-        ({"cap_widget_cdn_url": _cdn("widget", "latest", "cap.min.js")}, False),
-        ({"cap_widget_cdn_url": "https://static.example.com/cap.js"}, False),
-        ({"cap_widget_cdn_url": _cdn("widget", "0.1.57", "cap.min.js"), "cap_widget_source": "service"}, False),
+        ({"cap_widget_cdn_url": _cdn("widget", "0.1.100", "cap.min.js")}, {}),
+        ({"cap_widget_cdn_url": _cdn("widget", "latest", "cap.min.js")}, {}),
+        ({"cap_widget_cdn_url": "https://static.example.com/cap.js"}, {}),
+        ({"cap_widget_cdn_url": _cdn("widget", "0.1.57", "cap.min.js"), "cap_widget_source": "service"}, {}),
     ],
 )
-def test_cap_assets_endpoint_tells_when_the_page_loads_old_files(client, db, monkeypatch, settings, outdated):
+def test_cap_assets_endpoint_tells_when_the_page_loads_old_files(client, db, monkeypatch, settings, newer):
     # What fits, unless the case says otherwise.
-    set_setting(db, "cap_widget_cdn_url", _cdn("widget", "0.1.69", "cap.min.js"))
-    set_setting(db, "cap_widget_wasm_url", _cdn("wasm", "0.0.8", "browser/cap_wasm_bg.wasm"))
-    for key, value in settings.items():
+    for key, value in (NEW_WIDGET | NEW_WASM | settings).items():
         set_setting(db, key, value)
     _patch_cap_api(monkeypatch, {"/server/settings/assets": _FakeRes(200, {"widget": "0.1.69", "wasm": "0.0.8"})})
     _patch_probe(monkeypatch, 404)
     _patch_valkey(monkeypatch, {})
-    assert client.get("/api/v1/captcha/cap-assets").json()["outdated"] is outdated
+    answer = client.get("/api/v1/captcha/cap-assets").json()
+    assert answer["newer_urls"] == newer
+    assert answer["outdated"] is bool(newer)
 
 
 def test_the_built_in_urls_are_those_of_the_example_env():

@@ -8,7 +8,7 @@ import TestButton from '../TestButton'
 import { SegmentedControl } from '../ui'
 import type { Change } from './fields'
 
-interface Check { name: 'widget' | 'wasm'; checked: boolean; ok: boolean; error: string | null; status: number | null }
+interface Check { name: 'widget' | 'wasm' | 'hashwx'; checked: boolean; ok: boolean; error: string | null; status: number | null }
 
 /** Where browsers get the files of the native widget from, and the addresses it works with. */
 export default function WidgetFields({ saved, draft, served, onChange }: {
@@ -21,7 +21,7 @@ export default function WidgetFields({ saved, draft, served, onChange }: {
   const { t } = useTranslation('pages')
   const label = useId()
   const own = draft.cap_widget_source === 'service'
-  const names = { widget: t('captcha.widget.script'), wasm: t('captcha.widget.wasm') }
+  const names = { widget: t('captcha.widget.script'), wasm: t('captcha.widget.wasm'), hashwx: 'hashwx.wasm' }
   const addresses = [
     [t('captcha.widget.capUrl'), saved.cap_service_url],
     [t('captcha.widget.challengeUrl'), saved.challenge_url],

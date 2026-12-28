@@ -247,19 +247,16 @@ class CapProvider(CaptchaProvider):
         # challenge page reads it via _get_provider_site_key), then fall back to
         # the env var. A mismatch here causes the Cap service to reject tokens
         # because the siteverify URL contains the wrong site key.
-        site_key = ""
         try:
             from ..core.database import SessionLocal
-            from ..services.settings import get_setting as _gs
+            from ..services.settings import get_cap_keys
 
             _db = SessionLocal()
             try:
-                site_key = _gs(_db, "cap_site_key") or ""
+                site_key = get_cap_keys(_db)[0] or ""
             finally:
                 _db.close()
         except Exception:
-            pass
-        if not site_key:
             site_key = getattr(cfg, "CAPTCHA_SITE_KEY", None) or ""
         # Cap API expects POST /{siteKey}/siteverify with JSON body
         url = (

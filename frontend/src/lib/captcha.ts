@@ -35,10 +35,10 @@ export interface CapAssets {
   /** Cap serves them itself. */
   enabled: boolean
   widget_version: string | null
-  suggested_widget_url: string | null
-  suggested_wasm_url: string | null
   /** The challenge page loads files that are too old for this Cap. */
   outdated: boolean
+  /** The settings to save against that. */
+  newer_urls: Partial<Pick<CaptchaSettings, 'cap_widget_cdn_url' | 'cap_widget_wasm_url'>>
 }
 
 export const capName = (key: CapKey) => key.name || key.siteKey

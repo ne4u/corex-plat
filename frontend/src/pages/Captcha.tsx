@@ -124,7 +124,7 @@ export default function Captcha() {
               variant="secondary"
               disabled={busy}
               onClick={() => void run(t('pages:captcha.title'), async () => {
-                await captcha.settings.update({ cap_widget_cdn_url: assets.suggested_widget_url, cap_widget_wasm_url: assets.suggested_wasm_url })
+                await captcha.settings.update(assets.newer_urls)
                 await changed()
               }, t('pages:captcha.saved'))}
             >
