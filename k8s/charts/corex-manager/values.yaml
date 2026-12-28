@@ -207,7 +207,7 @@ valkey:
 # -- CAPTCHA service (Cap)
 cap:
   enabled: true
-  image: tiago2/cap:4.1.4
+  image: tiago2/cap:4.1.5
   adminKey: ""
   resources:
     requests:

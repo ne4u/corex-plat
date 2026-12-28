@@ -440,7 +440,7 @@ services:
   # cap — CAPTCHA service
   # -------------------------------------------------------------------------
   cap:
-    image: tiago2/cap:4.1.4
+    image: tiago2/cap:4.1.5
     ports:
       - "3001:3000"
     environment:
