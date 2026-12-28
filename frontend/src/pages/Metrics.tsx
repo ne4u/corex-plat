@@ -1,24 +1,14 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-  CartesianGrid,
-  AreaChart,
-  Area,
-} from 'recharts'
 import { Activity, Shield, Gauge, ListChecks } from 'lucide-react'
-import { metrics, cache } from '../services/api'
+import { metrics } from '../services/api'
 import { Tabs } from '../components/ui'
+import BandwidthOverview from '../components/metrics/BandwidthOverview'
 import LiveStatus from '../components/metrics/LiveStatus'
+import { PALETTE } from '../components/metrics/palette'
+import TimeChart, { type ChartSeries } from '../components/metrics/TimeChart'
 import WafOverview from '../components/metrics/WafOverview'
-import { useDateTime } from '../contexts/DateTimeContext'
-import { chartTooltipContentStyle, chartTooltipLabelStyle } from '../lib/utils'
+import ZoneMetrics from '../components/metrics/ZoneMetrics'
 
 interface MetricPoint {
   time: string
@@ -29,6 +19,7 @@ interface MetricPoint {
   servers: Record<string, Record<string, { status: string; scur: number; rtime_ms: number; requests_rate: number; bytes_in_rate: number; bytes_out_rate: number }>>
   process: Record<string, number>
   stick_tables?: Record<string, number>
+  stick_table_sizes?: Record<string, number>
 }
 
 const RANGES = [
@@ -47,13 +38,6 @@ function fmtBytesRate(bps: number): string {
   return bps.toFixed(0) + ' B/s'
 }
 
-function fmtBytes(bytes: number): string {
-  if (bytes >= 1e9) return (bytes / 1e9).toFixed(2) + ' GB'
-  if (bytes >= 1e6) return (bytes / 1e6).toFixed(2) + ' MB'
-  if (bytes >= 1e3) return (bytes / 1e3).toFixed(2) + ' KB'
-  return bytes.toFixed(0) + ' B'
-}
-
 function getNum(point: MetricPoint, path: string): number {
   const parts = path.split('.')
   let v: unknown = point
@@ -64,36 +48,20 @@ function getNum(point: MetricPoint, path: string): number {
   return typeof v === 'number' ? v : 0
 }
 
-function buildSeries(data: MetricPoint[], defs: { key: string; path: string }[], fmtTime: (iso: string) => string) {
-  return data.map((d) => {
-    const row: Record<string, number | string> = { time: fmtTime(d.time) }
-    for (const { key, path } of defs) row[key] = getNum(d, path)
-    return row
-  })
-}
+const fmtNumber = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 })
 
-const LEGEND_LINE_HEIGHT = 18
-const LEGEND_BUFFER = 4
-
-function estimateLegendHeight(labels: string[], containerWidth: number): number {
-  if (labels.length === 0 || containerWidth <= 0) return LEGEND_LINE_HEIGHT + LEGEND_BUFFER
-  const itemWidth = (label: string) => label.length * 6.5 + 8 + 4 + 12
-  const totalWidth = labels.reduce((sum, l) => sum + itemWidth(l), 0)
-  const rows = Math.max(1, Math.ceil(totalWidth / containerWidth))
-  return rows * LEGEND_LINE_HEIGHT + LEGEND_BUFFER
-}
+const perSecond = (value: number) => `${fmtNumber(value)}/s`
 
 interface ChartDef {
   title: string
-  type: 'line' | 'area'
   unit?: string
   format?: 'bytes'
   defs: { key: string; label?: string; path: string; color: string }[]
-  yDomain?: [number | string, number | string]
+  yDomain?: [number, number]
 }
 
 const FRONTEND_METRICS: ChartDef[] = [
-  { title: 'pages:metrics.frontendCharts.frontStatusCodeCount', type: 'line', defs: [
+  { title: 'pages:metrics.frontendCharts.frontStatusCodeCount', defs: [
     { key: '1xx', path: 'frontend.1xx', color: '#6366f1' },
     { key: '2xx', path: 'frontend.2xx', color: '#10b981' },
     { key: '3xx', path: 'frontend.3xx', color: '#3b82f6' },
@@ -101,19 +69,19 @@ const FRONTEND_METRICS: ChartDef[] = [
     { key: '5xx', path: 'frontend.5xx', color: '#ef4444' },
     { key: 'other', path: 'frontend.other', color: '#94a3b8' },
   ]},
-  { title: 'pages:metrics.frontendCharts.frontSessions', type: 'line', defs: [{ key: 'Sessions', label: 'pages:metrics.series.sessions', path: 'frontend.sessions', color: '#8b5cf6' }] },
-  { title: 'pages:metrics.frontendCharts.frontSessionsPct', type: 'line', unit: '%', defs: [{ key: 'Sessions %', label: 'pages:metrics.series.sessionsPct', path: 'frontend.sessions_pct', color: '#f43f5e' }], yDomain: [0, 100] },
-  { title: 'pages:metrics.frontendCharts.frontSessionsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Sessions/s', label: 'pages:metrics.series.sessionsPerSec', path: 'frontend.sessions_rate', color: '#06b6d4' }] },
-  { title: 'pages:metrics.frontendCharts.frontRequestsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Requests/s', label: 'pages:metrics.series.requestsPerSec', path: 'frontend.requests_rate', color: '#22c55e' }] },
-  { title: 'pages:metrics.frontendCharts.frontNetwork', type: 'line', format: 'bytes', defs: [
+  { title: 'pages:metrics.frontendCharts.frontSessions', defs: [{ key: 'Sessions', label: 'pages:metrics.series.sessions', path: 'frontend.sessions', color: '#8b5cf6' }] },
+  { title: 'pages:metrics.frontendCharts.frontSessionsPct', unit: '%', defs: [{ key: 'Sessions %', label: 'pages:metrics.series.sessionsPct', path: 'frontend.sessions_pct', color: '#f43f5e' }], yDomain: [0, 100] },
+  { title: 'pages:metrics.frontendCharts.frontSessionsPerSec', unit: '/s', defs: [{ key: 'Sessions/s', label: 'pages:metrics.series.sessionsPerSec', path: 'frontend.sessions_rate', color: '#06b6d4' }] },
+  { title: 'pages:metrics.frontendCharts.frontRequestsPerSec', unit: '/s', defs: [{ key: 'Requests/s', label: 'pages:metrics.series.requestsPerSec', path: 'frontend.requests_rate', color: '#22c55e' }] },
+  { title: 'pages:metrics.frontendCharts.frontNetwork', format: 'bytes', defs: [
     { key: 'In/s', label: 'pages:metrics.series.inPerSec', path: 'frontend.bytes_in_rate', color: '#3b82f6' },
     { key: 'Out/s', label: 'pages:metrics.series.outPerSec', path: 'frontend.bytes_out_rate', color: '#10b981' },
   ]},
-  { title: 'pages:metrics.frontendCharts.frontDenials', type: 'line', unit: '/s', defs: [{ key: 'Denials/s', label: 'pages:metrics.series.denialsPerSec', path: 'frontend.denials_rate', color: '#ef4444' }] },
+  { title: 'pages:metrics.frontendCharts.frontDenials', unit: '/s', defs: [{ key: 'Denials/s', label: 'pages:metrics.series.denialsPerSec', path: 'frontend.denials_rate', color: '#ef4444' }] },
 ]
 
 const BACKEND_METRICS: ChartDef[] = [
-  { title: 'pages:metrics.backendCharts.backStatusCodeCount', type: 'line', defs: [
+  { title: 'pages:metrics.backendCharts.backStatusCodeCount', defs: [
     { key: '1xx', path: 'backend.1xx', color: '#6366f1' },
     { key: '2xx', path: 'backend.2xx', color: '#10b981' },
     { key: '3xx', path: 'backend.3xx', color: '#3b82f6' },
@@ -121,63 +89,36 @@ const BACKEND_METRICS: ChartDef[] = [
     { key: '5xx', path: 'backend.5xx', color: '#ef4444' },
     { key: 'other', path: 'backend.other', color: '#94a3b8' },
   ]},
-  { title: 'pages:metrics.backendCharts.backSessions', type: 'line', defs: [{ key: 'Sessions', label: 'pages:metrics.series.sessions', path: 'backend.sessions', color: '#8b5cf6' }] },
-  { title: 'pages:metrics.backendCharts.backSessionsPct', type: 'line', unit: '%', defs: [{ key: 'Sessions %', label: 'pages:metrics.series.sessionsPct', path: 'backend.sessions_pct', color: '#f43f5e' }], yDomain: [0, 100] },
-  { title: 'pages:metrics.backendCharts.backSessionsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Sessions/s', label: 'pages:metrics.series.sessionsPerSec', path: 'backend.sessions_rate', color: '#06b6d4' }] },
-  { title: 'pages:metrics.backendCharts.backRequestsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Requests/s', label: 'pages:metrics.series.requestsPerSec', path: 'backend.responses_rate', color: '#22c55e' }] },
-  { title: 'pages:metrics.backendCharts.backendQueue', type: 'line', defs: [{ key: 'Queue', label: 'pages:metrics.series.queue', path: 'backend.queue', color: '#f59e0b' }] },
-  { title: 'pages:metrics.backendCharts.connectionErrorsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Conn errors/s', label: 'pages:metrics.series.connErrorsPerSec', path: 'backend.connection_errors_rate', color: '#ef4444' }] },
-  { title: 'pages:metrics.backendCharts.backNetwork', type: 'line', format: 'bytes', defs: [
+  { title: 'pages:metrics.backendCharts.backSessions', defs: [{ key: 'Sessions', label: 'pages:metrics.series.sessions', path: 'backend.sessions', color: '#8b5cf6' }] },
+  { title: 'pages:metrics.backendCharts.backSessionsPct', unit: '%', defs: [{ key: 'Sessions %', label: 'pages:metrics.series.sessionsPct', path: 'backend.sessions_pct', color: '#f43f5e' }], yDomain: [0, 100] },
+  { title: 'pages:metrics.backendCharts.backSessionsPerSec', unit: '/s', defs: [{ key: 'Sessions/s', label: 'pages:metrics.series.sessionsPerSec', path: 'backend.sessions_rate', color: '#06b6d4' }] },
+  { title: 'pages:metrics.backendCharts.backRequestsPerSec', unit: '/s', defs: [{ key: 'Requests/s', label: 'pages:metrics.series.requestsPerSec', path: 'backend.responses_rate', color: '#22c55e' }] },
+  { title: 'pages:metrics.backendCharts.backendQueue', defs: [{ key: 'Queue', label: 'pages:metrics.series.queue', path: 'backend.queue', color: '#f59e0b' }] },
+  { title: 'pages:metrics.backendCharts.connectionErrorsPerSec', unit: '/s', defs: [{ key: 'Conn errors/s', label: 'pages:metrics.series.connErrorsPerSec', path: 'backend.connection_errors_rate', color: '#ef4444' }] },
+  { title: 'pages:metrics.backendCharts.backNetwork', format: 'bytes', defs: [
     { key: 'In/s', label: 'pages:metrics.series.inPerSec', path: 'backend.bytes_in_rate', color: '#3b82f6' },
     { key: 'Out/s', label: 'pages:metrics.series.outPerSec', path: 'backend.bytes_out_rate', color: '#10b981' },
   ]},
-  { title: 'pages:metrics.backendCharts.avgResponseTime', type: 'line', unit: 'ms', defs: [{ key: 'Response (ms)', label: 'pages:metrics.series.responseMs', path: 'backend.avg_response_time_ms', color: '#ec4899' }] },
-  { title: 'pages:metrics.backendCharts.timeToConnect', type: 'line', unit: 'ms', defs: [{ key: 'Connect (ms)', label: 'pages:metrics.series.connectMs', path: 'backend.avg_connect_time_ms', color: '#06b6d4' }] },
-  { title: 'pages:metrics.backendCharts.avgQueueTime', type: 'line', unit: 'ms', defs: [{ key: 'Queue (ms)', label: 'pages:metrics.series.queueMs', path: 'backend.avg_queue_time_ms', color: '#f59e0b' }] },
-  { title: 'pages:metrics.backendCharts.retriesRedispatchesPerSec', type: 'line', unit: '/s', defs: [{ key: 'Retries/s', label: 'pages:metrics.series.retriesPerSec', path: 'backend.retries_and_redispatches_rate', color: '#a855f7' }] },
-  { title: 'pages:metrics.backendCharts.backDenials', type: 'line', unit: '/s', defs: [{ key: 'Denials/s', label: 'pages:metrics.series.denialsPerSec', path: 'backend.denials_rate', color: '#ef4444' }] },
+  { title: 'pages:metrics.backendCharts.avgResponseTime', unit: 'ms', defs: [{ key: 'Response (ms)', label: 'pages:metrics.series.responseMs', path: 'backend.avg_response_time_ms', color: '#ec4899' }] },
+  { title: 'pages:metrics.backendCharts.timeToConnect', unit: 'ms', defs: [{ key: 'Connect (ms)', label: 'pages:metrics.series.connectMs', path: 'backend.avg_connect_time_ms', color: '#06b6d4' }] },
+  { title: 'pages:metrics.backendCharts.avgQueueTime', unit: 'ms', defs: [{ key: 'Queue (ms)', label: 'pages:metrics.series.queueMs', path: 'backend.avg_queue_time_ms', color: '#f59e0b' }] },
+  { title: 'pages:metrics.backendCharts.retriesRedispatchesPerSec', unit: '/s', defs: [{ key: 'Retries/s', label: 'pages:metrics.series.retriesPerSec', path: 'backend.retries_and_redispatches_rate', color: '#a855f7' }] },
+  { title: 'pages:metrics.backendCharts.backDenials', unit: '/s', defs: [{ key: 'Denials/s', label: 'pages:metrics.series.denialsPerSec', path: 'backend.denials_rate', color: '#ef4444' }] },
 ]
 
 const PROCESS_METRICS: ChartDef[] = [
-  { title: 'pages:metrics.processCharts.dataplaneCpuLoad', type: 'line', unit: '%', defs: [{ key: 'CPU load', label: 'pages:metrics.series.cpuLoad', path: 'process.cpu_load', color: '#f59e0b' }], yDomain: [0, 100] },
-  { title: 'pages:metrics.processCharts.dataplaneMemoryUsage', type: 'line', unit: 'MB', defs: [{ key: 'Memory', label: 'pages:metrics.series.memory', path: 'process.memory_usage', color: '#3b82f6' }] },
+  { title: 'pages:metrics.processCharts.dataplaneCpuLoad', unit: '%', defs: [{ key: 'CPU load', label: 'pages:metrics.series.cpuLoad', path: 'process.cpu_load', color: '#f59e0b' }], yDomain: [0, 100] },
+  { title: 'pages:metrics.processCharts.dataplaneMemoryUsage', unit: 'MB', defs: [{ key: 'Memory', label: 'pages:metrics.series.memory', path: 'process.memory_usage', color: '#3b82f6' }] },
 ]
-
-const PROXY_PALETTE = ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#a855f7', '#06b6d4', '#ec4899', '#8b5cf6', '#f43f5e', '#84cc16', '#14b8a6', '#eab308']
-
-interface BandwidthSnapshot {
-  timestamp: string
-  /** Of the memory and the disk cache. */
-  cache_bytes_saved: number
-  native_compression_bytes_saved: number
-  brotli_zstd_bytes_saved: number
-  webp_bytes_saved: number
-  total_bandwidth_saved: number
-}
-
-interface BandwidthMetricData {
-  snapshots: BandwidthSnapshot[]
-  summary: {
-    total_cache_bytes_saved: number
-    total_native_compression_bytes_saved: number
-    total_brotli_zstd_bytes_saved: number
-    total_webp_bytes_saved: number
-    total_bandwidth_saved: number
-  }
-}
 
 export default function Metrics() {
   const { t } = useTranslation(['pages', 'common'])
-  const { formatTimeCompact } = useDateTime()
   const [range, setRange] = useState(300)
   const [tab, setTab] = useState<'dataplane' | 'waf' | 'bandwidth' | 'status'>('dataplane')
   const [data, setData] = useState<MetricPoint[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [wafLoading, setWafLoading] = useState(false)
-  const [visibleCodes, setVisibleCodes] = useState<Record<string, Record<string, boolean>>>({})
-  const [cardWidths, setCardWidths] = useState<Record<string, number>>({})
-  const [bandwidthData, setBandwidthData] = useState<BandwidthMetricData | null>(null)
   const [bandwidthLoading, setBandwidthLoading] = useState(false)
 
   useEffect(() => {
@@ -203,26 +144,7 @@ export default function Metrics() {
     return () => clearInterval(id)
   }, [range, tab, t])
 
-  useEffect(() => {
-    if (tab !== 'bandwidth') return
-    const load = async () => {
-      setBandwidthLoading(true)
-      const to = new Date().toISOString()
-      const from = new Date(Date.now() - range * 1000).toISOString()
-      try {
-        const res = await cache.metrics({ from, to })
-        setBandwidthData(res.data)
-      } catch (err) {
-        console.error('Bandwidth metrics fetch error:', err)
-      } finally {
-        setBandwidthLoading(false)
-      }
-    }
-    load()
-    const id = setInterval(load, 30000)
-    return () => clearInterval(id)
-  }, [range, tab])
-
+  const rangeLabel = RANGES.find((r) => r.seconds === range)?.label ?? ''
   const latest = data[data.length - 1]
 
   const proxyNames = useMemo(() => {
@@ -237,314 +159,32 @@ export default function Metrics() {
     return { frontends: collect('frontends'), backends: collect('backends') }
   }, [data])
 
-  const stickTableNames = useMemo(() => {
-    const names = new Set<string>()
-    for (const pt of data) {
-      const tables = pt.stick_tables || {}
-      for (const name of Object.keys(tables)) names.add(name)
-    }
-    return Array.from(names).sort()
-  }, [data])
-
-  useLayoutEffect(() => {
-    if (tab !== 'dataplane') return
-    const measure = () => {
-      const els = document.querySelectorAll<HTMLElement>('[data-chart-title]')
-      const widths: Record<string, number> = {}
-      els.forEach((el) => {
-        const title = el.dataset.chartTitle
-        if (title) widths[title] = el.clientWidth
-      })
-      setCardWidths((prev) => {
-        const same =
-          Object.keys(widths).length === Object.keys(prev).length &&
-          Object.keys(widths).every((k) => widths[k] === prev[k])
-        return same ? prev : widths
-      })
-    }
-    measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [tab, data, proxyNames, stickTableNames])
-
   function renderChart(m: ChartDef) {
-    const selection = visibleCodes[m.title] || {}
-    const hasSelection = Object.keys(selection).length > 0
-    const activeDefs = hasSelection ? m.defs.filter((d) => selection[d.key] === true) : m.defs
-    const series = buildSeries(data, activeDefs, formatTimeCompact)
-    const isArea = m.type === 'area'
-    const isBytes = m.format === 'bytes'
-    const yAxisUnit = isBytes ? undefined : m.unit
-    const tickFmt = isBytes ? (v: number) => fmtBytesRate(v) : undefined
-    const tooltipFmt = isBytes ? (v: unknown) => fmtBytesRate(Number(v)) : undefined
-    const legendH = estimateLegendHeight(m.defs.map((d) => (d.label ? t(d.label) : d.key)), cardWidths[m.title] || 600)
-    const chartHeight = 180 + legendH
+    const unit = m.unit ?? ''
     return (
-      <div key={m.title} className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-2" data-chart-title={m.title}>
-        <h3 className="text-sm font-semibold text-secondary-foreground">{t(m.title)}</h3>
-        <ResponsiveContainer width="100%" height={chartHeight}>
-          {isArea ? (
-            <AreaChart data={series}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--color-border-subtle))" />
-              <XAxis dataKey="time" tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" />
-              <YAxis tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" unit={yAxisUnit} tickFormatter={tickFmt} domain={m.yDomain || ['auto', 'auto']} />
-              <Tooltip contentStyle={chartTooltipContentStyle} labelStyle={chartTooltipLabelStyle} formatter={tooltipFmt} />
-              <Legend
-                height={legendH}
-                content={() => (
-                  <div className="flex flex-wrap justify-center gap-3 mt-1">
-                    {m.defs.map((d) => (
-                      <span
-                        key={d.key}
-                        className={`cursor-pointer text-[11px] flex items-center gap-1 ${
-                          hasSelection && selection[d.key] !== true ? 'text-subtle line-through' : 'text-secondary-foreground'
-                        }`}
-                        onClick={() => {
-                          if (!['1xx', '2xx', '3xx', '4xx', '5xx', 'other'].includes(d.key)) return
-                          setVisibleCodes((prev: Record<string, Record<string, boolean>>) => {
-                            const cur = prev[m.title] || {}
-                            if (cur[d.key] === true) {
-                              const next = { ...cur }
-                              delete next[d.key]
-                              const out = { ...prev }
-                              if (Object.keys(next).length) out[m.title] = next
-                              else delete out[m.title]
-                              return out
-                            }
-                            return { ...prev, [m.title]: { ...cur, [d.key]: true } }
-                          })
-                        }}
-                      >
-                        <span className="inline-block w-2 h-2 rounded-full" style={{ background: d.color }} />
-                        {d.label ? t(d.label) : d.key}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              />
-              {activeDefs.map((d) => (
-                <Area
-                  key={d.key}
-                  type="monotone"
-                  dataKey={d.key}
-                  stroke={d.color}
-                  fill={d.color}
-                  stackId="1"
-                  isAnimationActive={false}
-                />
-              ))}
-            </AreaChart>
-          ) : (
-            <LineChart data={series}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--color-border-subtle))" />
-              <XAxis dataKey="time" tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" />
-              <YAxis tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" unit={yAxisUnit} tickFormatter={tickFmt} domain={m.yDomain || ['auto', 'auto']} />
-              <Tooltip contentStyle={chartTooltipContentStyle} labelStyle={chartTooltipLabelStyle} formatter={tooltipFmt} />
-              <Legend
-                height={legendH}
-                content={() => (
-                  <div className="flex flex-wrap justify-center gap-3 mt-1">
-                    {m.defs.map((d) => (
-                      <span
-                        key={d.key}
-                        className={`cursor-pointer text-[11px] flex items-center gap-1 ${
-                          hasSelection && selection[d.key] !== true ? 'text-subtle line-through' : 'text-secondary-foreground'
-                        }`}
-                        onClick={() => {
-                          if (!['1xx', '2xx', '3xx', '4xx', '5xx', 'other'].includes(d.key)) return
-                          setVisibleCodes((prev: Record<string, Record<string, boolean>>) => {
-                            const cur = prev[m.title] || {}
-                            if (cur[d.key] === true) {
-                              const next = { ...cur }
-                              delete next[d.key]
-                              const out = { ...prev }
-                              if (Object.keys(next).length) out[m.title] = next
-                              else delete out[m.title]
-                              return out
-                            }
-                            return { ...prev, [m.title]: { ...cur, [d.key]: true } }
-                          })
-                        }}
-                      >
-                        <span className="inline-block w-2 h-2 rounded-full" style={{ background: d.color }} />
-                        {d.label ? t(d.label) : d.key}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              />
-              {activeDefs.map((d) => (
-                <Line
-                  key={d.key}
-                  type="monotone"
-                  dataKey={d.key}
-                  stroke={d.color}
-                  dot={false}
-                  isAnimationActive={false}
-                  strokeWidth={2}
-                />
-              ))}
-            </LineChart>
-          )}
-        </ResponsiveContainer>
-      </div>
+      <TimeChart
+        key={m.title}
+        title={t(m.title)}
+        points={data.map((d) => ({ time: d.time, values: Object.fromEntries(m.defs.map(({ key, path }) => [key, getNum(d, path)])) }))}
+        series={m.defs.map((d) => ({ key: d.key, label: d.label ? t(d.label) : d.key, color: d.color }))}
+        format={m.format === 'bytes' ? fmtBytesRate : (v) => `${fmtNumber(v)}${/^[a-z]/i.test(unit) ? ' ' : ''}${unit}`}
+        domain={m.yDomain}
+        range={range}
+      />
     )
   }
 
-  function renderMultiSeriesChart(title: string, kind: 'frontends' | 'backends', metric: string, format?: 'bytes') {
-    const allNames = proxyNames[kind]
-    const selection = visibleCodes[title] || {}
-    const hasSelection = Object.keys(selection).length > 0
-    const activeNames = hasSelection ? allNames.filter((name) => selection[name] === true) : allNames
-    const isBytes = format === 'bytes'
-    const tickFmt = isBytes ? (v: number) => fmtBytesRate(v) : undefined
-    const tooltipFmt = isBytes ? (v: unknown) => fmtBytesRate(Number(v)) : undefined
-    const series = data.map((pt) => {
-      const row: Record<string, number | string> = { time: formatTimeCompact(pt.time) }
-      const proxies = (pt[kind] || {}) as Record<string, Record<string, number>>
-      for (const name of activeNames) {
-        row[name] = proxies[name]?.[metric] ?? 0
-      }
-      return row
-    })
-    const legendH = estimateLegendHeight(allNames, cardWidths[title] || 600)
-    const chartHeight = 180 + legendH
+  function renderProxyChart(title: string, kind: 'frontends' | 'backends', metric: string, format: (value: number) => string) {
+    const series: ChartSeries[] = proxyNames[kind].map((name, i) => ({ key: name, label: name, color: PALETTE[i % PALETTE.length] }))
     return (
-      <div key={title} className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-2" data-chart-title={title}>
-        <h3 className="text-sm font-semibold text-secondary-foreground">{title}</h3>
-        <ResponsiveContainer width="100%" height={chartHeight}>
-          <LineChart data={series}>
-            <CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--color-border-subtle))" />
-            <XAxis dataKey="time" tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" />
-            <YAxis tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" unit={isBytes ? undefined : '/s'} tickFormatter={tickFmt} domain={['auto', 'auto']} />
-            <Tooltip contentStyle={chartTooltipContentStyle} labelStyle={chartTooltipLabelStyle} formatter={tooltipFmt} />
-            <Legend
-              height={legendH}
-              content={() => (
-                <div className="flex flex-wrap justify-center gap-3 mt-1">
-                  {allNames.map((name, i) => (
-                    <span
-                      key={name}
-                      className={`cursor-pointer text-[11px] flex items-center gap-1 ${
-                        hasSelection && selection[name] !== true ? 'text-subtle line-through' : 'text-secondary-foreground'
-                      }`}
-                      onClick={() => {
-                        setVisibleCodes((prev: Record<string, Record<string, boolean>>) => {
-                          const cur = prev[title] || {}
-                          if (cur[name] === true) {
-                            const next = { ...cur }
-                            delete next[name]
-                            const out = { ...prev }
-                            if (Object.keys(next).length) out[title] = next
-                            else delete out[title]
-                            return out
-                          }
-                          return { ...prev, [title]: { ...cur, [name]: true } }
-                        })
-                      }}
-                    >
-                      <span className="inline-block w-2 h-2 rounded-full" style={{ background: PROXY_PALETTE[i % PROXY_PALETTE.length] }} />
-                      {name}
-                    </span>
-                  ))}
-                </div>
-              )}
-            />
-            {activeNames.map((name) => {
-              const i = allNames.indexOf(name)
-              return (
-                <Line
-                  key={name}
-                  type="monotone"
-                  dataKey={name}
-                  stroke={PROXY_PALETTE[i % PROXY_PALETTE.length]}
-                  dot={false}
-                  isAnimationActive={false}
-                  strokeWidth={2}
-                />
-              )
-            })}
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
-    )
-  }
-
-  function renderStickTableChart() {
-    const title = t('pages:metrics.stickTableEntries')
-    const allNames = stickTableNames
-    const selection = visibleCodes[title] || {}
-    const hasSelection = Object.keys(selection).length > 0
-    const activeNames = hasSelection ? allNames.filter((name) => selection[name] === true) : allNames
-    const series = data.map((pt) => {
-      const row: Record<string, number | string> = { time: formatTimeCompact(pt.time) }
-      const tables = pt.stick_tables || {}
-      for (const name of activeNames) {
-        row[name] = tables[name] ?? 0
-      }
-      return row
-    })
-    if (allNames.length === 0) return null
-    const legendH = estimateLegendHeight(allNames, cardWidths[title] || 600)
-    const chartHeight = 180 + legendH
-    return (
-      <div key={title} className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-2" data-chart-title={title}>
-        <h3 className="text-sm font-semibold text-secondary-foreground">{title}</h3>
-        <ResponsiveContainer width="100%" height={chartHeight}>
-          <LineChart data={series}>
-            <CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--color-border-subtle))" />
-            <XAxis dataKey="time" tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" />
-            <YAxis tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" allowDecimals={false} domain={[0, 'auto']} />
-            <Tooltip contentStyle={chartTooltipContentStyle} labelStyle={chartTooltipLabelStyle} />
-            <Legend
-              height={legendH}
-              content={() => (
-                <div className="flex flex-wrap justify-center gap-3 mt-1">
-                  {allNames.map((name, i) => (
-                    <span
-                      key={name}
-                      className={`cursor-pointer text-[11px] flex items-center gap-1 ${
-                        hasSelection && selection[name] !== true ? 'text-subtle line-through' : 'text-secondary-foreground'
-                      }`}
-                      onClick={() => {
-                        setVisibleCodes((prev: Record<string, Record<string, boolean>>) => {
-                          const cur = prev[title] || {}
-                          if (cur[name] === true) {
-                            const next = { ...cur }
-                            delete next[name]
-                            const out = { ...prev }
-                            if (Object.keys(next).length) out[title] = next
-                            else delete out[title]
-                            return out
-                          }
-                          return { ...prev, [title]: { ...cur, [name]: true } }
-                        })
-                      }}
-                    >
-                      <span className="inline-block w-2 h-2 rounded-full" style={{ background: PROXY_PALETTE[i % PROXY_PALETTE.length] }} />
-                      {name}
-                    </span>
-                  ))}
-                </div>
-              )}
-            />
-            {activeNames.map((name) => {
-              const i = allNames.indexOf(name)
-              return (
-                <Line
-                  key={name}
-                  type="monotone"
-                  dataKey={name}
-                  stroke={PROXY_PALETTE[i % PROXY_PALETTE.length]}
-                  dot={false}
-                  isAnimationActive={false}
-                  strokeWidth={2}
-                />
-              )
-            })}
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
+      <TimeChart
+        key={title}
+        title={title}
+        points={data.map((d) => ({ time: d.time, values: Object.fromEntries(series.map(({ key }) => [key, d[kind]?.[key]?.[metric] ?? 0])) }))}
+        series={series}
+        format={format}
+        range={range}
+      />
     )
   }
 
@@ -617,15 +257,15 @@ export default function Metrics() {
           <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.systemMetrics')}</h3>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {PROCESS_METRICS.map(renderChart)}
-            {renderStickTableChart()}
+            <ZoneMetrics samples={data} range={range} />
           </div>
 
           <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.sections.perProxy')}</h3>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {renderMultiSeriesChart(t('pages:metrics.proxyCharts.frontendRequests'), 'frontends', 'responses_rate')}
-            {renderMultiSeriesChart(t('pages:metrics.proxyCharts.frontendThroughput'), 'frontends', 'bytes_in_rate', 'bytes')}
-            {renderMultiSeriesChart(t('pages:metrics.proxyCharts.backendRequests'), 'backends', 'responses_rate')}
-            {renderMultiSeriesChart(t('pages:metrics.proxyCharts.backendThroughput'), 'backends', 'bytes_in_rate', 'bytes')}
+            {renderProxyChart(t('pages:metrics.proxyCharts.frontendRequests'), 'frontends', 'responses_rate', perSecond)}
+            {renderProxyChart(t('pages:metrics.proxyCharts.frontendThroughput'), 'frontends', 'bytes_in_rate', fmtBytesRate)}
+            {renderProxyChart(t('pages:metrics.proxyCharts.backendRequests'), 'backends', 'responses_rate', perSecond)}
+            {renderProxyChart(t('pages:metrics.proxyCharts.backendThroughput'), 'backends', 'bytes_in_rate', fmtBytesRate)}
           </div>
 
           <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.sections.frontend')}</h3>
@@ -637,109 +277,12 @@ export default function Metrics() {
       )}
 
       {tab === 'waf' && (
-        <WafOverview range={range} rangeLabel={RANGES.find((r) => r.seconds === range)?.label ?? ''} onLoadingChange={setWafLoading} />
+        <WafOverview range={range} rangeLabel={rangeLabel} onLoadingChange={setWafLoading} />
       )}
 
       {tab === 'bandwidth' && (
-        <>
-          {bandwidthLoading && !bandwidthData ? (
-            <div className="rounded-lg border border-border bg-card shadow-sm p-4">
-              <p className="text-muted-foreground text-sm">{t('pages:metrics.loadingBandwidth')}</p>
-            </div>
-          ) : !bandwidthData || bandwidthData.snapshots.length === 0 ? (
-            <div className="rounded-lg border border-border bg-card shadow-sm p-4">
-              <div className="flex items-center gap-2 mb-2">
-                <Gauge className="h-5 w-5 text-emerald-400" />
-                <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.bandwidthSaved')}</h3>
-              </div>
-              <p className="text-muted-foreground text-sm">{t('pages:metrics.noBandwidthMetrics')}</p>
-            </div>
-          ) : (
-            <div className="space-y-6">
-              {/* Summary cards */}
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-                <div className="rounded-lg border border-border bg-card shadow-sm p-3">
-                  <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.totalSaved')}</p>
-                  <p className="text-xl font-bold text-emerald-400">{fmtBytes(bandwidthData.summary.total_bandwidth_saved)}</p>
-                </div>
-                <div className="rounded-lg border border-border bg-card shadow-sm p-3">
-                  <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.cache')}</p>
-                  <p className="text-xl font-semibold text-blue-400">{fmtBytes(bandwidthData.summary.total_cache_bytes_saved)}</p>
-                </div>
-                <div className="rounded-lg border border-border bg-card shadow-sm p-3">
-                  <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.nativeCompression')}</p>
-                  <p className="text-xl font-semibold text-purple-400">{fmtBytes(bandwidthData.summary.total_native_compression_bytes_saved)}</p>
-                </div>
-                <div className="rounded-lg border border-border bg-card shadow-sm p-3">
-                  <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.brotliZstd')}</p>
-                  <p className="text-xl font-semibold text-cyan-400">{fmtBytes(bandwidthData.summary.total_brotli_zstd_bytes_saved)}</p>
-                </div>
-                <div className="rounded-lg border border-border bg-card shadow-sm p-3">
-                  <p className="text-xs text-muted-foreground">{t('pages:metrics.bandwidth.webp')}</p>
-                  <p className="text-xl font-semibold text-amber-400">{fmtBytes(bandwidthData.summary.total_webp_bytes_saved)}</p>
-                </div>
-              </div>
-
-              {/* Stacked area chart: bandwidth saved over time by category */}
-              <div className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-2">
-                <h3 className="text-sm font-semibold text-secondary-foreground">{t('pages:metrics.bandwidth.savedOverTime')}</h3>
-                <ResponsiveContainer width="100%" height={300}>
-                  <AreaChart data={bandwidthData.snapshots.map(s => ({
-                    time: formatTimeCompact(s.timestamp),
-                    cache: s.cache_bytes_saved,
-                    native_compression: s.native_compression_bytes_saved,
-                    brotli_zstd: s.brotli_zstd_bytes_saved,
-                    webp: s.webp_bytes_saved,
-                  }))}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--color-border-subtle))" />
-                    <XAxis dataKey="time" tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" />
-                    <YAxis tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" tickFormatter={(v: number) => fmtBytesRate(v)} />
-                    <Tooltip
-                      contentStyle={chartTooltipContentStyle} labelStyle={chartTooltipLabelStyle}
-                      formatter={(v) => fmtBytes(Number(v))}
-                    />
-                    <Legend wrapperStyle={{ fontSize: 10 }} />
-                    <Area type="monotone" dataKey="cache" name={t('pages:metrics.bandwidth.cache')} stackId="bw" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.6} isAnimationActive={false} />
-                    <Area type="monotone" dataKey="native_compression" name={t('pages:metrics.bandwidth.nativeCompression')} stackId="bw" stroke="#a855f7" fill="#a855f7" fillOpacity={0.6} isAnimationActive={false} />
-                    <Area type="monotone" dataKey="brotli_zstd" name={t('pages:metrics.bandwidth.brotliZstd')} stackId="bw" stroke="#06b6d4" fill="#06b6d4" fillOpacity={0.6} isAnimationActive={false} />
-                    <Area type="monotone" dataKey="webp" name={t('pages:metrics.bandwidth.webp')} stackId="bw" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.6} isAnimationActive={false} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-
-              {/* Per-category line charts */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {([
-                  { key: 'cache_bytes_saved', label: t('pages:metrics.bandwidth.cache'), color: '#3b82f6' },
-                  { key: 'native_compression_bytes_saved', label: t('pages:metrics.bandwidth.nativeCompression'), color: '#a855f7' },
-                  { key: 'brotli_zstd_bytes_saved', label: t('pages:metrics.bandwidth.brotliZstd'), color: '#06b6d4' },
-                  { key: 'webp_bytes_saved', label: t('pages:metrics.bandwidth.webp'), color: '#f59e0b' },
-                ] as const).map(({ key, label, color }) => (
-                  <div key={key} className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-2">
-                    <h3 className="text-sm font-semibold text-secondary-foreground">{label}</h3>
-                    <ResponsiveContainer width="100%" height={180}>
-                      <LineChart data={bandwidthData.snapshots.map(s => ({
-                        time: formatTimeCompact(s.timestamp),
-                        value: s[key],
-                      }))}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--color-border-subtle))" />
-                        <XAxis dataKey="time" tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" />
-                        <YAxis tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" tickFormatter={(v: number) => fmtBytesRate(v)} />
-                        <Tooltip
-                          contentStyle={chartTooltipContentStyle} labelStyle={chartTooltipLabelStyle}
-                          formatter={(v) => fmtBytes(Number(v))}
-                        />
-                        <Line type="monotone" dataKey="value" stroke={color} dot={false} strokeWidth={2} isAnimationActive={false} />
-                      </LineChart>
-                    </ResponsiveContainer>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </>
+        <BandwidthOverview range={range} rangeLabel={rangeLabel} onLoadingChange={setBandwidthLoading} />
       )}
     </div>
   )
 }
-

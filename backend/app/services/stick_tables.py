@@ -85,9 +85,10 @@ def _zones() -> dict[str, dict[str, Any]]:
 
     for name, z in (http.get("caches") or {}).items():
         counters = _flatten_counters(z)
+        # Angie's `size` is what the cache takes now, `max_size` its limit.
         zones[f"cache:{name}"] = {
             "type": "cache",
-            "size": _int(z.get("size", 0)),
+            "size": _int(z.get("max_size", z.get("size", 0))),
             "used": _int(z.get("used", _int(z.get("size", 0)))),
             "counters": counters,
         }
@@ -188,7 +189,8 @@ def _agent_zones() -> dict[str, dict[str, Any]]:
                 counters[f"ip:{ip}"] = f"expires_in={ttl}s"
         counters["cxids"] = str(pp.get("live_cxids", 0))
         zones["agent:beacon_trust"] = {
-            "type": "agent_beacon_trust", "size": 0, "used": len(counters),
+            # Without `cxids`, which is a number and not an entry.
+            "type": "agent_beacon_trust", "size": 0, "used": len(counters) - 1,
             "counters": counters, "agent_table": "trusted",
         }
 

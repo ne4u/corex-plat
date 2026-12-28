@@ -460,7 +460,7 @@ function SharedZones({ data }: { data: LiveStatusData }) {
       { key: 'total', label: t('metrics.status.sharedZones.pagesTotal'), align: 'end', sortValue: (z) => z.pages_total, render: (z) => num(z.pages_total) },
       { key: 'used', label: t('metrics.status.sharedZones.pagesUsed'), align: 'end', sortValue: (z) => z.pages_used, render: (z) => num(z.pages_used) },
       { key: 'memory', label: t('metrics.status.sharedZones.memory'), align: 'end', sortValue: (z) => z.bytes_total, render: (z) => <Bytes value={z.bytes_total} /> },
-      { key: 'usage', label: t('metrics.status.sharedZones.usage'), sortValue: (z) => z.percent_used, render: (z) => <UsageBar percent={z.percent_used} /> },
+      { key: 'usage', label: t('metrics.status.sharedZones.usage'), sortValue: (z) => z.percent_used, render: (z) => (z.reserved ? <span className="text-xs text-muted-foreground">{t('metrics.status.sharedZones.reserved')}</span> : <UsageBar percent={z.percent_used} />) },
     ],
     [t],
   )

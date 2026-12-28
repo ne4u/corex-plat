@@ -310,7 +310,22 @@
       "nativeCompression": "Gzip/Deflate",
       "brotliZstd": "Brotli/Zstd",
       "webp": "WebP",
-      "savedOverTime": "Gesparte Bandbreite im Zeitverlauf"
+      "savedOverTime": "Gesparte Bandbreite im Zeitverlauf",
+      "cache": "Cache",
+      "totalHint": "Daten, die Ihre Backends nicht senden oder Ihre Besucher nicht laden mussten.",
+      "nothing": "In diesem Zeitraum wurde nichts eingespart.",
+      "hints": {
+        "cache": "Aus dem Cache beantwortet, nicht vom Backend",
+        "brotliZstd": "Für moderne Browser komprimierte Antworten",
+        "nativeCompression": "Für alle anderen Browser komprimierte Antworten",
+        "webp": "In ein kleineres Format umgewandelte Bilder"
+      },
+      "perInterval": "Eingesparte Bytes pro Intervall",
+      "byBackend": "Einsparung nach Backend",
+      "deletedBackend": "Gelöschtes Backend",
+      "failed": "Bandbreiten-Metriken konnten nicht geladen werden. Neuer Versuch alle 30 Sekunden.",
+      "showAll": "Alle {{n}} anzeigen",
+      "showLess": "Weniger anzeigen"
     },
     "frontendCharts": {
       "frontStatusCodeCount": "Frontend Statuscode-Anzahl",
@@ -362,8 +377,6 @@
       "countryMap": "Länderkarte"
     },
     "systemMetrics": "System-Metriken",
-    "stickTableMetrics": "Stick-Tabellen-Metriken",
-    "stickTableEntries": "Stick-Tabellen-Eintragsanzahl",
     "status": {
       "refresh": "Aktualisieren",
       "pause": "Pausieren",
@@ -461,7 +474,8 @@
         "pagesTotal": "Seiten gesamt",
         "pagesUsed": "Seiten belegt",
         "memory": "Speicher",
-        "usage": "Auslastung"
+        "usage": "Auslastung",
+        "reserved": "Reserviert"
       },
       "caches": {
         "title": "Caches",
@@ -476,6 +490,18 @@
         "maxSize": "Maximale Größe",
         "usage": "Auslastung"
       }
+    },
+    "zones": {
+      "agentTitle": "Sperren, Ratenlimits und vertrauenswürdige Besucher",
+      "bans": "Aktive Sperren",
+      "rateLimits": "Ratenlimit-Zähler",
+      "trusted": "Vertrauenswürdige Besucher",
+      "cacheTitle": "Cache-Größe auf der Festplatte",
+      "fullTitle": "Fast volle Speicherzonen",
+      "fullHint": "Eine volle Zone kann Einträge verlieren. Der Tab „Status“ listet alle Zonen auf."
+    },
+    "chart": {
+      "more": "+{{n}} weitere"
     }
   },
   "auditLogs": {

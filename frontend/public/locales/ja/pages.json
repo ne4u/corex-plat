@@ -310,7 +310,22 @@
       "nativeCompression": "Gzip/Deflate",
       "brotliZstd": "Brotli/Zstd",
       "webp": "WebP",
-      "savedOverTime": "時間帯域幅の節約量"
+      "savedOverTime": "時間帯域幅の節約量",
+      "cache": "キャッシュ",
+      "totalHint": "バックエンドが送信せずに済んだ、または訪問者がダウンロードせずに済んだデータです。",
+      "nothing": "この期間に節約されたデータはありません。",
+      "hints": {
+        "cache": "バックエンドではなくキャッシュから応答",
+        "brotliZstd": "最新のブラウザー向けに圧縮した応答",
+        "nativeCompression": "その他のブラウザー向けに圧縮した応答",
+        "webp": "より小さい形式に変換した画像"
+      },
+      "perInterval": "間隔ごとの節約バイト数",
+      "byBackend": "バックエンド別の節約量",
+      "deletedBackend": "削除されたバックエンド",
+      "failed": "帯域幅メトリクスを読み込めませんでした。30秒ごとに再試行します。",
+      "showAll": "すべて表示 ({{n}})",
+      "showLess": "表示を減らす"
     },
     "frontendCharts": {
       "frontStatusCodeCount": "フロントステータスコード数",
@@ -362,8 +377,6 @@
       "countryMap": "国マップ"
     },
     "systemMetrics": "システムメトリクス",
-    "stickTableMetrics": "スティックテーブルメトリクス",
-    "stickTableEntries": "スティックテーブルエントリ数",
     "status": {
       "refresh": "更新",
       "pause": "一時停止",
@@ -461,7 +474,8 @@
         "pagesTotal": "総ページ数",
         "pagesUsed": "使用ページ数",
         "memory": "メモリ",
-        "usage": "使用率"
+        "usage": "使用率",
+        "reserved": "予約済み"
       },
       "caches": {
         "title": "キャッシュ",
@@ -476,6 +490,18 @@
         "maxSize": "最大サイズ",
         "usage": "使用率"
       }
+    },
+    "zones": {
+      "agentTitle": "BAN、レート制限、信頼済み訪問者",
+      "bans": "有効なBAN",
+      "rateLimits": "レート制限カウンター",
+      "trusted": "信頼済み訪問者",
+      "cacheTitle": "ディスク上のキャッシュサイズ",
+      "fullTitle": "満杯に近いメモリゾーン",
+      "fullHint": "満杯のゾーンではエントリが失われることがあります。すべてのゾーンは「ステータス」タブで確認できます。"
+    },
+    "chart": {
+      "more": "他 {{n}} 件"
     }
   },
   "auditLogs": {

@@ -310,7 +310,22 @@
       "nativeCompression": "Gzip/Deflate",
       "brotliZstd": "Brotli/Zstd",
       "webp": "WebP",
-      "savedOverTime": "시간에 따른 대역폭 절약량"
+      "savedOverTime": "시간에 따른 대역폭 절약량",
+      "cache": "캐시",
+      "totalHint": "백엔드가 보내거나 방문자가 내려받을 필요가 없었던 데이터입니다.",
+      "nothing": "이 기간에 절약된 데이터가 없습니다.",
+      "hints": {
+        "cache": "백엔드가 아닌 캐시에서 응답",
+        "brotliZstd": "최신 브라우저용으로 압축된 응답",
+        "nativeCompression": "그 밖의 브라우저용으로 압축된 응답",
+        "webp": "더 작은 형식으로 변환된 이미지"
+      },
+      "perInterval": "간격마다 절약된 바이트",
+      "byBackend": "백엔드별 절약량",
+      "deletedBackend": "삭제된 백엔드",
+      "failed": "대역폭 메트릭을 불러오지 못했습니다. 30초마다 다시 시도합니다.",
+      "showAll": "모두 표시 ({{n}})",
+      "showLess": "간략히 표시"
     },
     "frontendCharts": {
       "frontStatusCodeCount": "프론트 상태 코드 카운트",
@@ -362,8 +377,6 @@
       "countryMap": "국가 맵"
     },
     "systemMetrics": "시스템 메트릭",
-    "stickTableMetrics": "스틱 테이블 메트릭",
-    "stickTableEntries": "스틱 테이블 항목 수",
     "status": {
       "refresh": "새로 고침",
       "pause": "일시 중지",
@@ -461,7 +474,8 @@
         "pagesTotal": "전체 페이지",
         "pagesUsed": "사용 페이지",
         "memory": "메모리",
-        "usage": "사용률"
+        "usage": "사용률",
+        "reserved": "예약됨"
       },
       "caches": {
         "title": "캐시",
@@ -476,6 +490,18 @@
         "maxSize": "최대 크기",
         "usage": "사용률"
       }
+    },
+    "zones": {
+      "agentTitle": "차단, 속도 제한 및 신뢰할 수 있는 방문자",
+      "bans": "활성 차단",
+      "rateLimits": "속도 제한 카운터",
+      "trusted": "신뢰할 수 있는 방문자",
+      "cacheTitle": "디스크의 캐시 크기",
+      "fullTitle": "거의 가득 찬 메모리 영역",
+      "fullHint": "가득 찬 영역은 항목을 잃을 수 있습니다. 상태 탭에 모든 영역이 표시됩니다."
+    },
+    "chart": {
+      "more": "외 {{n}}개"
     }
   },
   "auditLogs": {

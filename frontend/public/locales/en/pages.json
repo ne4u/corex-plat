@@ -376,7 +376,21 @@
       "nativeCompression": "Gzip/Deflate",
       "brotliZstd": "Brotli/Zstd",
       "webp": "WebP",
-      "savedOverTime": "Bandwidth Saved Over Time"
+      "savedOverTime": "Bandwidth Saved Over Time",
+      "totalHint": "Data that did not have to be sent, by your backends or to your visitors.",
+      "nothing": "Nothing was saved in this time range.",
+      "hints": {
+        "cache": "Answered from the cache, not by a backend",
+        "brotliZstd": "Responses compressed for modern browsers",
+        "nativeCompression": "Responses compressed for all other browsers",
+        "webp": "Images converted to a smaller format"
+      },
+      "perInterval": "Bytes saved in each interval",
+      "byBackend": "Saved by backend",
+      "deletedBackend": "Deleted backend",
+      "failed": "Failed to load bandwidth metrics. Trying again every 30 seconds.",
+      "showAll": "Show all {{n}}",
+      "showLess": "Show less"
     },
     "frontendCharts": {
       "frontStatusCodeCount": "Front Status Code Count",
@@ -428,8 +442,6 @@
       "countryMap": "Country Map"
     },
     "systemMetrics": "System metrics",
-    "stickTableMetrics": "Stick-table metrics",
-    "stickTableEntries": "Stick-table entry count",
     "title": "Metrics",
     "loading": "Loading…",
     "errorLoading": "Error loading metrics",
@@ -641,7 +653,8 @@
         "pagesTotal": "Total pages",
         "pagesUsed": "Used pages",
         "memory": "Memory",
-        "usage": "Usage"
+        "usage": "Usage",
+        "reserved": "Reserved"
       },
       "caches": {
         "title": "Caches",
@@ -656,6 +669,18 @@
         "maxSize": "Max size",
         "usage": "Usage"
       }
+    },
+    "zones": {
+      "agentTitle": "Bans, rate limits and trusted visitors",
+      "bans": "Active bans",
+      "rateLimits": "Rate-limit counters",
+      "trusted": "Trusted visitors",
+      "cacheTitle": "Cache size on disk",
+      "fullTitle": "Memory zones nearly full",
+      "fullHint": "A full zone can drop entries. The Status tab lists all zones."
+    },
+    "chart": {
+      "more": "+{{n}} more"
     }
   },
   "auditLogs": {

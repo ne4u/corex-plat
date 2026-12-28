@@ -310,7 +310,22 @@
       "nativeCompression": "Gzip/Deflate",
       "brotliZstd": "Brotli/Zstd",
       "webp": "WebP",
-      "savedOverTime": "Ancho de banda ahorrado a lo largo del tiempo"
+      "savedOverTime": "Ancho de banda ahorrado a lo largo del tiempo",
+      "cache": "Caché",
+      "totalHint": "Datos que sus backends no tuvieron que enviar o sus visitantes no tuvieron que descargar.",
+      "nothing": "No se ahorró nada en este intervalo de tiempo.",
+      "hints": {
+        "cache": "Respondido desde la caché, no por un backend",
+        "brotliZstd": "Respuestas comprimidas para navegadores modernos",
+        "nativeCompression": "Respuestas comprimidas para los demás navegadores",
+        "webp": "Imágenes convertidas a un formato más pequeño"
+      },
+      "perInterval": "Bytes ahorrados en cada intervalo",
+      "byBackend": "Ahorro por backend",
+      "deletedBackend": "Backend eliminado",
+      "failed": "No se pudieron cargar las métricas de ancho de banda. Se reintenta cada 30 segundos.",
+      "showAll": "Mostrar los {{n}}",
+      "showLess": "Mostrar menos"
     },
     "frontendCharts": {
       "frontStatusCodeCount": "Recuento de códigos de estado del frontend",
@@ -362,8 +377,6 @@
       "countryMap": "Mapa de países"
     },
     "systemMetrics": "Métricas del sistema",
-    "stickTableMetrics": "Métricas de tablas stick",
-    "stickTableEntries": "Conteo de entradas de tablas stick",
     "status": {
       "refresh": "Actualizar",
       "pause": "Pausar",
@@ -461,7 +474,8 @@
         "pagesTotal": "Páginas totales",
         "pagesUsed": "Páginas usadas",
         "memory": "Memoria",
-        "usage": "Uso"
+        "usage": "Uso",
+        "reserved": "Reservada"
       },
       "caches": {
         "title": "Cachés",
@@ -476,6 +490,18 @@
         "maxSize": "Tamaño máximo",
         "usage": "Uso"
       }
+    },
+    "zones": {
+      "agentTitle": "Bloqueos, límites de tasa y visitantes de confianza",
+      "bans": "Bloqueos activos",
+      "rateLimits": "Contadores de límite de tasa",
+      "trusted": "Visitantes de confianza",
+      "cacheTitle": "Tamaño de la caché en disco",
+      "fullTitle": "Zonas de memoria casi llenas",
+      "fullHint": "Una zona llena puede perder entradas. La pestaña Estado muestra todas las zonas."
+    },
+    "chart": {
+      "more": "+{{n}} más"
     }
   },
   "auditLogs": {

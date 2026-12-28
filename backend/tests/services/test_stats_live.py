@@ -132,6 +132,13 @@ def test_alerts(monkeypatch):
     assert not any(i["target"].startswith("dead /") for i in live["alerts"]["items"])
 
 
+def test_a_reserved_zone_is_no_alert(monkeypatch):
+    """nginx-recode takes its whole zone at the start."""
+    live = _live(monkeypatch, _tree(slabs={"recode_webp": {"pages": {"used": 100, "free": 0}}}))
+    assert live["shared_zones"][0]["reserved"] is True
+    assert not any(i["target"] == "recode_webp" for i in live["alerts"]["items"])
+
+
 def test_dropped_connections_alert_only_when_rising(monkeypatch):
     first = _live(monkeypatch, _tree(connections={"accepted": 1, "dropped": 5, "active": 1, "idle": 0}))
     assert not any(i["kind"] == "connections_dropped" for i in first["alerts"]["items"])

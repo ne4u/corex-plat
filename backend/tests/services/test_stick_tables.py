@@ -79,6 +79,12 @@ class TestZones:
         assert zones["slab:zone_one"]["size"] == 8
         assert zones["xngin:policy"]["type"] == "xngin_group"
 
+    def test_the_size_of_a_cache_is_its_limit(self, monkeypatch):
+        """Angie's `size` is what it takes now."""
+        _mock_status(monkeypatch, {"http": {"caches": {"web": {"size": 12288, "max_size": 1048576}}}})
+        zone = stick_tables._zones()["cache:web"]
+        assert (zone["used"], zone["size"]) == (12288, 1048576)
+
     def test_missing_sections_ok(self, monkeypatch):
         monkeypatch.setattr(stick_tables, "_fetch_status", lambda: {"http": {}, "slabs": {}})
         assert stick_tables._zones() == {}
@@ -115,6 +121,8 @@ class TestAgentZones:
             "shared_count=unknown algorithm=gcra"
         )
         assert zones["agent:beacon_trust"]["counters"]["cxids"] == "2"
+        # The number of sessions is not an entry.
+        assert zones["agent:beacon_trust"]["used"] == 1
 
     def test_agent_unreachable_no_agent_tables(self, monkeypatch):
         _mock_status(monkeypatch)

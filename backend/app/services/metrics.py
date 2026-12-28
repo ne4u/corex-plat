@@ -49,13 +49,17 @@ def sample_metrics() -> None:
         )
         # Capture stick-table entry counts for the Metrics dashboard chart.
         # Stored inside process_info (a freeform JSON dict) under "stick_tables"
-        # as {table_name: used_count} to avoid a schema migration.
+        # as {table_name: used_count} to avoid a schema migration. The unit
+        # depends on the prefix of the name: `agent:` are entries, `cache:`
+        # bytes, `slab:` memory pages. "stick_table_sizes" is the limit, in the
+        # same unit, of those that have one.
         try:
             from . import stick_tables
 
             tables = stick_tables.list_tables()
             if tables:
                 info["stick_tables"] = {t["name"]: t["used"] for t in tables}
+                info["stick_table_sizes"] = {t["name"]: t["size"] for t in tables if t["size"]}
         except Exception as exc:
             logger.debug("Could not sample stick-table counts: %s", exc)
         snapshot = MetricSnapshot(
@@ -383,6 +387,7 @@ def get_metrics(
         }
         # Stick-table entry counts: {table_name: used_count} sampled at capture time.
         agg["stick_tables"] = info.get("stick_tables", {})
+        agg["stick_table_sizes"] = info.get("stick_table_sizes", {})
         agg["time"] = ts.isoformat()
         points.append(agg)
         prev_snapshot = last
