@@ -13,6 +13,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,10 @@ struct IdRule {
     denies: bool,
     /// The phase of the next rule with the same id, if any.
     again: Option<Phase>,
+    /// What its first condition only counts (`&ARGS`), as the engine reports it.
+    counted: Vec<String>,
+    /// Whether its first condition is about one thing only.
+    single: bool,
 }
 
 /// The scope of an `allow`, from the rule's last disruptive action.
@@ -176,6 +181,8 @@ impl Profile {
                                     allow: AllowScope::of(r),
                                     denies: stops(r),
                                     again: None,
+                                    counted: r.variables.iter().filter(|v| v.count_mode).map(|v| v.counted_name()).collect(),
+                                    single: r.variables.len() == 1,
                                 },
                             );
                         }
@@ -299,6 +306,27 @@ pub struct Waf {
     /// Decoded-size bound for coded response bodies (XNAP v2 carries wire
     /// bytes; decoded plaintext is unbounded without this).
     pub max_decoded: usize,
+    noticed: PerSecond,
+}
+
+/// Lets [`NOTICED_PER_SECOND`] through each second. Ordinary traffic can match
+/// rules all the time. The log is short, and is there for what was denied.
+#[derive(Default)]
+struct PerSecond {
+    second: AtomicU64,
+    taken: AtomicU64,
+}
+
+const NOTICED_PER_SECOND: u64 = 5;
+
+impl PerSecond {
+    fn take(&self) -> bool {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+        if self.second.swap(now, Ordering::Relaxed) != now {
+            self.taken.store(0, Ordering::Relaxed);
+        }
+        self.taken.fetch_add(1, Ordering::Relaxed) < NOTICED_PER_SECOND
+    }
 }
 
 const DEFAULT_MAX_DECODED: usize = 1 << 20;
@@ -465,13 +493,7 @@ impl Waf {
         let mut engines = HashMap::new();
         let mut hashes = HashMap::new();
         for (name, prof) in &bundle.waf_profiles {
-            let directives = prof.directives.as_deref().map(|d| {
-                if OnMatch::of(prof).may_let_through() {
-                    Cow::Owned(format!("{REPLAY_RULES}{d}"))
-                } else {
-                    Cow::Borrowed(d)
-                }
-            });
+            let directives = prof.directives.as_deref().map(|d| format!("{REPLAY_RULES}{d}"));
             let Some(hash) =
                 profile_content_hash(directives.as_deref(), prof.conf_path.as_deref())
             else {
@@ -541,6 +563,7 @@ impl Waf {
                 .collect(),
             default_profile: bundle.waf_default_profile.clone(),
             max_decoded: DEFAULT_MAX_DECODED,
+            noticed: PerSecond::default(),
         })
     }
 
@@ -697,7 +720,8 @@ impl Waf {
                 .push(("waf_rule_id".into(), tx.matched_rules()[0].to_string().into()));
         }
         let detected = || Denial::detected(p, tx, stream, self.detect_rules.get(profile)?);
-        if let Some(denial) = Denial::waived(p, tx, stream).or_else(detected) {
+        let noticed = || Denial::noticed(p, tx, stream, &self.noticed);
+        if let Some(denial) = Denial::waived(p, tx, stream).or_else(detected).or_else(noticed) {
             denial.put(&mut v);
         }
         v
@@ -827,8 +851,9 @@ impl Waf {
         }
         // The request had its answer when it came. If that let it through, or
         // the visitor solved the challenge, the page is not stopped for it, but
-        // checked as any other.
-        if tx.intervention().is_some() && self.on_match(req).may_let_through() {
+        // checked as any other. So is that for a request with a body: an
+        // exception can depend on what was in there, and here it is gone.
+        if tx.intervention().is_some() && (self.on_match(req).may_let_through() || may_have_had_body(req)) {
             tx = match self.replay(p, req) {
                 Ok(t) => t,
                 Err(_) => return Verdict::deny(500, "waf: request replay error"),
@@ -999,6 +1024,12 @@ pub struct Denial {
     /// The rules that it is for: itself, unless it [`only_scores`], and then
     /// all others that matched, the most severe first.
     pub rules: Vec<LoggedRule>,
+    /// What the CRS added up for them, and from where on it denies.
+    #[serde(default)]
+    pub score: Option<(i64, i64)>,
+    /// Nothing denies: the rules matched, but the score stayed below that.
+    #[serde(default)]
+    pub noticed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1006,6 +1037,25 @@ pub struct LoggedRule {
     pub rule_id: String,
     pub severity: Option<String>,
     pub msg: Option<String>,
+    /// The part of the request that an exception can leave out, such as
+    /// `ARGS:comment`: see [`target_of`]. Not its value, which can be a password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+/// What a rule matched, if it checks anything else without it. The engine keeps
+/// the first match of each condition, and leaves parts out of the first
+/// condition only. It counts (`&ARGS`) them all the same. A rule about one
+/// thing, such as the method, is as good as off without it.
+fn target_of(p: &Profile, tx: &Transaction, rule_id: &str) -> Option<String> {
+    let rule = p.ids.get(rule_id)?;
+    let name = &tx.matched_data().iter().find(|m| m.rule_id.as_deref() == Some(rule_id))?.variable;
+    // What the rules keep for themselves is no part of the request.
+    let own = name.is_empty() || name.starts_with("TX") || name.starts_with("MATCHED_VAR");
+    let all_of_it = rule.single && !name.contains(':');
+    let usable = !own && !all_of_it && !rule.counted.contains(name);
+    // Cut off, it would be the name of another one.
+    (usable && name.len() <= LOGGED_MSG_CHARS).then(|| name.to_string())
 }
 
 /// Whether a CRS rule only adds up the scores of the others: it denies, but
@@ -1035,9 +1085,12 @@ impl Denial {
         }
         rules.sort_by_key(|(id, severity, _)| (*id != rule_id, severity.unwrap_or(u8::MAX)));
         let cut = |m: &str| m.chars().take(LOGGED_MSG_CHARS).collect::<String>();
+        let side = if of_response(phase) { Stream::Response } else { Stream::Request };
         Denial {
             rule_id: rule_id.to_string(),
             reason: reason.map(cut),
+            score: threshold_of(tx, side).map(|from| (score_of(tx, None, side), from)),
+            noticed: false,
             rules: rules
                 .into_iter()
                 .take(LOGGED_RULES)
@@ -1045,6 +1098,7 @@ impl Denial {
                     rule_id: id.to_string(),
                     severity: severity.map(|s| Severity::from(s).name().to_string()),
                     msg: msg.map(cut),
+                    target: target_of(p, tx, id),
                 })
                 .collect(),
         }
@@ -1072,6 +1126,19 @@ impl Denial {
         Some(denial)
     }
 
+    /// Rules that matched and deny nothing: the score is not reached, or they
+    /// only log. An exception can be due before it is.
+    fn noticed(p: &Profile, tx: &Transaction, stream: Stream, limit: &PerSecond) -> Option<Self> {
+        let logged: Vec<&str> =
+            tx.messages().iter().filter_map(|m| m.rule_id.as_deref()).filter(|id| !only_scores(id)).collect();
+        if logged.is_empty() {
+            return None;
+        }
+        let first = Self::first(p, tx, stream, |id, _| logged.contains(&id))?;
+        // Before the work that is only for the log.
+        limit.take().then(|| Denial { noticed: true, ..Self::of(p, tx, first) })
+    }
+
     /// The denial by the first rule that matched and `denies`.
     fn of_first(
         p: &Profile,
@@ -1079,8 +1146,17 @@ impl Denial {
         stream: Stream,
         denies: impl Fn(&str, &IdRule) -> bool,
     ) -> Option<Self> {
+        Self::first(p, tx, stream, denies).map(|first| Self::of(p, tx, first))
+    }
+
+    fn first<'t>(
+        p: &Profile,
+        tx: &'t Transaction,
+        stream: Stream,
+        denies: impl Fn(&str, &IdRule) -> bool,
+    ) -> Option<(&'t str, Phase)> {
         let mut allowed: Option<(Phase, AllowScope)> = None;
-        let (id, phase) = tx.matched_rules().iter().find_map(|id| {
+        tx.matched_rules().iter().find_map(|id| {
             let rule = p.ids.get(id.as_str())?;
             // An `allow` does nothing under DetectionOnly either.
             if let (Some(scope), None) = (rule.allow, allowed) {
@@ -1090,9 +1166,12 @@ impl Denial {
             // The event of the request has said this about the request.
             let said = stream == Stream::Response && !of_response(rule.phase);
             (denies(id, rule) && !let_through && !said).then_some((id.as_str(), rule.phase))
-        })?;
+        })
+    }
+
+    fn of(p: &Profile, tx: &Transaction, (id, phase): (&str, Phase)) -> Self {
         let own = tx.messages().iter().find(|m| m.rule_id.as_deref() == Some(id));
-        Some(Denial::new(p, tx, phase, id, own.and_then(|m| m.severity), own.and_then(|m| m.msg.as_deref())))
+        Denial::new(p, tx, phase, id, own.and_then(|m| m.severity), own.and_then(|m| m.msg.as_deref()))
     }
 
     fn put(&self, v: &mut Verdict) {
@@ -1107,7 +1186,8 @@ pub fn take_denial(v: &mut Verdict) -> Option<Denial> {
     serde_json::from_str(&v.vars.remove(at).1).ok()
 }
 
-/// Whether a verdict that lets through would be a denial with the engine On.
+/// Whether there is something to log about a verdict that lets through: it
+/// would be a denial with the engine On, or rules matched all the same.
 pub fn is_waived(v: &Verdict) -> bool {
     v.action == "allow" && v.vars.iter().any(|(k, _)| k == DENIAL)
 }
@@ -1229,6 +1309,20 @@ fn phase4_gets_body(p: &Profile, tx: &Transaction, req: &Request, ct: &str) -> b
         && !(coded(req) && allowed(p, tx, Phase::ResponseBody))
 }
 
+/// Whether there can have been a body to the request that `req` is the response to.
+fn may_have_had_body(req: &Request) -> bool {
+    let announced = |(k, v): &(_, Value)| {
+        let k: &str = AsRef::<str>::as_ref(k);
+        k.eq_ignore_ascii_case("transfer-encoding")
+            || (k.eq_ignore_ascii_case("content-length") && !matches!(v, Value::Str(n) if n.trim() == "0"))
+    };
+    let headers = match req.fields.get("req-headers") {
+        Some(Value::Kvl(headers)) => headers.as_slice(),
+        _ => &[],
+    };
+    !matches!(req.get("method").unwrap_or("GET"), "GET" | "HEAD") || headers.iter().any(announced)
+}
+
 /// The Content-Type of a response. Angie sends it in a NOTIFY field of its
 /// own, not in `headers`.
 fn response_type(req: &Request) -> Option<&str> {
@@ -1308,6 +1402,15 @@ fn score_of(tx: &Transaction, phase: Option<u8>, stream: Stream) -> i64 {
         .first()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| i64::from(tx.anomaly_score()))
+}
+
+/// The score from which on the CRS denies. None without the CRS.
+fn threshold_of(tx: &Transaction, stream: Stream) -> Option<i64> {
+    let name = match stream {
+        Stream::Request => "inbound_anomaly_score_threshold",
+        Stream::Response => "outbound_anomaly_score_threshold",
+    };
+    tx.tx().values(name).first()?.parse().ok()
 }
 
 /// Read a var out of the NOTIFY `vars` KVL (config-bound, not
