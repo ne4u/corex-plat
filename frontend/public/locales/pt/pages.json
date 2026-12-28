@@ -2005,7 +2005,8 @@
       "tarpit": "As solicitações acima do limite esperam 5 segundos e depois são recusadas. Isso freia clientes que aguardam cada resposta.",
       "log": "Nada é interrompido. Cada solicitação acima do limite adiciona um evento aos logs.",
       "allow": "Estas solicitações ignoram os limites abaixo, exceto os que contam detecções do WAF. O WAF ainda as verifica.",
-      "allowOver": "Somente solicitações acima do limite ignoram os limites abaixo. Com um limite de 0, todas ignoram."
+      "allowOver": "Somente solicitações acima do limite ignoram os limites abaixo.",
+      "allowZero": "Com um limite de 0, todas ignoram."
     },
     "counts": {
       "requests": "Solicitações",

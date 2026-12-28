@@ -65,10 +65,13 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
   const hadAgent = advanced && !!row.user_agent
   // It lets everything through, so there is nothing to count. One that starts later can still be changed.
   const numbered = action !== 'allow' || (row?.action === 'allow' && !exemptsAll(row))
+  // For others it is rather a mistake, as it stops everybody. One that is there already is meant.
+  const least = counts !== 'waf' && (action === 'allow' || (!!row && start.limit === 0)) ? 0 : 1
   const hasBurst = numbered && counts !== 'waf'
   // While a block goes on, nothing is counted.
   const showsRefused = counts === 'requests' && !(stops && lasts)
   const total = Number(limit) + Number(burst)
+  const startsLate = action === 'allow' && numbered && total > 0
   const keyIssue = keyProblem(key, data)
   const number = (n: number) => n.toLocaleString(i18n.language)
 
@@ -96,7 +99,7 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
     }
     if (some && !Object.values(only).some(Boolean)) return t(`pages:rateLimits.errors.${counts === 'requests' ? 'scope' : 'scopeSimple'}`)
     if (only.path_pattern && !only.path_pattern.startsWith('/')) return t('pages:rateLimits.errors.path')
-    if (numbered && !isWhole(limit, action === 'allow' ? 0 : 1)) return t('pages:rateLimits.errors.limit')
+    if (numbered && !isWhole(limit, least)) return t('pages:rateLimits.errors.limit')
     if (numbered && window < 1) return t('pages:rateLimits.errors.window')
     if (hasBurst && burst.trim() && !isWhole(burst, 0)) return t('pages:rateLimits.errors.burst')
     if (refuses(action) && status.trim() && !isWhole(status, 200, 599)) return t('pages:securityRules.errors.status')
@@ -110,7 +113,7 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
       ...(counts === 'responses' && { match_status_code: Number(match) }),
       ...(counts === 'waf'
         ? { waf_event_threshold: Number(limit), waf_window_seconds: window, waf_block_duration: lasts }
-        : { events: numbered ? Number(limit) : 0, burst: numbered && Number(limit) ? Number(burst) : 0, window_seconds: window || DEFAULTS[counts].window, duration_seconds: lasts }),
+        : { events: numbered ? Number(limit) : 0, burst: numbered ? Number(burst) : 0, window_seconds: window || DEFAULTS[counts].window, duration_seconds: lasts }),
     }
   }
 
@@ -187,7 +190,7 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
         {numbered && (
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={t(`pages:rateLimits.modal.limits.${counts}`)} htmlFor={`${id}-limit`}>
-              <input id={`${id}-limit`} type="number" className="input" min={action === 'allow' ? 0 : 1} value={limit} onChange={(e) => setLimit(e.target.value)} />
+              <input id={`${id}-limit`} type="number" className="input" min={least} value={limit} onChange={(e) => setLimit(e.target.value)} />
             </Field>
             <Field label={t('pages:rateLimits.modal.window')} htmlFor={`${id}-window`}>
               <DurationInput id={`${id}-window`} value={window} onChange={setWindow} />
@@ -222,7 +225,7 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
         <div>
           <Field label={t(`pages:rateLimits.modal.${numbered ? 'action' : 'actionAlways'}`)} htmlFor={`${id}-action`}>
             <select id={`${id}-action`} className="input" aria-describedby={`${id}-effect`} value={action} onChange={(e) => setAction(e.target.value)}>
-              {ACTION_GROUPS.filter(({ id: group }) => group !== 'pass' || counts === 'requests').map(({ id: group, actions }) => (
+              {ACTION_GROUPS.filter(({ id: group }) => group !== 'pass' || counts === 'requests' || action === 'allow').map(({ id: group, actions }) => (
                 <optgroup key={group} label={t(`pages:securityRules.groups.${group}`)}>
                   {actions.map((one) => <option key={one} value={one}>{t(`pages:rateLimits.actions.${one}`)}</option>)}
                 </optgroup>
@@ -230,7 +233,8 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
             </select>
           </Field>
           <p id={`${id}-effect`} className="mt-1 text-xs text-muted-foreground">
-            {t(`pages:rateLimits.effects.${action === 'allow' && numbered ? 'allowOver' : action}`)}
+            {t(`pages:rateLimits.effects.${startsLate ? 'allowOver' : action}`)}
+            {startsLate && !Number(burst) && ` ${t('pages:rateLimits.effects.allowZero')}`}
             {action === 'challenge' && <> {t('pages:securityRules.challengeNote')} <Link to="/captcha" className={LINK}>{t('pages:securityRules.captchaPage')}</Link></>}
           </p>
         </div>

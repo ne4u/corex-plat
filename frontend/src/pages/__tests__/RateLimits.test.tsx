@@ -256,10 +256,41 @@ describe('RateLimits dialog', () => {
   it('still shows the limit of an exemption that starts late', async () => {
     setup({ limits: [limit(1, 'late', { action: 'allow', events: 50, burst: 20 })] })
     await edit('late')
-    expect(dialog().getByText(/^Only requests over the limit skip/)).toBeInTheDocument()
+    const effect = (text: string) => expect(dialog().getByRole('combobox', { name: 'When there are more' })).toHaveAccessibleDescription(text)
+    effect('Only requests over the limit skip the limits below.')
+    set('Extra for short peaks', '')
+    effect('Only requests over the limit skip the limits below. With a limit of 0, every request does.')
     set('Allowed requests', '0')
+    expect(dialog().getByText(/^These requests skip the limits below/)).toBeInTheDocument()
     await save()
     expect(api.rateLimits.update).toHaveBeenCalledWith(1, expect.objectContaining({ events: 0, burst: 0 }))
+  })
+
+  it.each([
+    ['0 that refuses everybody', { events: 0 }, { action: 'block', events: 0, burst: 0 }],
+    ['exemption that starts with the extra', { action: 'allow', events: 0, burst: 20 }, { action: 'allow', events: 0, burst: 20 }],
+  ])('changes only the name of a limit of %s', async (_, more, kept) => {
+    setup({ limits: [limit(1, 'old', more)] })
+    await edit('old')
+    set('Name', 'new')
+    await save()
+    expect(api.rateLimits.update).toHaveBeenCalledWith(1, expect.objectContaining({ name: 'new', ...kept }))
+  })
+
+  it('takes no 0 where the server refuses it', async () => {
+    setup({ limits: [limit(1, 'old', { events: 0 })] })
+    await edit('old')
+    await choose('Count', 'WAF hits')
+    expect(dialog().getByLabelText('Allowed WAF hits')).toBeInvalid()
+  })
+
+  it('shows an exemption that is no longer offered', async () => {
+    setup({ limits: [limit(1, 'old', { limit_type: 'waf', action: 'allow', waf_event_threshold: 5, waf_window_seconds: 60, waf_block_duration: 0 })] })
+    await edit('old')
+    const action = () => dialog().getByRole('combobox', { name: 'When there are more' })
+    expect(action()).toHaveDisplayValue('Skip limits below')
+    await choose('When there are more', 'Block')
+    expect(within(action()).queryByRole('option', { name: 'Skip limits below' })).not.toBeInTheDocument()
   })
 
   it('offers only what the action uses', async () => {

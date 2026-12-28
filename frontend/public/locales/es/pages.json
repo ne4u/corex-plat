@@ -2005,7 +2005,8 @@
       "tarpit": "Las solicitudes que superan el límite deben esperar 5 segundos y luego se rechazan. Esto frena a los clientes que esperan cada respuesta.",
       "log": "No se detiene nada. Cada solicitud que supera el límite añade un evento a los registros.",
       "allow": "Estas solicitudes omiten los límites de abajo, excepto los que cuentan coincidencias del WAF. El WAF las sigue comprobando.",
-      "allowOver": "Solo las solicitudes que superan el límite omiten los de abajo. Con un límite de 0, lo hacen todas."
+      "allowOver": "Solo las solicitudes que superan el límite omiten los de abajo.",
+      "allowZero": "Con un límite de 0, lo hacen todas."
     },
     "counts": {
       "requests": "Solicitudes",

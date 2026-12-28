@@ -2005,7 +2005,8 @@
       "tarpit": "Les requêtes au-delà de la limite attendent 5 secondes, puis sont refusées. Cela ralentit les clients qui attendent chaque réponse.",
       "log": "Rien n'est arrêté. Chaque requête au-delà de la limite ajoute un événement aux journaux.",
       "allow": "Ces requêtes ignorent les limites en dessous, sauf celles qui comptent les détections du WAF. Le WAF les contrôle toujours.",
-      "allowOver": "Seules les requêtes au-delà de la limite ignorent celles en dessous. Avec une limite de 0, toutes le font."
+      "allowOver": "Seules les requêtes au-delà de la limite ignorent celles en dessous.",
+      "allowZero": "Avec une limite de 0, toutes le font."
     },
     "counts": {
       "requests": "Requêtes",

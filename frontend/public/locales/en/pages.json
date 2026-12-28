@@ -2741,7 +2741,8 @@
       "tarpit": "Requests over the limit have to wait 5 seconds and are then refused. This slows down clients that wait for each answer.",
       "log": "Nothing is stopped. Each request over the limit adds an event to the logs.",
       "allow": "These requests skip the limits below, except limits that count WAF hits. The WAF still checks them.",
-      "allowOver": "Only requests over the limit skip the limits below. With a limit of 0, every request does."
+      "allowOver": "Only requests over the limit skip the limits below.",
+      "allowZero": "With a limit of 0, every request does."
     },
     "counts": {
       "requests": "Requests",

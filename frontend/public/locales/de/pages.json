@@ -2005,7 +2005,8 @@
       "tarpit": "Anfragen über dem Limit müssen 5 Sekunden warten und werden dann abgelehnt. Das bremst Clients, die auf jede Antwort warten.",
       "log": "Nichts wird aufgehalten. Jede Anfrage über dem Limit schreibt ein Ereignis in die Logs.",
       "allow": "Diese Anfragen überspringen die Limits darunter, außer Limits, die WAF-Treffer zählen. Die WAF prüft sie weiterhin.",
-      "allowOver": "Nur Anfragen über dem Limit überspringen die Limits darunter. Bei einem Limit von 0 tun es alle."
+      "allowOver": "Nur Anfragen über dem Limit überspringen die Limits darunter.",
+      "allowZero": "Bei einem Limit von 0 tun es alle."
     },
     "counts": {
       "requests": "Anfragen",
