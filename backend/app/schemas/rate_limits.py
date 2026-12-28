@@ -43,9 +43,11 @@ class _RateLimitFields(BaseModel):
 
 class RateLimitBase(_RateLimitFields):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-    events: _Count | None = 100
-    window_seconds: _AtLeastOne | None = 60
-    burst: _Count | None = 20
+    # Not null: an update would store it, the agent gets 0 for it, and a limit
+    # of 0 refuses everybody.
+    events: _Count = 100
+    window_seconds: _AtLeastOne = 60
+    burst: _Count = 20
     duration_seconds: _Count | None = 300
     response_code: int | None = Field(default=None, ge=200, le=599)
     match_status_code: int | None = Field(default=None, ge=100, le=599)

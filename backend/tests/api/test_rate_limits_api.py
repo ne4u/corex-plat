@@ -3,10 +3,12 @@
 import json
 
 import pytest
+from app.api.v1 import rate_limits
 from app.models.models import NetworkList, RateLimit, RiskRuleset
 from app.services.haproxy_expr import haproxy_acl_to_ast
 from app.services.policy_agent import generate_bundle
 from app.services.rate_limits import _meaning
+from sqlalchemy.exc import IntegrityError
 from tests.factories import make_rate_limit
 
 
@@ -114,12 +116,46 @@ class TestValues:
         assert client.put(f"{URL}/{ids[1]}", json={"name": "a"}).status_code == 409
         assert client.put(f"{URL}/{ids[0]}", json={"name": "a", "events": 7}).status_code == 200
 
+    @pytest.mark.parametrize("change", ["create_rate_limit", "update_rate_limit"])
+    def test_a_name_that_another_request_takes_in_the_meantime(self, client, monkeypatch, change):
+        ours = client.post(URL, json=self._limit("ours")).json()["id"]
+        write = getattr(rate_limits, change)
+
+        def after_the_other(db, *args):
+            make_rate_limit(db, name="new")
+            db.commit()
+            return write(db, *args)
+
+        monkeypatch.setattr(rate_limits, change, after_the_other)
+        if change == "create_rate_limit":
+            resp = client.post(URL, json=self._limit("new"))
+        else:
+            resp = client.put(f"{URL}/{ours}", json={"name": "new"})
+        assert (resp.status_code, resp.json()["detail"]) == (409, "A rate limit with this name already exists")
+        assert sorted(r["name"] for r in client.get(URL).json()) == ["new", "ours"]
+
+    def test_other_conflicts_are_not_blamed_on_the_name(self, client, monkeypatch):
+        def refuse(*_):
+            raise IntegrityError("insert", {}, Exception("listener_id"))
+
+        monkeypatch.setattr(rate_limits, "create_rate_limit", refuse)
+        with pytest.raises(IntegrityError):
+            client.post(URL, json=self._limit())
+
+    def test_older_rows_without_numbers_are_still_shown(self, client, db):
+        old = make_rate_limit(db, name="old")
+        # A new row would get the defaults instead.
+        old.events = old.burst = old.window_seconds = None
+        db.flush()
+        assert [(r["events"], r["burst"]) for r in client.get(URL).json()] == [(None, None)]
+
     @pytest.mark.parametrize(
         "bad",
         [
             {"name": " "}, {"events": -1}, {"burst": -1}, {"window_seconds": 0}, {"duration_seconds": -1},
             {"response_code": 70000}, {"response_code": 100}, {"match_status_code": 4040}, {"waf_event_threshold": 0},
             {"waf_window_seconds": 0}, {"waf_block_duration": -5}, {"events": 2**31},
+            {"events": None}, {"window_seconds": None}, {"burst": None},
         ],
     )
     def test_refused(self, client, db, bad):
