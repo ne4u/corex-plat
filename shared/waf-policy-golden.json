@@ -34,6 +34,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
         "SecRuleEngine On"
       ],
@@ -77,6 +79,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -129,6 +133,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -171,6 +177,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -204,6 +212,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -235,6 +245,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "# Unconditional exceptions",
         "SecRuleUpdateTargetById 942100 !ARGS:comment",
         "SecRuleEngine On"
@@ -268,6 +280,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "# Unconditional exceptions",
         "SecRuleUpdateTargetById 942100 !ARGS:/^utm_/",
         "SecRuleUpdateTargetById 942100 !REQUEST_COOKIES:cart",
@@ -306,6 +320,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -345,6 +361,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "# Unconditional exceptions",
         "SecRuleRemoveById 942100",
         "SecRuleEngine On"
@@ -376,6 +394,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "# Unconditional exceptions",
         "SecRuleRemoveById 942100-942999",
         "SecRuleRemoveById 100001",
@@ -411,6 +431,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -445,6 +467,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -503,6 +527,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -547,6 +573,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -588,6 +616,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -624,6 +654,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -653,6 +685,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "# Unconditional exceptions",
         "SecRuleUpdateActionById 100001 \"pass,log\"",
         "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
@@ -714,6 +748,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
         "SecRuleEngine On"
       ],
@@ -746,6 +782,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -773,6 +811,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -809,6 +849,8 @@
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
         "SecMarker \"COREX-END-0\"",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -873,6 +915,8 @@
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
         "SecMarker \"COREX-END-0\"",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -909,6 +953,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -949,6 +995,8 @@
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
         "SecMarker \"COREX-END-0\"",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -988,6 +1036,8 @@
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
         "SecMarker \"COREX-END-0\"",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1024,6 +1074,8 @@
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
         "SecMarker \"COREX-END-0\"",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1075,6 +1127,8 @@
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
         "SecMarker \"COREX-END-0\"",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1140,6 +1194,8 @@
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
         "SecMarker \"COREX-END-0\"",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
         "# Only for paths that start with /other",
         "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:9850070,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
@@ -1195,6 +1251,8 @@
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
         "SecMarker \"COREX-END-0\"",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1225,6 +1283,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1257,6 +1317,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1336,6 +1398,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1384,6 +1448,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1429,6 +1495,8 @@
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
         "SecMarker \"COREX-END-0\"",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "# Only for paths that start with /api",
         "SecRule REQUEST_FILENAME \"!@rx \\\\A[^/]|[\\\\\\\\;%\\\\x00-\\\\x1f\\\\x7f]|//|\\\\.\\\\.\" \"id:9850030,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"",
         "    SecRule REQUEST_FILENAME \"!@beginsWith /api\" \"t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setvar:tx.corex_outside_3=1\"",
@@ -1478,6 +1546,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1507,6 +1577,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1535,6 +1607,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1564,6 +1638,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRule ARGS:own \"@contains bad\" \"id:100001,phase:2,deny,status:403,msg:'Own signature'\"",
         "SecRuleEngine DetectionOnly"
       ],
@@ -1596,6 +1672,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1648,6 +1726,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [
@@ -1681,6 +1761,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRule &REQUEST_HEADERS:Host \"@eq 0\" \"id:920280,phase:1,deny,status:403,msg:'Request Missing a Host Header',tag:'OWASP_CRS'\"",
         "SecRuleEngine On"
       ],
@@ -1712,6 +1794,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "# Unconditional exceptions",
         "SecRuleUpdateTargetByTag attack-sqli !ARGS:q",
         "SecRuleEngine On"
@@ -1746,6 +1830,8 @@
         "SecRule REQBODY_ERROR \"!@eq 0\" \"id:990120,phase:2,pass,log,t:none,msg:'Request body cannot be read',severity:'CRITICAL',tag:'attack-protocol',chain\"",
         "    SecRule &TX:corex_cut_body \"@eq 0\" \"t:none,setvar:'tx.inbound_anomaly_score_pl1=+5',setvar:'tx.anomaly_score_pl1=+5'\"",
         "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecDefaultAction \"phase:3,log,auditlog,deny\"",
+        "SecDefaultAction \"phase:4,log,auditlog,deny\"",
         "SecRuleEngine On"
       ],
       "blocked": [

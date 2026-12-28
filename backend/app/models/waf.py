@@ -56,6 +56,12 @@ class WafRule(Base):
     listener = relationship("Listener")
     backend = relationship("Backend")
 
+    @property
+    def signature_problem(self) -> str | None:
+        from ..services.waf_signatures import policy_signature_problem
+
+        return policy_signature_problem(self)
+
 
 class WafException(Base):
     __tablename__ = "waf_exceptions"

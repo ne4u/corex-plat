@@ -6000,20 +6000,27 @@ mod tests {
     }
 
     /// CRS 3 sets what "block" means for requests only. Without the backend's
-    /// lines for pages, each signature denied one by itself.
+    /// lines for pages, each signature denied one by itself. Those that are not
+    /// from the CRS still do.
     #[tokio::test]
     async fn a_page_is_blocked_from_its_score_with_an_older_crs() {
         let golden: serde_json::Value = serde_json::from_str(include_str!("../../shared/waf-policy-golden.json")).unwrap();
-        let own: Vec<&str> = golden["cases"][0]["directives"].as_array().unwrap().iter().filter_map(|l| l.as_str())
-            .filter(|l| l.starts_with("SecDefaultAction")).collect();
-        for (limit, status) in [(4, Some(403)), (5, None)] {
+        let lines: Vec<&str> = golden["cases"][0]["directives"].as_array().unwrap().iter().filter_map(|l| l.as_str()).collect();
+        let rules = lines.iter().position(|l| l.starts_with("Include") && l.contains("/rules/")).unwrap();
+        let defaults = |part: &[&str]| -> String {
+            part.iter().filter(|l| l.starts_with("SecDefaultAction")).map(|l| format!("{l}\n")).collect()
+        };
+        let (before, after) = (defaults(&lines[..rules]), defaults(&lines[rules..]));
+        assert!(!before.is_empty() && !after.is_empty());
+        let own = "SecRule RESPONSE_BODY \"@contains SQL\" \"id:7,phase:4,block\"";
+        for (limit, own, status) in [(4, "", Some(403)), (5, "", None), (5, own, Some(403))] {
             let bundle: PolicyBundle = serde_json::from_value(json!({
                 "waf_default_profile": "shop",
                 "waf_profiles": {"shop": {"directives": format!(
-                    "SecResponseBodyAccess On\nSecResponseBodyMimeType text/html\n{}\n\
+                    "SecResponseBodyAccess On\nSecResponseBodyMimeType text/html\n{before}\
                      SecDefaultAction \"phase:1,log,auditlog,pass\"\nSecDefaultAction \"phase:2,log,auditlog,pass\"\n\
                      SecRule RESPONSE_BODY \"@contains SQL syntax\" \"id:951100,phase:4,block,setvar:'tx.outbound=+4'\"\n\
-                     SecRule TX:outbound \"@ge {limit}\" \"id:959100,phase:4,deny,status:403\"\nSecRuleEngine On", own.join("\n"))}},
+                     SecRule TX:outbound \"@ge {limit}\" \"id:959100,phase:4,deny,status:403\"\n{after}{own}\nSecRuleEngine On")}},
             }))
             .unwrap();
             let agent = PolicyAgent::new(bundle, None).unwrap();

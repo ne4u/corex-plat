@@ -20,7 +20,7 @@ from ...schemas.waf import *
 from ...services import vpatch, waf_before_limits
 from ...services.settings import get_cap_keys, get_setting, set_setting
 from ...services.waf_directives import *
-from ...services.waf_signatures import signature_problem
+from ...services.waf_signatures import crs_only_adds, signature_problem
 from ..deps import get_current_user, get_db, rate_limit, rate_limit_by_ip, require_admin, require_write
 
 settings = get_settings()
@@ -52,8 +52,10 @@ def _writes_rule(
         raise
 
 
-def _check_signatures(sec_rules: str | None, rule_set: str | None) -> None:
-    if problem := signature_problem(sec_rules, beside_crs=rule_set == "crs"):
+def _check_signatures(db: Session, sec_rules: str | None, rule_set: str | None) -> None:
+    # Beside the CRS of another policy, they can still work on other listeners.
+    # The page names the problem then.
+    if problem := signature_problem(sec_rules, crs_only_adds(db) if rule_set == "crs" else ()):
         raise HTTPException(status_code=400, detail=problem)
 
 
@@ -71,7 +73,7 @@ def list_waf_rules(db: Session = Depends(get_db), user=Depends(get_current_user)
 def create_waf_rule(
     r: WafRuleCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
-    _check_signatures(r.sec_rules, r.rule_set)
+    _check_signatures(db, r.sec_rules, r.rule_set)
     with _writes_rule(db, r.name, r.listener_id, r.backend_id):
         obj = WafRule(**r.model_dump(), priority=_next_priority(db, WafRule))
         db.add(obj)
@@ -103,7 +105,7 @@ def update_waf_rule(
     # Old ones do not keep a policy from being changed.
     signatures = changes.get("sec_rules", obj.sec_rules), changes.get("rule_set") or obj.rule_set
     if signatures != (obj.sec_rules, obj.rule_set):
-        _check_signatures(*signatures)
+        _check_signatures(db, *signatures)
     with _writes_rule(
         db, changes.get("name") or obj.name, changes.get("listener_id"), changes.get("backend_id"), rid
     ):

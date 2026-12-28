@@ -729,18 +729,22 @@ def _app_directives(
     # than an Include that fails the whole profile load.
     with_crs = [r for r in rules if r.rule_set in _CRS_NAMES]
     if with_crs:
-        from .crs_downloader import _agent_crs_path, _crs_dir, get_active_crs_version
+        from .crs_downloader import _agent_crs_path, _crs_dir, crs_setup, get_active_crs_version
+        from .waf_signatures import default_phases
 
         lines.extend(["SecRequestBodyAccess On", "SecResponseBodyAccess On"])
         lines.append(f"SecResponseBodyMimeType {_RESPONSE_BODY_TYPES}")
         active_crs = get_active_crs_version(db)
         if active_crs and os.path.exists(_crs_dir(active_crs)):
             crs_path = _agent_crs_path(active_crs)
-            # Older versions of the CRS leave these two out, and the engine then
-            # denies a page for any signature, whatever the score.
-            lines.extend(f'SecDefaultAction "phase:{phase},log,auditlog,pass"' for phase in (3, 4))
+            # Older versions of the CRS leave these out, and the engine then
+            # denies a page for any signature, whatever the score. Those of others
+            # after it do so as before.
+            missing = sorted({"3", "4"} - default_phases(crs_setup(db) or ""))
+            lines.extend(f'SecDefaultAction "phase:{phase},log,auditlog,pass"' for phase in missing)
             lines.append(f"Include {crs_path}/crs-setup.conf.example")
             lines.extend(_only_for(with_crs, [*_UNREADABLE_BODY, f"Include {crs_path}/rules/*.conf"], 0))
+            lines.extend(f'SecDefaultAction "phase:{phase},log,auditlog,deny"' for phase in missing)
         else:
             lines.append("# OWASP CRS rule set selected but not installed — download a version under WAF Signatures > OWASP CRS")
 

@@ -1257,3 +1257,23 @@ def test_the_sensitivity_is_that_of_the_policy_with_the_crs(db):
     assert "blocking_paranoia_level=2" in cfg
     assert "inbound_anomaly_score_threshold=10" in cfg
     assert "outbound_anomaly_score_threshold=8" in cfg
+
+
+@pytest.mark.parametrize("sets", [(1, 2), (1, 2, 3, 4, 5)])
+def test_block_in_own_signatures_for_pages(client, db, tmp_path, monkeypatch, sets):
+    """CRS 3 does not say what "block" does with a page. Its own signatures only
+    add up scores there, but the others go on refusing one."""
+    version = _use_downloaded_crs(db, tmp_path, monkeypatch)
+    lines = "".join(f'SecDefaultAction "phase:{phase},log,auditlog,pass"\n' for phase in sets)
+    (tmp_path / version / "crs-setup.conf.example").write_text(f'{lines}# SecDefaultAction "phase:4,log,deny"\n')
+    own = 'SecRule RESPONSE_BODY "@contains secret" "id:7,phase:4,block"'
+    make_listener(db, backend=make_backend(db))
+    make_waf_rule(db, name="waf", rule_set="crs", sec_rules=own)
+    ((_, text, _),) = waf_directives.per_listener_directives(db)[-1:]
+    lines = [line for line in text.splitlines() if line.startswith(("SecDefaultAction", "Include", "SecRule RESPONSE_BODY"))]
+    before, rules = next(i for i, line in enumerate(lines) if "crs-setup" in line), next(i for i, line in enumerate(lines) if "/rules/" in line)
+    old = 3 not in sets
+    assert lines[:before] == ([f'SecDefaultAction "phase:{p},log,auditlog,pass"' for p in (3, 4)] if old else [])
+    assert lines[rules + 1:lines.index(own)] == ([f'SecDefaultAction "phase:{p},log,auditlog,deny"' for p in (3, 4)] if old else [])
+    problem = client.get("/api/v1/waf-rules").json()[0]["signature_problem"]
+    assert (problem is None) is old
