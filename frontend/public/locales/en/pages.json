@@ -6433,7 +6433,7 @@
         "confirmed": "The address belongs to {{host}}.",
         "noAnswer": "The name server did not answer. Try again in a moment.",
         "noName": "The address has no DNS name. It should end in {{names}}.",
-        "notConfirmed": "The address claims the name {{host}}, but that name leads to another address.",
+        "notConfirmed": "The address claims the name {{host}}, but that name does not lead back to it.",
         "other": "The address belongs to {{host}}. The name should end in {{names}}."
       },
       "signature": {

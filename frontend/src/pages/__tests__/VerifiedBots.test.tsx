@@ -201,6 +201,11 @@ describe('checking a visit', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
+  it('does not say where a name leads that may not exist', async () => {
+    const { answer: text } = await ask({ verdict: 'failed', checks: { ip_feed: lists, rdns: { ...dns, host: 'fake.googlebot.com' } } })
+    expect(text).toContain('The address claims the name fake.googlebot.com, but that name does not lead back to it.')
+  })
+
   it.each([
     ['its list is missing', { ip_feed: { ...lists, lists: [], loaded: false } }, 'is not loaded, so the address cannot be looked up'],
     ['the name server is silent', { ip_feed: lists, rdns: { ...dns, answered: false } }, 'The name server did not answer'],
