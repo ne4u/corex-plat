@@ -151,12 +151,18 @@ def _rule_texts(db: Session) -> list[str]:
         active = get_active_crs_version(db)
         if active:
             rules_dir = os.path.join(_crs_dir(active), "rules")
-            texts.extend(_read_rule_files(rules_dir))
+            texts.extend(_read_files(sorted(glob.glob(os.path.join(rules_dir, "*.conf")))))
     except Exception:
         pass
 
-    # Downloaded remote rule sets (one .conf per WafRule name).
-    texts.extend(_read_rule_files(os.path.abspath(settings.CUSTOM_RULES_DIR)))
+    # Downloaded remote rule sets. The files of deleted policies can still be there.
+    try:
+        from .rule_set_downloader import rule_file
+
+        remote = db.query(WafRule).filter(WafRule.rule_set == "remote").order_by(WafRule.id)
+        texts.extend(_read_files([path for rule in remote if (path := rule_file(rule))]))
+    except Exception:
+        pass
 
     # Inline custom SecRules stored on each WafRule.
     try:
@@ -169,11 +175,9 @@ def _rule_texts(db: Session) -> list[str]:
     return texts
 
 
-def _read_rule_files(directory: str) -> list[str]:
+def _read_files(paths: list[str]) -> list[str]:
     texts: list[str] = []
-    if not os.path.isdir(directory):
-        return texts
-    for path in sorted(glob.glob(os.path.join(directory, "*.conf"))):
+    for path in paths:
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 texts.append(f.read(RULE_FILE_MAX_BYTES))

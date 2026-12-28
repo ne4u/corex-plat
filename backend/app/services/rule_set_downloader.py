@@ -9,7 +9,6 @@ container to include.
 import hashlib
 import logging
 import os
-import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -56,7 +55,8 @@ def rule_file(rule: WafRule) -> str | None:
     if not os.path.exists(old):
         return None
     try:
-        shutil.copyfile(old, path + ".new")
+        # With its source, or a policy that gets this ID later would take it for its own.
+        Path(path + ".new").write_bytes(f"{_source(rule)}\n".encode() + Path(old).read_bytes())
         os.replace(path + ".new", path)
     except OSError as exc:
         logger.warning("Could not copy %s to %s: %s", old, path, exc)

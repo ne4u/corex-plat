@@ -248,8 +248,29 @@ def test_a_file_from_before_goes_on_working(db, tmp_path, monkeypatch):
     rule = _remote(db, tmp_path, monkeypatch, name="Old feed")
     rule.rule_set_last_updated_at = datetime(2026, 1, 1)
     (tmp_path / "Oldfeed.conf").write_text(RULES)
-    assert open(rule_set_downloader.rule_file(rule)).read() == RULES
+    assert open(rule_set_downloader.rule_file(rule)).read().endswith(f"\n{RULES}")
     rule.name = "New feed"
-    assert open(rule_set_downloader.rule_file(rule)).read() == RULES
+    assert open(rule_set_downloader.rule_file(rule)).read().endswith(f"\n{RULES}")
     # The agent still reads it.
     assert (tmp_path / "Oldfeed.conf").exists()
+
+
+def test_a_new_policy_does_not_get_the_copied_file_of_a_deleted_one(db, tmp_path, monkeypatch):
+    """SQLite uses the ID of a deleted row again."""
+    from datetime import datetime
+
+    old = _remote(db, tmp_path, monkeypatch, name="Old feed")
+    old.rule_set_last_updated_at = datetime(2026, 1, 1)
+    (tmp_path / "Oldfeed.conf").write_text(RULES)
+    assert rule_set_downloader.rule_file(old)
+    old_id = old.id
+    db.delete(old)
+    db.commit()
+    new = _remote(db, tmp_path, monkeypatch, name="Partner", rule_set_url="https://example.com/b")
+    assert new.id == old_id
+    assert rule_set_downloader.rule_file(new) is None
+    # Nor are they suggested for exceptions.
+    from app.services import waf_exception_options
+
+    monkeypatch.setattr(waf_exception_options.settings, "CUSTOM_RULES_DIR", str(tmp_path))
+    assert not [text for text in waf_exception_options._rule_texts(db) if RULES in text]

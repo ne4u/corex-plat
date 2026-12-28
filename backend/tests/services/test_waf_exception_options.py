@@ -59,7 +59,7 @@ def test_sec_rules_text_parsed(db):
 def test_custom_rules_dir_parsed(db, tmp_path, monkeypatch):
     rules_dir = tmp_path / "custom-rules"
     rules_dir.mkdir()
-    (rules_dir / "remote.conf").write_text(
+    (rules_dir / f"policy.{make_waf_rule(db, name='feed', rule_set='remote').id}.conf").write_text(
         'SecRule REQUEST_HEADERS:User-Agent "@contains bad" "id:200001,phase:1,deny,tag:\'attack-scanner\'"'
     )
     monkeypatch.setattr(opts.settings, "CUSTOM_RULES_DIR", str(rules_dir))
@@ -70,7 +70,7 @@ def test_custom_rules_dir_parsed(db, tmp_path, monkeypatch):
 
 def test_rules_over_several_lines_parsed(db, tmp_path, monkeypatch):
     """As in the files of the CRS, of which the editor offered nothing."""
-    (tmp_path / "crs.conf").write_text("""
+    (tmp_path / f"policy.{make_waf_rule(db, name='feed', rule_set='remote').id}.conf").write_text("""
 SecRule TX:DETECTION_PARANOIA_LEVEL "@lt 1" "id:942011,phase:1,pass,nolog,skipAfter:END-942"
 SecRule REQUEST_COOKIES|ARGS "@detectSQLi" \\
     "id:942100,\\
