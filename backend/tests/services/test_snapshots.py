@@ -209,7 +209,50 @@ def test_waf_limits_from_before_they_worked(db, apply, restore, old):
     assert db.query(WafRule).one().path_pattern == (None if old else "/api")
     assert db.query(WafException).one().condition_value == (None if old else "198.51.100.0/24")
     limited = [v.snapshot["path_pattern"] for v in db.query(WafRuleVersion)]
-    assert limited == (["/api"] if old and restore == "backup" else [])
+    assert limited == (["/api"] if old else [])
+
+
+@pytest.mark.parametrize("restore", ["rollback", "revert"])
+def test_saved_versions_of_waf_policies_are_kept(db, apply, restore):
+    """They are there to go back to, and "Discard changes" deleted all of them."""
+    def save(rule, version):
+        db.add(WafRuleVersion(waf_rule_id=rule.id, version=version, snapshot={"name": rule.name}, created_by="ann"))
+        db.commit()
+
+    rule = make_waf_rule(db, name="shop")
+    save(rule, "before")
+    apply("one")
+    save(rule, "after")
+    save(make_waf_rule(db, name="not applied"), "gone with its policy")
+    before = {v.id: (v.waf_rule_id, v.version, v.created_at) for v in db.query(WafRuleVersion).filter_by(waf_rule_id=rule.id)}
+
+    if restore == "rollback":
+        angie.rollback_to_snapshot(db, _id(db, "one"))
+    else:
+        angie.revert_to_applied_config(db)
+
+    assert {v.id: (v.waf_rule_id, v.version, v.created_at) for v in db.query(WafRuleVersion)} == before
+    assert len(before) == 2
+    save(db.query(WafRule).one(), "next")
+    # Doing it again adds none.
+    angie.revert_to_applied_config(db)
+    assert db.query(WafRuleVersion).count() == 3
+
+
+def test_a_policy_with_the_id_of_another_does_not_get_its_versions(db, apply):
+    """SQLite uses the ID of a deleted row again."""
+    rule = make_waf_rule(db, name="shop")
+    apply("one")
+    rule_id = rule.id
+    db.delete(rule)
+    db.commit()
+    other = make_waf_rule(db, name="other")
+    assert other.id == rule_id
+    db.add(WafRuleVersion(waf_rule_id=other.id, version="of other", snapshot={}))
+    db.commit()
+    angie.revert_to_applied_config(db)
+    assert db.query(WafRule).one().name == "shop"
+    assert db.query(WafRuleVersion).count() == 0
 
 
 def _without_mark(archive):

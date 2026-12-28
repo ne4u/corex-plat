@@ -308,6 +308,7 @@ def _clear_excluded_table_fks(db: Session) -> None:
 
     For nullable FKs: SET NULL (preserves observational data, detaches from config).
     For non-nullable FKs: DELETE the rows (can't preserve them without the parent).
+    Those of waf_rule_versions come back with their policies, see _waf_versions_to_keep.
     """
     included_table_names = {t.name for t in Base.metadata.sorted_tables if t.name not in _SNAPSHOT_EXCLUDED}
     for table in Base.metadata.sorted_tables:
@@ -351,6 +352,24 @@ def _keep_current_agent_tokens(db: Session, snapshot: dict[str, list[dict[str, A
             row[col] = now.get(col)
 
 
+def _waf_versions_to_keep(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The saved versions of the WAF policies that come back. They are there to
+    go back to, but cannot stay while the policies are replaced."""
+    versions, rules = (Base.metadata.tables[name] for name in ("waf_rule_versions", "waf_rules"))
+    # Another policy can have the ID by now, but not the same creation time.
+    back = {(row["id"], _parse_value(row.get("created_at"), rules.c.created_at)) for row in snapshot.get(rules.name, [])}
+    same = [row.id for row in db.execute(select(rules.c.id, rules.c.created_at)) if (row.id, row.created_at) in back]
+    kept = [dict(row) for row in db.execute(select(versions).where(versions.c.waf_rule_id.in_(same))).mappings()]
+    # From keep_idle: once, however often this state comes back. The database
+    # gives them an ID, or its next one would be taken.
+    known = {(row["waf_rule_id"], row["version"]) for row in kept}
+    return kept + [
+        {name: _parse_value(value, versions.c[name]) for name, value in row.items() if name != "id"}
+        for row in snapshot.pop(versions.name, [])
+        if (row["waf_rule_id"], row["version"]) not in known
+    ]
+
+
 def slow_start_in_seconds(snapshot: dict[str, list[dict[str, Any]]]) -> None:
     """Convert servers that were saved when slow start was in milliseconds, as
     the migration did with those in the database."""
@@ -372,6 +391,7 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
     _keep_current_agent_tokens(db, snapshot)
     slow_start_in_seconds(snapshot)
     waf_before_limits.keep_idle(snapshot)
+    waf_versions = _waf_versions_to_keep(db, snapshot)
     sorted_tables = list(Base.metadata.sorted_tables)
     # Clear FK references from excluded (runtime) tables to config tables that
     # are about to be deleted. Without this, PostgreSQL raises a FK violation
@@ -402,6 +422,9 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
                 cleaned_rows = [row for row in cleaned_rows if row.get(fk.parent.name) in parents]
         if cleaned_rows:
             db.execute(table.insert(), cleaned_rows)
+
+    for row in waf_versions:
+        db.execute(Base.metadata.tables["waf_rule_versions"].insert().values(row))
 
     refuse_restored_name_clashes(db)
     db.commit()
