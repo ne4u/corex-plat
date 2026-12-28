@@ -102,6 +102,41 @@ class TestRateLimitsAPI:
         assert resp.json()["consistency"] == "local"
 
 
+class TestValues:
+    """What the agent cannot use, or takes for something else."""
+
+    def _limit(self, name="rl", **more):
+        return {"name": name, "limit_type": "basic"} | more
+
+    def test_a_name_is_taken_once(self, client):
+        ids = [client.post(URL, json=self._limit(name)).json()["id"] for name in ("a", "b")]
+        assert client.post(URL, json=self._limit(" a ")).status_code == 409
+        assert client.put(f"{URL}/{ids[1]}", json={"name": "a"}).status_code == 409
+        assert client.put(f"{URL}/{ids[0]}", json={"name": "a", "events": 7}).status_code == 200
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"name": " "}, {"events": -1}, {"burst": -1}, {"window_seconds": 0}, {"duration_seconds": -1},
+            {"response_code": 70000}, {"response_code": 100}, {"match_status_code": 4040}, {"waf_event_threshold": 0},
+            {"waf_window_seconds": 0}, {"waf_block_duration": -5}, {"events": 2**31},
+        ],
+    )
+    def test_refused(self, client, db, bad):
+        assert client.post(URL, json=self._limit() | bad).status_code == 422
+        limit = client.post(URL, json=self._limit()).json()
+        assert client.put(f"{URL}/{limit['id']}", json=bad).status_code == 422
+
+    def test_older_rows_are_still_shown(self, client, db):
+        make_rate_limit(db, name="old", events=-1, window_seconds=0)
+        assert [r["events"] for r in client.get(URL).json()] == [-1]
+
+    def test_empty_texts_are_no_scope(self, client, db):
+        client.post(URL, json=self._limit(rate_key="header", rate_header="", method="", path_pattern=""))
+        [limit] = json.loads(generate_bundle(db))["rate_limits"]
+        assert (limit["rate_header"], limit["method"], limit["path_pattern"]) == (None, None, None)
+
+
 URL = "/api/v1/rate-limits"
 HEAD = 'http.request.method = "HEAD"'
 

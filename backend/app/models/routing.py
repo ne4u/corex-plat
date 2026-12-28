@@ -35,8 +35,8 @@ class RateLimit(Base):
     rate_header = Column(String, nullable=True)
     log = Column(Boolean, default=True)  # record action in request log line
     no_log = Column(Boolean, default=False)  # suppress entire request log line
-    # API Armor per-endpoint scoping
-    path_pattern = Column(String, nullable=True)  # regex or prefix for endpoint scoping
+    # Scope, for all types
+    path_pattern = Column(String, nullable=True)  # how the path starts
     method = Column(String, nullable=True)  # GET, POST, etc. (None = all methods)
     api_armor_scoped = Column(Boolean, default=False)  # true when using graphql_operation/api_key rate key
     created_at = Column(DateTime, default=utcnow)

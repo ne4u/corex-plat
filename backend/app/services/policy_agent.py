@@ -262,8 +262,9 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
                       (waf_event_threshold/waf_window_seconds)
       response_code — counter of matching-status responses per rate_key
                       (match_status_code, default 404)
-    ``duration_seconds`` > 0 bans the key post-trip (block duration /
-    tarpit parity); ``action`` allow|block|log|tarpit|challenge.
+    ``duration_seconds`` (``waf_block_duration`` for waf) > 0 goes on refusing
+    or challenging the key for that long after it was over the limit;
+    ``action`` allow|block|log|tarpit|challenge.
     """
     import logging
 
@@ -332,11 +333,13 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
             "waf_window_secs": r.waf_window_seconds or 60,
             "waf_block_secs": r.waf_block_duration or 0,
             "rate_key": r.rate_key or "src",
-            "rate_header": r.rate_header,
+            # An empty text is not "none" for the agent: it would look for a
+            # header or a method without a name.
+            "rate_header": r.rate_header or None,
             "log": bool(r.log if r.log is not None else True),
             "no_log": bool(r.no_log),
-            "path_pattern": r.path_pattern,
-            "method": r.method,
+            "path_pattern": r.path_pattern or None,
+            "method": r.method or None,
             "api_armor_scoped": bool(r.api_armor_scoped),
             "listener_id": r.listener_id,
             "listener_ids": [r.listener_id] if r.listener_id else [],

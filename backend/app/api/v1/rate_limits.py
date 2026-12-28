@@ -24,6 +24,11 @@ def _response(db: Session, limit: RateLimit) -> RateLimitResponse:
     return shown.model_copy(update={"expression": current_syntax(db, limit.expression)})
 
 
+def _check_name(db: Session, name: str, rid: int | None = None) -> None:
+    if db.query(RateLimit.id).filter(RateLimit.name == name, RateLimit.id != rid).first():
+        raise HTTPException(status_code=409, detail="A rate limit with this name already exists")
+
+
 @router.get("/rate-limits", response_model=list[RateLimitResponse])
 def list_rate_limits_endpoint(
     db: Session = Depends(get_db),
@@ -40,6 +45,7 @@ def create_rate_limit_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
+    _check_name(db, r_in.name)
     try:
         return _response(db, create_rate_limit(db, r_in))
     except ValueError as e:
@@ -81,6 +87,8 @@ def update_rate_limit_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
+    if r_in.name:
+        _check_name(db, r_in.name, rid)
     try:
         obj = update_rate_limit(db, rid, r_in)
     except ValueError as e:
