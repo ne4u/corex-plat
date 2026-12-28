@@ -435,6 +435,7 @@ def _exception_lines(exceptions: list[WafException], patched: bool = False) -> t
     """
     conditional: list[str] = []
     unconditional: list[str] = []
+    ex_id = 0
 
     for ex in exceptions:
         if exception_problem(ex):
@@ -472,9 +473,9 @@ def _exception_lines(exceptions: list[WafException], patched: bool = False) -> t
             else:
                 cases.append((links, variables, _exception_ctl_actions(action, rule_ids, rule_tags, targets)))
 
-            # Spaced per exception, so the ids cannot collide with those of the
-            # next one. ex.id is None for unsaved (preview) exceptions.
-            ex_id = 990200 + (ex.id or 0) * 100
+            # Each has room for 100 ids, but can need more. ex.id is None for
+            # unsaved (preview) exceptions.
+            ex_id = max(ex_id, 990200 + (ex.id or 0) * 100)
             for matches, reads, ctls in cases:
                 reads_body = any(_variable_name(v) not in _HEADER_VARIABLES for v in reads)
                 for phase in (1, 2) if reads_body else (1,):
@@ -575,7 +576,10 @@ def _app_directives(
             vpatch_states = vpatch.load_states(db)
         patches = vpatch.directive_lines(vpatch_states, listener_id)
 
-    lines.extend(_body_type_lines(rules))
+    # The engine reads a body for all signatures or for none. Virtual patches are
+    # for holes that are known to be there, whatever type the sender names.
+    if not vpatch.reads_bodies(patches):
+        lines.extend(_body_type_lines(rules))
 
     rate = _rate_limit_lines(primary)
     if rate:

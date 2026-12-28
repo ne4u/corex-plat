@@ -1610,7 +1610,7 @@
       "types": "Solo il corpo di questi tipi di contenuto",
       "typesPlaceholder": "ad es. application/json",
       "scopedPath": "Le firme di questa policy non vengono usate per altri percorsi. Lì continuano a valere le patch virtuali e le altre policy.",
-      "scopedTypes": "I corpi di tutti gli altri tipi passano senza controlli, anche da parte delle patch virtuali, a meno che non li controlli un'altra policy del listener. È il mittente a indicare il tipo, quindi un attaccante può approfittarne. URL, header e cookie vengono sempre controllati.",
+      "scopedTypes": "I corpi di tutti gli altri tipi passano senza controllo. Il tipo lo indica il mittente, quindi un attaccante può approfittarne. URL, intestazioni e cookie sono sempre controllati. Se un'altra policy o una patch virtuale attiva del listener esamina tutti i corpi, lì questo limite non ha effetto.",
       "methods": "Metodi consentiti",
       "methodsHint": "L'OWASP CRS tratta tutti gli altri come un attacco.",
       "backend": "Solo i listener con questo backend predefinito",

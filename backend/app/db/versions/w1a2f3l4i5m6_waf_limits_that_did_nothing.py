@@ -6,12 +6,24 @@ Create Date: 2026-12-27 20:00:00.000000
 
 The path and the content types of a policy had no effect: its signatures were
 used for all requests. Now they have one, so what is left of them would end
-protection that is there today. The same goes for exceptions that change what a
-signature does but name no part of the request: they were skipped.
+protection that is there today. Each policy is saved as a version before, so
+that its limits can be restored.
 
-Each policy is saved as a version before, so that its limits can be restored.
+The same goes for these exceptions. They stay in the list, without what they
+need to work, and their description says what they were:
+
+- Those that change what a signature does but name no part of the request. They
+  were skipped.
+- Those with a condition that never matched: a network or a list of addresses,
+  which was compared as text, and what is only in the body, which was not read
+  yet. Some turn the whole WAF off, and any sender can write a body that fits.
+
+A condition on ARGS stays: it matched fields in the address, so whoever wants to
+get past the WAF with it can do that today.
 """
 
+import ipaddress
+import re
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 
@@ -24,6 +36,53 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 VERSION = "Before the update that made limits work"
+NOTE = "Did nothing before the update."
+# What these were when the conditions were checked. None: there was none.
+BEFORE_THE_BODY = {
+    **dict.fromkeys((
+        "ARGS_POST", "ARGS_POST_NAMES", "FILES", "FILES_NAMES", "FILES_SIZES", "MULTIPART_FILENAME", "MULTIPART_NAME",
+        "MULTIPART_PART_HEADERS", "MULTIPART_STRICT_ERROR", "REQBODY_PROCESSOR", "XML",
+    )),
+    "FILES_COMBINED_SIZE": "0",
+    "REQBODY_ERROR": "0",
+    "REQUEST_BODY": "",
+    "REQUEST_BODY_LENGTH": "0",
+}
+SELECTORS = ("rule_id", "rule_tag", "rule_msg")
+CONDITION = ("condition_variable", "condition_operator", "condition_value")
+
+
+def _never_matched(ex: sa.RowMapping) -> bool:
+    operator, value = (ex["condition_operator"] or "").strip(), ex["condition_value"].strip()
+    if operator == "ipMatch":
+        try:
+            return str(ipaddress.ip_address(value)) != value
+        except ValueError:
+            return True
+    for variable in re.split(r"[|,\s]+", ex["condition_variable"].strip()):
+        name = variable.lstrip("&").partition(":")[0].upper()
+        if name not in BEFORE_THE_BODY:
+            return False
+        was = BEFORE_THE_BODY[name]
+        if variable.startswith("&"):
+            was = "0" if was is None else "1"
+        if was is not None and _matches(operator, value, was):
+            return False
+    return True
+
+
+def _matches(operator: str, value: str, text: str) -> bool:
+    try:
+        if operator in ("gt", "lt"):
+            return int(text or 0) > int(value) if operator == "gt" else int(text or 0) < int(value)
+        if operator == "regex":
+            return bool(re.search(value, text))
+    except (ValueError, re.error):
+        # Such a condition is refused now.
+        return True
+    if operator == "contains":
+        return value in text
+    return text.startswith(value) if operator == "startsWith" else text == value
 
 
 def upgrade() -> None:
@@ -47,7 +106,8 @@ def upgrade() -> None:
 
     exceptions = sa.table(
         "waf_exceptions",
-        *(sa.column(name, sa.String) for name in ("action", "update_action", "update_target", "description")),
+        *(sa.column(n, sa.String) for n in ("update_action", "update_target", "description", *SELECTORS, *CONDITION)),
+        sa.column("action", sa.String),
         sa.column("id", sa.Integer),
     )
     skipped = (
@@ -56,11 +116,31 @@ def upgrade() -> None:
         & (sa.func.trim(sa.func.coalesce(exceptions.c.update_target, "")) == "")
     )
     for ex in conn.execute(sa.select(exceptions).where(skipped)).mappings().all():
-        note = f"Did nothing before the update. Its action was: {ex['update_action']}"
+        note = f"{NOTE} Its action was: {ex['update_action']}"
         conn.execute(
             exceptions.update()
             .where(exceptions.c.id == ex["id"])
             .values(update_action=None, description="\n".join(filter(None, (ex["description"], note))))
+        )
+
+    conditional = (sa.func.trim(exceptions.c.condition_variable) != "") & (
+        sa.func.trim(exceptions.c.condition_value) != ""
+    )
+    for ex in conn.execute(sa.select(exceptions).where(conditional)).mappings().all():
+        if not _never_matched(ex):
+            continue
+        # Without the signatures as well: for older versions, an exception that
+        # has some and no condition is for all requests.
+        signatures = ", ".join(ex[name] for name in SELECTORS if ex[name]) or "all"
+        condition = " ".join(ex[name] for name in CONDITION if ex[name])
+        note = f"{NOTE} It was for signatures: {signatures}. Condition: {condition}"
+        conn.execute(
+            exceptions.update()
+            .where(exceptions.c.id == ex["id"])
+            .values(
+                **dict.fromkeys((*SELECTORS, "condition_variable", "condition_value")),
+                description="\n".join(filter(None, (ex["description"], note))),
+            )
         )
 
 

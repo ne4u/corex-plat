@@ -1610,7 +1610,7 @@
       "types": "Nur Bodys mit diesen Content-Types",
       "typesPlaceholder": "z. B. application/json",
       "scopedPath": "Für andere Pfade gelten die Signaturen dieser Richtlinie nicht. Virtuelle Patches und andere Richtlinien gelten dort weiterhin.",
-      "scopedTypes": "Bodys mit allen anderen Typen kommen ungeprüft durch, auch von virtuellen Patches, es sei denn, eine andere Richtlinie des Listeners prüft sie. Den Typ gibt der Absender an, also kann ein Angreifer das ausnutzen. URL, Header und Cookies werden immer geprüft.",
+      "scopedTypes": "Bodys aller anderen Typen kommen ungeprüft durch. Den Typ gibt der Absender an, das kann ein Angreifer ausnutzen. URL, Header und Cookies werden immer geprüft. Wenn eine andere Richtlinie oder ein aktiver virtueller Patch des Listeners alle Bodys prüft, wirkt diese Einschränkung dort nicht.",
       "methods": "Erlaubte Methoden",
       "methodsHint": "Das OWASP CRS behandelt alle anderen als Angriff.",
       "backend": "Nur Listener mit diesem Standard-Backend",

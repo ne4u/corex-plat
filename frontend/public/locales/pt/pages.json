@@ -1610,7 +1610,7 @@
       "types": "Somente os corpos destes tipos de conteúdo",
       "typesPlaceholder": "ex.: application/json",
       "scopedPath": "As assinaturas desta política não são usadas em outros caminhos. Ali, os patches virtuais e as outras políticas continuam valendo.",
-      "scopedTypes": "Os corpos de todos os outros tipos passam sem verificação, inclusive dos patches virtuais, a menos que outra política do listener os verifique. Quem envia é que informa o tipo, por isso um invasor pode se aproveitar disso. URL, cabeçalhos e cookies são sempre verificados.",
+      "scopedTypes": "Os corpos de todos os outros tipos passam sem verificação. Quem envia informa o tipo, então um invasor pode se aproveitar disso. URL, cabeçalhos e cookies são sempre verificados. Se outra política ou um patch virtual ativo do listener verifica todos os corpos, este limite não tem efeito ali.",
       "methods": "Métodos permitidos",
       "methodsHint": "O OWASP CRS trata todos os outros como um ataque.",
       "backend": "Somente listeners com este backend padrão",

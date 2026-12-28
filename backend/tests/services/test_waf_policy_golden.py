@@ -20,8 +20,8 @@ GOLDEN = Path(__file__).parents[3] / "shared" / "waf-policy-golden.json"
 
 def directives(db, case):
     policy = dict(case["policy"])
-    if policy.pop("virtual_patches", False):
-        db.add(WafVpatchState(pack_id="nextjs-cve-2025-29927", enabled=True, mode="block", excluded_listener_ids=[]))
+    if pack := policy.pop("virtual_patch", None):
+        db.add(WafVpatchState(pack_id=pack, enabled=True, mode="block", excluded_listener_ids=[]))
     listener = make_listener(db)
     rules = []
     for i, fields in enumerate([policy, *case.get("others", [])]):

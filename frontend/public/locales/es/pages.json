@@ -1610,7 +1610,7 @@
       "types": "Solo los cuerpos de estos tipos de contenido",
       "typesPlaceholder": "p. ej. application/json",
       "scopedPath": "Las firmas de esta política no se usan para otras rutas. Allí se siguen aplicando los parches virtuales y las demás políticas.",
-      "scopedTypes": "Los cuerpos de todos los demás tipos pasan sin comprobarse, tampoco por los parches virtuales, salvo que otra política del listener los compruebe. El tipo lo indica quien envía, así que un atacante puede aprovecharlo. La URL, las cabeceras y las cookies se comprueban siempre.",
+      "scopedTypes": "Los cuerpos de todos los demás tipos pasan sin revisar. El tipo lo indica el remitente, así que un atacante puede aprovecharlo. La URL, las cabeceras y las cookies se revisan siempre. Si otra política o un parche virtual activo del listener revisa todos los cuerpos, este límite no tiene efecto ahí.",
       "methods": "Métodos permitidos",
       "methodsHint": "El OWASP CRS trata todos los demás como un ataque.",
       "backend": "Solo listeners con este backend predeterminado",

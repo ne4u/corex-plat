@@ -1,4 +1,5 @@
 import os
+import re
 
 import pytest
 from app.models.models import WafException
@@ -989,6 +990,11 @@ def test_exceptions_have_ids_of_their_own():
     after = WafException(id=2, name="after", rule_id="1", condition_variable="ARGS", condition_value="1")
     conditional, _ = waf_directives._exception_lines([many, after])
     assert [line.split("id:")[1].split(",")[0] for line in conditional] == ["990300", "990301", "990400", "990401"]
+
+    names = ",".join(f"n{i}" for i in range(60))
+    many = WafException(id=1, name="many", action="allow", rule_id="1", zone="ARGS", variable=names, value="x")
+    ids = re.findall(r'"id:(\d+)', "\n".join(waf_directives._exception_lines([many, after, many])[0]))
+    assert len(ids) == len(set(ids)) == 60 * 2 + 2 + 60 * 2
 
 
 def test_several_fields_are_left_out_at_once():

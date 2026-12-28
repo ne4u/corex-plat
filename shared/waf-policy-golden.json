@@ -420,7 +420,7 @@
     },
     {
       "name": "all signatures on one path, but virtual patches stay",
-      "policy": {"virtual_patches": true},
+      "policy": {"virtual_patch": "nextjs-cve-2025-29927"},
       "exceptions": [
         {"action": "remove", "condition_variable": "REQUEST_FILENAME", "condition_operator": "startsWith", "condition_value": "/admin/posts"}
       ],
@@ -932,7 +932,7 @@
     },
     {
       "name": "a policy for one path, but virtual patches are for all",
-      "policy": {"path_pattern": "/api*", "virtual_patches": true},
+      "policy": {"path_pattern": "/api*", "virtual_patch": "nextjs-cve-2025-29927"},
       "exceptions": [],
       "directives": [
         "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
@@ -1153,6 +1153,113 @@
       "passed": [
         {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271"},
         {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271", "headers": {"content-type": "x/y"}}
+      ]
+    },
+    {
+      "name": "a policy for one content type, but a virtual patch for all bodies",
+      "policy": {"content_types": "application/json", "virtual_patch": "log4shell-obfuscation"},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# coreX virtual patches (must precede rule set includes)",
+        "# Virtual patch log4shell-obfuscation r1 (block): CVE-2021-44228",
+        "# CRS 944150 catches a literal ${jndi:. These rules catch the obfuscated forms",
+        "# that build \"jndi\" from nested lookups (${${lower:j}ndi:, ${${::-j}ndi:,",
+        "# ${env:X:-j}) and other Log4j lookups that leak data (${java:version}).",
+        "SecRule REQUEST_URI_RAW|REQUEST_HEADERS|REQUEST_COOKIES|ARGS_NAMES|ARGS|REQUEST_BODY \"@rx \\$\\{[^}]{0,128}?(?:\\$\\{|:-)\" \\",
+        "    \"id:9800120,\\",
+        "    phase:2,\\",
+        "    deny,\\",
+        "    status:403,\\",
+        "    log,\\",
+        "    msg:'Log4Shell obfuscated nested lookup (CVE-2021-44228)',\\",
+        "    severity:CRITICAL,\\",
+        "    tag:'corex-vpatch',\\",
+        "    tag:'CVE-2021-44228',\\",
+        "    ver:'corex-vpatch/1',\\",
+        "    t:none,\\",
+        "    t:urlDecodeUni,\\",
+        "    t:urlDecodeUni,\\",
+        "    t:jsDecode,\\",
+        "    t:htmlEntityDecode,\\",
+        "    t:lowercase\"",
+        "",
+        "SecRule REQUEST_URI_RAW|REQUEST_HEADERS|REQUEST_COOKIES|ARGS_NAMES|ARGS|REQUEST_BODY \"@rx \\$\\{\\s*(?:jndi|lower|upper|env|sys|date|k8s|docker|main|base64|bundle|ctx|java|marker|spring|log4j|web|event|sd)\\s*:\" \\",
+        "    \"id:9800121,\\",
+        "    phase:2,\\",
+        "    deny,\\",
+        "    status:403,\\",
+        "    log,\\",
+        "    msg:'Log4Shell lookup expression (CVE-2021-44228)',\\",
+        "    severity:CRITICAL,\\",
+        "    tag:'corex-vpatch',\\",
+        "    tag:'CVE-2021-44228',\\",
+        "    ver:'corex-vpatch/1',\\",
+        "    t:none,\\",
+        "    t:urlDecodeUni,\\",
+        "    t:urlDecodeUni,\\",
+        "    t:jsDecode,\\",
+        "    t:htmlEntityDecode,\\",
+        "    t:lowercase\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        {"uri": "/", "form": "x=%24%7B%24%7Blower%3Aj%7Dndi%3Aldap%3A%2F%2Fa.example%2Fx%7D", "headers": {"content-type": "text/plain"}},
+        {"uri": "/", "form": "x=%24%7B%24%7Blower%3Aj%7Dndi%3Aldap%3A%2F%2Fa.example%2Fx%7D", "headers": {"content-type": "application/x-www-form-urlencoded"}},
+        {"uri": "/", "form": "x=%24%7B%24%7Blower%3Aj%7Dndi%3Aldap%3A%2F%2Fa.example%2Fx%7D", "headers": {"content-type": "x/y"}},
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271", "headers": {"content-type": "application/x-www-form-urlencoded"}}
+      ],
+      "passed": [
+        {"uri": "/", "form": "q=hello"}
+      ]
+    },
+    {
+      "name": "a policy for one content type, and a virtual patch that reads no body",
+      "policy": {"content_types": "application/json", "virtual_patch": "nextjs-cve-2025-29927"},
+      "exceptions": [],
+      "directives": [
+        "SecAction \"id:900001,phase:1,nolog,pass,setvar:tx.paranoia_level=1,setvar:tx.blocking_paranoia_level=1,setvar:tx.detection_paranoia_level=1\"",
+        "SecAction \"id:900002,phase:1,nolog,pass,setvar:tx.inbound_anomaly_score_threshold=5\"",
+        "SecAction \"id:900003,phase:1,nolog,pass,setvar:tx.outbound_anomaly_score_threshold=4\"",
+        "# Only bodies of the types that a policy is for",
+        "SecRule &REQUEST_HEADERS:Content-Type \"@eq 1\" \"id:990102,phase:1,pass,nolog,t:none,chain\"",
+        "    SecRule REQUEST_HEADERS:Content-Type \"@rx \\\\A\\\\s*[\\\\w.+-]+/[\\\\w.+-]+\\\\s*(?:;|\\\\z)\" \"t:none,chain\"",
+        "    SecRule REQUEST_HEADERS:Content-Type \"!@contains json\" \"t:none,t:lowercase,ctl:requestBodyAccess=Off\"",
+        "# coreX virtual patches (must precede rule set includes)",
+        "# Virtual patch nextjs-cve-2025-29927 r1 (block): CVE-2025-29927",
+        "# Next.js sets x-middleware-subrequest only on its own internal sub-requests,",
+        "# so the header never arrives legitimately from a client.",
+        "SecRule &REQUEST_HEADERS:x-middleware-subrequest \"@gt 0\" \\",
+        "    \"id:9800000,\\",
+        "    phase:1,\\",
+        "    deny,\\",
+        "    status:403,\\",
+        "    log,\\",
+        "    msg:'Next.js middleware authorization bypass attempt (CVE-2025-29927)',\\",
+        "    severity:CRITICAL,\\",
+        "    tag:'corex-vpatch',\\",
+        "    tag:'CVE-2025-29927',\\",
+        "    ver:'corex-vpatch/1'\"",
+        "SecRequestBodyAccess On",
+        "SecResponseBodyAccess On",
+        "SecResponseBodyMimeType text/plain text/html text/xml",
+        "Include /app/data/crs/4.0.0/crs-setup.conf.example",
+        "Include /app/data/crs/4.0.0/rules/*.conf",
+        "SecRuleEngine On"
+      ],
+      "blocked": [
+        {"uri": "/", "headers": {"x-middleware-subrequest": "middleware"}},
+        "/?q=1%27%20OR%20%271%27%3D%271"
+      ],
+      "passed": [
+        {"uri": "/", "form": "q=1%27%20OR%20%271%27%3D%271"}
       ]
     },
     {

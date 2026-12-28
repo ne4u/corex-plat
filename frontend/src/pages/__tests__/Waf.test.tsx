@@ -291,7 +291,7 @@ describe('the dialog of a policy', () => {
 
   it('says what a limit leaves unchecked', async () => {
     await addPolicy()
-    const [path, types] = [/^The signatures of this policy are not used for other paths/, /^Bodies of all other types get through unchecked, also by virtual patches/]
+    const [path, types] = [/^The signatures of this policy are not used for other paths/, /^Bodies of all other types get through unchecked/]
     const said = () => [path, types].map((text) => !!dialog().queryByText(text))
     expect(said()).toEqual([false, false])
     set('Only paths that start with', '/')

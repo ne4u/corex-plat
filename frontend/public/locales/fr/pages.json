@@ -1610,7 +1610,7 @@
       "types": "Seulement les corps de ces types de contenu",
       "typesPlaceholder": "p. ex. application/json",
       "scopedPath": "Les signatures de cette politique ne sont pas utilisées pour les autres chemins. Les correctifs virtuels et les autres politiques s'y appliquent toujours.",
-      "scopedTypes": "Les corps de tous les autres types passent sans contrôle, même des correctifs virtuels, sauf si une autre politique du listener les contrôle. C'est l'expéditeur qui indique le type, donc un attaquant peut en profiter. L'URL, les en-têtes et les cookies sont toujours contrôlés.",
+      "scopedTypes": "Les corps de tous les autres types passent sans contrôle. C'est l'expéditeur qui indique le type, un attaquant peut donc en profiter. L'URL, les en-têtes et les cookies sont toujours vérifiés. Si une autre politique ou un correctif virtuel actif du listener examine tous les corps, cette limite n'y a aucun effet.",
       "methods": "Méthodes autorisées",
       "methodsHint": "L'OWASP CRS traite toutes les autres comme une attaque.",
       "backend": "Seulement les listeners avec ce backend par défaut",

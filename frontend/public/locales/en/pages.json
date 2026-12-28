@@ -2196,7 +2196,7 @@
       "types": "Only bodies of these content types",
       "typesPlaceholder": "e.g. application/json",
       "scopedPath": "The signatures of this policy are not used for other paths. Virtual patches and other policies still apply there.",
-      "scopedTypes": "Bodies of all other types get through unchecked, also by virtual patches, unless another policy of the listener checks them. The sender says what type it is, so an attacker can use that. URL, headers and cookies are always checked.",
+      "scopedTypes": "Bodies of all other types get through unchecked. The sender says what type it is, so an attacker can use that. URL, headers and cookies are always checked. If another policy or an active virtual patch of the listener looks at all bodies, this limit has no effect there.",
       "methods": "Allowed methods",
       "methodsHint": "The OWASP CRS treats all others as an attack.",
       "backend": "Only listeners with this default backend",

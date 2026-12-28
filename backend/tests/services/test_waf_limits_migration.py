@@ -3,9 +3,11 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from app.models.models import WafException, WafRule, WafRuleVersion
+from app.services.waf_directives import exception_problem
 from tests.factories import make_waf_exception, make_waf_rule
 
 
@@ -54,10 +56,58 @@ def test_exceptions_that_were_skipped_do_not_start_to_work(db):
     assert not removed.description
 
 
+@pytest.mark.parametrize("variable, operator, value", [
+    ("REMOTE_ADDR", "ipMatch", "10.0.0.0/8"),
+    ("REMOTE_ADDR", "ipMatch", "10.0.0.1,10.0.0.2"),
+    ("REMOTE_ADDR", "ipMatch", "2001:DB8::1"),
+    ("REQUEST_BODY", "contains", "contact"),
+    ("request_body", "regex", "contact"),
+    ("REQUEST_BODY_LENGTH", "gt", "1000"),
+    ("ARGS_POST:form|FILES", "regex", ".*"),
+    ("&FILES", "gt", "0"),
+])
+@pytest.mark.parametrize("signatures", [
+    {}, {"rule_id": "942100"}, {"rule_tag": "attack-sqli", "action": "allow", "zone": "ARGS"},
+])
+def test_conditions_that_never_matched_do_not_start_to(db, variable, operator, value, signatures):
+    """Without signatures, such an exception turns the whole WAF off."""
+    ex = make_waf_exception(db, name="a", condition_variable=variable, condition_value=value, **signatures)
+    ex.condition_operator = operator
+    ex.description = "Shop"
+    _upgrade(db)
+    assert exception_problem(ex) == "Choose the signatures that the exception is for"
+    # An older version would turn these off for all requests.
+    assert (ex.rule_id, ex.rule_tag, ex.rule_msg) == (None, None, None)
+    named = signatures.get("rule_id") or signatures.get("rule_tag") or "all"
+    assert ex.description == (
+        f"Shop\nDid nothing before the update. It was for signatures: {named}. Condition: {variable} {operator} {value}"
+    )
+
+
+@pytest.mark.parametrize("variable, operator, value", [
+    ("REMOTE_ADDR", "ipMatch", "10.0.0.1"),
+    ("REMOTE_ADDR", "equals", "10.0.0.1"),
+    ("REQUEST_URI", "startsWith", "/upload"),
+    ("ARGS:form", "equals", "contact"),
+    ("REQUEST_BODY|REQUEST_URI", "contains", "contact"),
+    # These matched for all requests.
+    ("&ARGS_POST", "equals", "0"),
+    ("REQUEST_BODY", "regex", ".*"),
+    ("REQUEST_BODY_LENGTH", "lt", "1000"),
+])
+def test_conditions_that_matched_stay(db, variable, operator, value):
+    ex = make_waf_exception(db, name="a", rule_id="942100", condition_variable=variable, condition_value=value)
+    ex.condition_operator = operator
+    _upgrade(db)
+    assert (ex.rule_id, ex.condition_variable, ex.condition_value) == ("942100", variable, value)
+    assert not ex.description
+
+
 def test_twice_is_the_same_as_once(db):
     make_waf_rule(db, name="api", path_pattern="/api")
+    make_waf_exception(db, name="b", condition_variable="REQUEST_BODY", condition_value="x")
     make_waf_exception(db, name="a", action="update", rule_id="1", update_action="pass")
     _upgrade(db)
     _upgrade(db)
     assert db.query(WafRuleVersion).count() == 1
-    assert db.query(WafException).one().description.count("Did nothing") == 1
+    assert [e.description.count("Did nothing") for e in db.query(WafException)] == [1, 1]
