@@ -191,7 +191,7 @@ def test_check_request_spoofed_ua_vs_feed_ip(db, monkeypatch):
 
 
 def _raise(exc):
-    def lookup(_):
+    def lookup(*_):
         raise exc
     return lookup
 
@@ -207,7 +207,11 @@ def test_verdict_says_when_a_check_could_not_be_made(db, monkeypatch):
         return vb.check_request(db, ua, ip, {}, include_disabled=False)["verdict"]
 
     monkeypatch.setattr(vb, "_reverse_lookup", _raise(NO_NAME))
-    assert verdict() == "unknown"  # nobody has loaded the list yet
+    # Nobody has loaded the list yet. DNS answers for it, unless the name server does not.
+    assert verdict() == "failed"
+    monkeypatch.setattr(vb, "_reverse_lookup", _raise(TimeoutError()))
+    assert verdict() == "unknown"
+    monkeypatch.setattr(vb, "_reverse_lookup", _raise(NO_NAME))
     with _fetch_ok():
         vb.ensure_feeds(db, db.query(VerifiedBot).filter_by(slug="googlebot").one())
     assert verdict() == "failed"
@@ -220,6 +224,32 @@ def test_verdict_says_when_a_check_could_not_be_made(db, monkeypatch):
     monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl.googlebot.com")
     monkeypatch.setattr(vb, "_forward_lookup", _raise(socket.gaierror(socket.EAI_NONAME, "")))
     assert verdict() == "failed"
+
+
+@pytest.mark.parametrize("ip, works, verdict", [
+    ("203.0.113.9", socket.AF_INET6, "unknown"),
+    ("203.0.113.9", socket.AF_INET, "failed"),
+    ("2001:db8::9", socket.AF_INET, "unknown"),
+    ("2001:db8::9", socket.AF_INET6, "failed"),
+])
+def test_only_the_address_family_of_the_visitor_counts(db, monkeypatch, ip, works, verdict):
+    """The query for the other family may work, but it says nothing about the visitor."""
+    def getaddrinfo(host, port, family=0, *_):
+        if family not in (0, works):
+            raise socket.gaierror(socket.EAI_AGAIN, "")
+        return [(works, 0, 0, "", ("198.51.100.1" if works == socket.AF_INET else "2001:db8::1", 0))]
+
+    _bots(db, enable=("googlebot",))
+    monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl.googlebot.com")
+    monkeypatch.setattr(vb.socket, "getaddrinfo", getaddrinfo)
+    assert vb.check_request(db, "Googlebot/2.1", ip, {}, include_disabled=False)["verdict"] == verdict
+
+
+def test_verdict_without_the_list_of_a_bot_that_has_no_dns_names(db):
+    _bots(db, enable=("gptbot",))
+    bot = db.query(VerifiedBot).filter_by(slug="gptbot").one()
+    assert not bot.rdns_suffixes and bot.feed_catalog_ids
+    assert vb.check_request(db, "GPTBot/1.1", "203.0.113.9", {}, include_disabled=False)["verdict"] == "unknown"
 
 
 def test_verdict_of_a_signed_request_is_left_to_the_agent(db):
@@ -260,10 +290,10 @@ def test_ensure_feeds_loads_an_empty_list_again(db):
 
 def test_rdns_forward_confirm(monkeypatch):
     monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl-66-249-66-1.googlebot.com.")
-    monkeypatch.setattr(vb, "_forward_lookup", lambda host: {"66.249.66.1"})
+    monkeypatch.setattr(vb, "_forward_lookup", lambda host, version: {"66.249.66.1"})
     assert vb.check_rdns("66.249.66.1", [".googlebot.com"]) == (True, "crawl-66-249-66-1.googlebot.com", True)
     # PTR points at the right suffix but forward lookup doesn't come back
-    monkeypatch.setattr(vb, "_forward_lookup", lambda host: {"10.9.9.9"})
+    monkeypatch.setattr(vb, "_forward_lookup", lambda host, version: {"10.9.9.9"})
     assert vb.check_rdns("66.249.66.1", [".googlebot.com"])[0] is False
     # wrong suffix — attacker-controlled PTR
     monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "googlebot.com.evil.example")
@@ -291,9 +321,29 @@ def test_bundle_section_enabled_only_with_list_names(db):
     assert section["googlebot"]["rdns_suffixes"] == [".googlebot.com", ".google.com"]
     assert section["chatgpt-agent"] == {
         "slug": "chatgpt-agent", "name": "ChatGPT agent", "category": "ai_agent",
-        "ua_patterns": [], "rdns_suffixes": [], "list_names": [], "signature_agents": ["https://chatgpt.com"],
+        "ua_patterns": [], "rdns_suffixes": [], "list_names": [], "lists_missing": False,
+        "signature_agents": ["https://chatgpt.com"],
     }
-    # a disabled feed drops out of list_names
+    assert section["googlebot"]["lists_missing"] is False
+    # a disabled feed drops out of list_names, and the agent has to know
     db.query(DynamicFeed).filter_by(catalog_id="googlebot").one().enabled = False
     db.commit()
-    assert {b["slug"]: b for b in vb.bundle_section(db)}["googlebot"]["list_names"] == []
+    google = {b["slug"]: b for b in vb.bundle_section(db)}["googlebot"]
+    assert (google["list_names"], google["lists_missing"]) == ([], True)
+
+
+def test_bundle_section_says_which_bots_lack_a_list(db):
+    _bots(db, enable=("googlebot",))
+    g = db.query(VerifiedBot).filter_by(slug="googlebot").one()
+    section = lambda: {k: vb.bundle_section(db)[0][k] for k in ("list_names", "lists_missing")}
+    # Never subscribed.
+    assert section() == {"list_names": [], "lists_missing": True}
+    # One of two.
+    with _fetch_ok():
+        vb.ensure_feeds(db, g)
+    g.feed_catalog_ids = ["googlebot", "bingbot"]
+    db.commit()
+    assert section() == {"list_names": ["corex_googlebot"], "lists_missing": True}
+    with _fetch_ok():
+        vb.ensure_feeds(db, g)
+    assert section() == {"list_names": ["corex_bingbot", "corex_googlebot"], "lists_missing": False}

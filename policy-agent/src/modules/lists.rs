@@ -60,6 +60,10 @@ impl IpSet {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        self.v4.is_empty() && self.v6.is_empty()
+    }
+
     fn contains(&self, ip: &IpAddr) -> bool {
         match ip {
             IpAddr::V4(a) => {
@@ -223,6 +227,11 @@ impl Lists {
 
     pub fn ip_in(&self, list: &str, ip: &IpAddr) -> bool {
         self.nets.get(list).is_some_and(|set| set.contains(ip))
+    }
+
+    /// Whether the list has any address. One that never loaded has none.
+    pub fn has_ips(&self, list: &str) -> bool {
+        self.nets.get(list).is_some_and(|set| !set.is_empty())
     }
 
     pub fn asn_in(&self, list: &str, asn: u32) -> bool {

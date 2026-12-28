@@ -9,7 +9,9 @@
 //! DNS and key-directory lookups run as background cache fills; a request
 //! waits on them for at most `VERIFY_BUDGET` in total, so a cold cache
 //! scores the request "pending" (unverified, not failed) instead of
-//! overrunning the proxy's verdict deadline.
+//! overrunning the proxy's verdict deadline. So does an IP list without
+//! addresses, unless DNS has a clear answer: it cannot tell the bot from
+//! someone who only claims to be it.
 
 use std::hash::Hash;
 use std::net::IpAddr;
@@ -80,8 +82,9 @@ pub struct BotOutcome {
     pub name: String,
     pub category: String,
     pub method: Option<VerifyMethod>,
-    /// Unverified only because a lookup was still running when the budget
-    /// ran out — the claim is not yet known to be false.
+    /// Unverified only because a check could not be made: a lookup was still
+    /// running when the budget ran out, or an IP list of the bot has no
+    /// addresses and DNS did not settle it. The claim is not known to be false.
     pub pending: bool,
     /// Web Bot Auth: the signature's `keyid` (RFC 7638 JWK thumbprint) and
     /// the key-directory origin that verified it.
@@ -118,6 +121,8 @@ impl BotOutcome {
 enum Check {
     Pass,
     Fail,
+    /// The lookup ended without an answer (timeout, broken name server).
+    NoAnswer,
     /// The cache fill outlived the request's budget.
     Pending,
 }
@@ -132,6 +137,7 @@ struct BotEntry {
     /// trust cached under the old ones.
     rdns_key: Arc<str>,
     list_names: Vec<String>,
+    lists_missing: bool,
     signature_agents: Vec<String>,
 }
 
@@ -187,6 +193,7 @@ impl CompiledBots {
                 rdns_key: Arc::from(rdns_suffixes.join(",")),
                 rdns_suffixes,
                 list_names: cfg.list_names.clone(),
+                lists_missing: cfg.lists_missing,
                 signature_agents: cfg
                     .signature_agents
                     .iter()
@@ -344,7 +351,8 @@ fn dictionary_member(dict: &str, key: &str) -> Option<String> {
 #[async_trait]
 pub trait DnsLookup: Send + Sync {
     async fn ptr(&self, ip: IpAddr) -> anyhow::Result<Vec<String>>;
-    async fn addrs(&self, host: &str) -> anyhow::Result<Vec<IpAddr>>;
+    /// The addresses of `host` that are of the same family as `like`.
+    async fn addrs(&self, host: &str, like: IpAddr) -> anyhow::Result<Vec<IpAddr>>;
 }
 
 pub struct HickoryDns(hickory_resolver::TokioResolver);
@@ -384,10 +392,22 @@ impl DnsLookup for HickoryDns {
             .collect())
     }
 
-    async fn addrs(&self, host: &str) -> anyhow::Result<Vec<IpAddr>> {
+    async fn addrs(&self, host: &str, like: IpAddr) -> anyhow::Result<Vec<IpAddr>> {
+        use hickory_resolver::proto::rr::{RData, RecordType};
+        // Not `lookup_ip`: it asks for both families, and if one has no
+        // address and the query for the other fails, it can report "no address".
+        let family = if like.is_ipv6() { RecordType::AAAA } else { RecordType::A };
         // Trailing dot: absolute name, no resolv.conf search-domain expansion.
-        match self.0.lookup_ip(format!("{host}.")).await {
-            Ok(lookup) => Ok(lookup.iter().collect()),
+        match self.0.lookup(format!("{host}."), family).await {
+            Ok(lookup) => Ok(lookup
+                .answers()
+                .iter()
+                .filter_map(|r| match &r.data {
+                    RData::A(a) => Some(IpAddr::V4(a.0)),
+                    RData::AAAA(a) => Some(IpAddr::V6(a.0)),
+                    _ => None,
+                })
+                .collect()),
             Err(err) if err.is_no_records_found() => Ok(Vec::new()),
             Err(err) => Err(err.into()),
         }
@@ -466,8 +486,9 @@ pub struct BotVerifier {
     rdns_timeout: Duration,
     verify_budget: Duration,
     dir_max_stale: Duration,
-    rdns_cache: DashMap<(IpAddr, Arc<str>), (bool, Instant)>,
-    rdns_inflight: Inflight<(IpAddr, Arc<str>), bool>,
+    /// `None`: the lookup ended without an answer.
+    rdns_cache: DashMap<(IpAddr, Arc<str>), (Option<bool>, Instant)>,
+    rdns_inflight: Inflight<(IpAddr, Arc<str>), Option<bool>>,
     dir_cache: DashMap<String, (GoodKeys, Instant)>,
     dir_inflight: Inflight<String, Option<Arc<KeyRing>>>,
 }
@@ -576,7 +597,9 @@ impl BotVerifier {
             signature_agent: None,
         };
         let deadline = tokio::time::Instant::now() + budget;
-        let mut pending = false;
+        // Any one proof is enough, so a list that is not there leaves the
+        // claim open.
+        let mut pending = entry.lists_missing || entry.list_names.iter().any(|l| !lists.has_ips(l));
         if let Some(ip) = src_ip(req).map(normalize_ip) {
             if entry.list_names.iter().any(|l| lists.ip_in(l, &ip)) {
                 out.method = Some(VerifyMethod::IpFeed);
@@ -589,7 +612,10 @@ impl BotVerifier {
                         return Some(out);
                     }
                     Check::Pending => pending = true,
-                    Check::Fail => {}
+                    // The operator names its crawlers in DNS, so an address
+                    // without such a name is not in the missing list either.
+                    Check::Fail => pending = false,
+                    Check::NoAnswer => {}
                 }
             }
         }
@@ -607,7 +633,7 @@ impl BotVerifier {
                     return Some(out);
                 }
                 (Check::Pending, _) => pending = true,
-                (Check::Fail, _) => {}
+                (Check::Fail | Check::NoAnswer, _) => {}
             }
         }
         out.pending = pending;
@@ -623,11 +649,11 @@ impl BotVerifier {
         let key = (ip, entry.rdns_key.clone());
         if let Some(hit) = self.rdns_cache.get(&key) {
             if hit.1 > Instant::now() {
-                return if hit.0 { Check::Pass } else { Check::Fail };
+                return rdns_check(hit.0);
             }
         }
         let Some(dns) = self.dns().cloned() else {
-            return Check::Fail;
+            return Check::NoAnswer;
         };
         let this = self.clone();
         let suffixes = entry.rdns_suffixes.clone();
@@ -645,18 +671,13 @@ impl BotVerifier {
                     Some(false) => RDNS_NEGATIVE_TTL,
                     None => RDNS_INCONCLUSIVE_TTL,
                 };
-                let ok = result == Some(true);
                 bound(&this.rdns_cache);
-                this.rdns_cache.insert(key.clone(), (ok, Instant::now() + ttl));
+                this.rdns_cache.insert(key.clone(), (result, Instant::now() + ttl));
                 this.rdns_inflight.remove(&key);
-                let _ = tx.send(Some(ok));
+                let _ = tx.send(Some(result));
             });
         });
-        match await_fill(rx, Some(deadline)).await {
-            Some(true) => Check::Pass,
-            Some(false) => Check::Fail,
-            None => Check::Pending,
-        }
+        await_fill(rx, Some(deadline)).await.map_or(Check::Pending, rdns_check)
     }
 
     async fn wba_verified(
@@ -812,6 +833,14 @@ async fn await_fill<T: Clone>(
     }
 }
 
+fn rdns_check(confirmed: Option<bool>) -> Check {
+    match confirmed {
+        Some(true) => Check::Pass,
+        Some(false) => Check::Fail,
+        None => Check::NoAnswer,
+    }
+}
+
 /// PTR → names under an allowed suffix → forward-confirm (A/AAAA must
 /// contain the client IP). `None` when a lookup error left it undecided.
 async fn rdns_lookup(dns: &dyn DnsLookup, ip: IpAddr, suffixes: &[String]) -> Option<bool> {
@@ -823,7 +852,7 @@ async fn rdns_lookup(dns: &dyn DnsLookup, ip: IpAddr, suffixes: &[String]) -> Op
         .take(RDNS_MAX_NAMES);
     let mut undecided = false;
     for name in names {
-        match dns.addrs(&name).await {
+        match dns.addrs(&name, ip).await {
             Ok(addrs) if addrs.iter().any(|a| normalize_ip(*a) == ip) => return Some(true),
             Ok(_) => {}
             Err(_) => undecided = true,
@@ -891,6 +920,7 @@ mod tests {
         ptr: HashMap<IpAddr, Vec<String>>,
         addrs: HashMap<String, Vec<IpAddr>>,
         delay: Option<Duration>,
+        broken: bool,
         calls: AtomicUsize,
     }
 
@@ -901,9 +931,10 @@ mod tests {
             if let Some(d) = self.delay {
                 tokio::time::sleep(d).await;
             }
+            anyhow::ensure!(!self.broken, "SERVFAIL");
             Ok(self.ptr.get(&ip).cloned().unwrap_or_default())
         }
-        async fn addrs(&self, host: &str) -> anyhow::Result<Vec<IpAddr>> {
+        async fn addrs(&self, host: &str, _like: IpAddr) -> anyhow::Result<Vec<IpAddr>> {
             Ok(self.addrs.get(host).cloned().unwrap_or_default())
         }
     }
@@ -947,6 +978,7 @@ mod tests {
             ua_patterns: v(ua),
             rdns_suffixes: v(rdns),
             list_names: v(lists),
+            lists_missing: false,
             signature_agents: v(sig),
         }
     }
@@ -1092,6 +1124,127 @@ mod tests {
         assert_eq!(spoof.verdict_vars()[1], ("bot_verified".into(), "0".into()));
         let browser = [("user-agent", "Mozilla/5.0 Chrome/120")];
         assert!(v.evaluate(&bots, &lists, &req("66.249.66.1", &browser)).await.is_none());
+    }
+
+    /// Without the operator's ranges nobody can tell a real visit from a fake.
+    #[tokio::test]
+    async fn visit_is_undecided_while_an_ip_list_is_missing() {
+        let bundle: PolicyBundle = serde_json::from_value(serde_json::json!({
+            "lists": {
+                "network:full": {"name": "full", "kind": "network", "entries": ["192.0.2.0/24"]},
+                "network:empty": {"name": "empty", "kind": "network", "entries": []},
+            },
+            "verified_bots": [
+                {"slug": "full", "ua_patterns": ["FullBot"], "list_names": ["full"]},
+                {"slug": "empty", "ua_patterns": ["EmptyBot"], "list_names": ["empty"]},
+                {"slug": "gone", "ua_patterns": ["GoneBot"], "list_names": ["gone"]},
+                {"slug": "half", "ua_patterns": ["HalfBot"], "list_names": ["empty", "full"]},
+                {"slug": "off", "ua_patterns": ["OffBot"], "list_names": [], "lists_missing": true},
+                {"slug": "none", "ua_patterns": ["NoneBot"], "list_names": []},
+            ],
+        }))
+        .unwrap();
+        let (bots, lists) = (CompiledBots::load(&bundle.verified_bots), Lists::load(&bundle));
+        let (v, _) = verifier(MockDns::default(), MockDir::default());
+        let mut seen = Vec::new();
+        for ua in ["FullBot", "EmptyBot", "GoneBot", "HalfBot", "OffBot", "NoneBot"] {
+            let r = req("203.0.113.9", &[("user-agent", ua)]);
+            let out = v.evaluate(&bots, &lists, &r).await.unwrap();
+            assert!(!out.verified(), "{ua}: a missing list proves nothing");
+            seen.push((ua, out.pending));
+        }
+        assert_eq!(seen, [
+            ("FullBot", false), ("EmptyBot", true), ("GoneBot", true),
+            ("HalfBot", true), ("OffBot", true), ("NoneBot", false),
+        ]);
+        // An address in the list that is there is still proof.
+        let r = req("192.0.2.1", &[("user-agent", "HalfBot")]);
+        let out = v.evaluate(&bots, &lists, &r).await.unwrap();
+        assert!(out.verified() && !out.pending);
+    }
+
+    #[tokio::test]
+    async fn dns_still_verifies_while_the_ip_list_is_missing() {
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let mut dns = MockDns::default();
+        dns.ptr.insert(ip, vec!["crawl.googlebot.com.".into()]);
+        dns.addrs.insert("crawl.googlebot.com".into(), vec![ip]);
+        let (v, _) = verifier(dns, MockDir::default());
+        let lists = Lists::load(&PolicyBundle::default());
+        let ua = [("user-agent", "Googlebot/2.1")];
+        let real = v.evaluate(&pack(), &lists, &req("203.0.113.7", &ua)).await.unwrap();
+        assert_eq!((real.method, real.pending), (Some(VerifyMethod::Rdns), false));
+        // A clear answer from DNS is as good as the list, so this is a fake.
+        let other = v.evaluate(&pack(), &lists, &req("203.0.113.9", &ua)).await.unwrap();
+        assert!(!other.verified() && !other.pending);
+    }
+
+    /// Without the list, only a clear answer from DNS may call a visit fake.
+    #[tokio::test]
+    async fn no_answer_from_dns_does_not_stand_in_for_the_ip_list() {
+        let no_lists = Lists::load(&PolicyBundle::default());
+        let r = req("203.0.113.9", &[("user-agent", "Googlebot/2.1")]);
+        let broken = || Some(Arc::new(MockDns { broken: true, ..Default::default() }) as Arc<dyn DnsLookup>);
+        for (dns, why) in [(broken(), "name server broken"), (None, "no resolver")] {
+            let mut v = BotVerifier::with_backends(dns, Arc::new(MockDir::default()), RDNS_TIMEOUT);
+            v.verify_budget = Duration::from_secs(5);
+            let v = Arc::new(v);
+            for phase in ["asked", "cached"] {
+                let out = v.evaluate(&pack(), &no_lists, &r).await.unwrap();
+                assert!(!out.verified() && out.pending, "{why}, {phase}");
+            }
+            let out = v.evaluate(&pack(), &lists(), &r).await.unwrap();
+            assert!(!out.verified() && !out.pending, "{why}: the list settles it");
+        }
+    }
+
+    /// Answers like a name server: `ok.test.` has an IPv4 address and nothing
+    /// else, and the query for the IPv4 address of `flaky.test.` fails.
+    async fn name_server() -> HickoryDns {
+        use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig};
+        use hickory_resolver::net::runtime::TokioRuntimeProvider;
+        use hickory_resolver::proto::op::{Message, ResponseCode};
+        use hickory_resolver::proto::rr::{RData, Record, RecordType};
+
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut udp = ConnectionConfig::udp();
+        udp.port = socket.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            while let Ok((n, from)) = socket.recv_from(&mut buf).await {
+                let query = Message::from_vec(&buf[..n]).unwrap();
+                let q = query.queries[0].clone();
+                let mut reply = query.into_response();
+                match (q.name().to_string().as_str(), q.query_type()) {
+                    ("ok.test.", RecordType::A) => {
+                        let ip = "203.0.113.7".parse::<std::net::Ipv4Addr>().unwrap();
+                        reply.add_answer(Record::from_rdata(q.name().clone(), 60, RData::A(ip.into())));
+                    }
+                    ("flaky.test.", RecordType::A) => reply.metadata.response_code = ResponseCode::ServFail,
+                    ("ok.test." | "flaky.test.", _) => {}
+                    _ => reply.metadata.response_code = ResponseCode::NXDomain,
+                }
+                socket.send_to(&reply.to_vec().unwrap(), from).await.unwrap();
+            }
+        });
+        let server = NameServerConfig::new("127.0.0.1".parse().unwrap(), true, vec![udp]);
+        let config = ResolverConfig::from_parts(None, Vec::new(), vec![server]);
+        let mut builder =
+            hickory_resolver::TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+        builder.options_mut().attempts = 1;
+        HickoryDns(builder.build().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_failed_query_is_not_taken_for_a_name_without_an_address() {
+        let dns = name_server().await;
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        assert_eq!(dns.addrs("ok.test", ip).await.unwrap(), vec![ip]);
+        assert!(dns.addrs("gone.test", ip).await.unwrap().is_empty());
+        assert!(dns.addrs("flaky.test", ip).await.is_err(), "there may be an address");
+        // An IPv6 client needs an IPv6 address, and the name server says that there is none.
+        let v6: IpAddr = "2001:db8::7".parse().unwrap();
+        assert!(dns.addrs("ok.test", v6).await.unwrap().is_empty());
     }
 
     #[tokio::test]
