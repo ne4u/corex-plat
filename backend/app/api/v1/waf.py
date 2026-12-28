@@ -1,7 +1,6 @@
 """WAF rule, exception, CRS, and snapshot endpoints."""
 
 import os
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from itertools import islice
@@ -18,9 +17,10 @@ from ...core.config import get_settings
 from ...models.models import *
 from ...schemas.settings import SettingCreate, SettingResponse
 from ...schemas.waf import *
-from ...services import vpatch
+from ...services import vpatch, waf_before_limits
 from ...services.settings import get_cap_keys, get_setting, set_setting
 from ...services.waf_directives import *
+from ...services.waf_signatures import crs_only_adds, signature_problem
 from ..deps import get_current_user, get_db, rate_limit, rate_limit_by_ip, require_admin, require_write
 
 settings = get_settings()
@@ -52,6 +52,13 @@ def _writes_rule(
         raise
 
 
+def _check_signatures(db: Session, sec_rules: str | None, rule_set: str | None) -> None:
+    # Beside the CRS of another policy, they can still work on other listeners.
+    # The page names the problem then.
+    if problem := signature_problem(sec_rules, crs_only_adds(db) if rule_set == "crs" else ()):
+        raise HTTPException(status_code=400, detail=problem)
+
+
 def _next_priority(db: Session, model: type[WafRule] | type[WafException]) -> int:
     last = db.query(model).order_by(model.priority.desc(), model.id.desc()).first()
     return (last.priority + 1) if last else 0
@@ -66,6 +73,7 @@ def list_waf_rules(db: Session = Depends(get_db), user=Depends(get_current_user)
 def create_waf_rule(
     r: WafRuleCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
+    _check_signatures(db, r.sec_rules, r.rule_set)
     with _writes_rule(db, r.name, r.listener_id, r.backend_id):
         obj = WafRule(**r.model_dump(), priority=_next_priority(db, WafRule))
         db.add(obj)
@@ -94,6 +102,10 @@ def update_waf_rule(
     if not obj:
         raise HTTPException(status_code=404, detail="WAF rule not found")
     changes = r_in.model_dump(exclude_unset=True)
+    # Old ones do not keep a policy from being changed.
+    signatures = changes.get("sec_rules", obj.sec_rules), changes.get("rule_set") or obj.rule_set
+    if signatures != (obj.sec_rules, obj.rule_set):
+        _check_signatures(db, *signatures)
     with _writes_rule(
         db, changes.get("name") or obj.name, changes.get("listener_id"), changes.get("backend_id"), rid
     ):
@@ -117,11 +129,16 @@ def delete_waf_rule(rid: int, db: Session = Depends(get_db), user=Depends(requir
     return {"status": "ok"}
 
 
-def _check_exception(db: Session, ex: WafException) -> None:
+def _check_exception(db: Session, ex: WafException, known: tuple[str | None, str | None] = (None, None)) -> None:
+    """``known``: how its condition and its field compared until now."""
     with db.no_autoflush:
         problem = exception_problem(ex)
         if ex.waf_rule_id is not None and not db.get(WafRule, ex.waf_rule_id):
             problem = "The WAF policy of the exception does not exist"
+        # The WAF takes any other for "equals". So old ones stay as they are.
+        for operator, before in zip((ex.condition_operator, ex.matcher), known, strict=True):
+            if operator and operator not in EXCEPTION_OPERATORS and operator != before:
+                problem = f"There is no way to compare called “{operator}”"
     if problem:
         db.rollback()
         raise HTTPException(status_code=400, detail=problem)
@@ -167,9 +184,10 @@ def update_waf_exception(
     obj = db.get(WafException, eid)
     if not obj:
         raise HTTPException(status_code=404, detail="Exception not found")
+    known = obj.condition_operator, obj.matcher
     for k, v in e_in.model_dump(exclude_unset=True).items():
         setattr(obj, k, v)
-    _check_exception(db, obj)
+    _check_exception(db, obj, known)
     db.commit()
     db.refresh(obj)
     return obj
@@ -577,12 +595,6 @@ EventModule = Literal[
 EventResult = Literal["blocked", "redirected", "challenged", "wouldBlock", "noticed", "passed"]
 
 
-def _event_module(line: str) -> str:
-    found = re.search(r'"module":\s*"(\w+)"', line)
-    # Agents that were only a WAF did not say so.
-    return found[1] if found else "waf"
-
-
 def _event_result(event: dict[str, Any], module: str) -> str:
     """As outcomeOf in frontend/src/lib/waf.ts."""
     results = {"redirect": "redirected", "challenge": "challenged", "deny": "blocked", "drop": "blocked", "block": "blocked"}
@@ -596,8 +608,8 @@ def _event_result(event: dict[str, Any], module: str) -> str:
 def _event_has(event: dict[str, Any], module: str, text: str) -> bool:
     """As the search in frontend/src/components/waf/EventsTab.tsx."""
     signatures = (event.get("rules") or [event]) if module == "waf" else []
-    values = [event.get(k) for k in ("client", "uri", "host", "unique_id", "msg")]
-    values += [one.get(k) for one in signatures for k in ("rule_id", "msg", "target")]
+    values = [event.get(k) for k in ("client", "uri", "host", "unique_id", "msg", "ja4")]
+    values += [one.get(k) for one in signatures for k in ("rule_id", "msg", "target", "severity")]
     return any(text in str(value).lower() for value in values if value)
 
 
@@ -611,19 +623,19 @@ def get_waf_logs(
     module: EventModule | None = Query(None, description="Only events of this protection. Without it, those of all."),
     result: EventResult | None = Query(None, description="Only events with this result."),
     listener: int | None = Query(None, description="Only events of this listener. Only those of the WAF name it."),
-    search: str = Query("", description="Only events with this in the address, path, host, ID, or signatures."),
+    search: str = Query("", description="Only events with this in the address, path, host, ID, TLS fingerprint (JA4), or signatures."),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):
     """The latest events of the WAF and the other protections, the newest first."""
-    from ...services.waf_metrics import _parse_line, latest_lines
+    from ...services.waf_metrics import _parse_line, event_module, latest_lines
 
     text = search.strip().lower()
     events: list[dict[str, Any]] = []
     try:
         for line in islice(latest_lines(), _MAX_LINES_READ):
             line = line.strip()
-            own = _event_module(line)
+            own = event_module(line)
             if (module and own != module) or not (parsed := _parse_line(line)):
                 continue
             # Not a decision, but a message of an older agent, such as that it started.
@@ -781,6 +793,7 @@ def set_crs_pinned_version_endpoint(
 @router.get("/waf/rules/export")
 def export_waf_rules(db: Session = Depends(get_db), user=Depends(require_admin), _=Depends(rate_limit)):
     return {
+        waf_before_limits.MARK: True,
         "rules": [_columns(r) for r in db.query(WafRule).order_by(WafRule.priority, WafRule.id)],
         "exceptions": [_columns(e) for e in db.query(WafException).order_by(WafException.priority, WafException.id)],
     }
@@ -796,12 +809,21 @@ def import_waf_rules(data: dict, db: Session = Depends(get_db), user=Depends(req
     rules, exceptions = data.get("rules") or [], data.get("exceptions") or []
     if not isinstance(rules, list) or not isinstance(exceptions, list) or not (rules or exceptions):
         raise HTTPException(status_code=400, detail="This is not an export of WAF policies")
+    # The first policy of a listener decides. Older exports are in no order.
+    rules, exceptions = _by_priority(rules), _by_priority(exceptions)
+    left_out = waf_before_limits.keep_idle({
+        waf_before_limits.MARK: data.get(waf_before_limits.MARK),
+        "waf_rules": [r for r in rules if isinstance(r, dict)],
+        "waf_exceptions": [e for e in exceptions if isinstance(e, dict)],
+    })
     # The ids of the export belong to other rows here, or to none.
     new_ids: dict[Any, int] = {}
     entry: Any = None
     try:
         for entry in rules:
-            rule = WafRuleImport.model_validate(entry)
+            # Its files are not in the export, so nothing is downloaded yet.
+            rule = WafRuleImport.model_validate({**entry, "rule_set_last_updated_at": None, "rule_set_last_error": None}
+                                                if isinstance(entry, dict) else entry)
             with _writes_rule(db, rule.name, rule.listener_id, rule.backend_id):
                 obj = WafRule(**rule.model_dump(), priority=_next_priority(db, WafRule))
                 db.add(obj)
@@ -826,7 +848,15 @@ def import_waf_rules(data: dict, db: Session = Depends(get_db), user=Depends(req
         db.rollback()
         raise
     db.commit()
-    return {"status": "ok", "rules": len(rules), "exceptions": len(exceptions)}
+    return {"status": "ok", "rules": len(rules), "exceptions": len(exceptions), "left_out": left_out}
+
+
+def _by_priority(entries: list[Any]) -> list[Any]:
+    def place(entry: Any) -> int:
+        priority = entry.get("priority") if isinstance(entry, dict) else None
+        return priority if isinstance(priority, int) else 0
+
+    return sorted(entries, key=place)
 
 
 @router.get("/waf/rule-versions", response_model=list[WafRuleVersionResponse])
@@ -1036,8 +1066,10 @@ def bulk_update_vpatches(
     if body.enabled is None and body.mode is None:
         raise HTTPException(status_code=400, detail="Nothing to change: set enabled and/or mode")
     packs = _select_vpatches(body.pack_ids, body.severities)
+    states = vpatch.load_states(db)
+    if body.only_off:
+        packs = [p for p in packs if not (states.get(p.id) and states[p.id].enabled)]
     if body.only_new:
-        states = vpatch.load_states(db)
         packs = [
             p for p in packs
             if states.get(p.id) is None or (states[p.id].seen_revision or 0) < p.revision

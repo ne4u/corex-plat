@@ -4,6 +4,7 @@
  * only, virtual patches in detect, rules on log) unless the operator enforces.
  */
 import { listeners, rateLimits, verifiedBots, waf, wafRules } from '../services/api'
+import { modeOf } from '../lib/waf'
 import { findByName, presets, wizardName } from './common'
 import type { Strictness, WizardStep } from './common'
 import { apiArmorSteps, loadApiArmorExisting } from './apiArmor'
@@ -38,14 +39,19 @@ export function wafRuleName(listenerName: string): string {
   return wizardName(`WAF ${listenerName}`)
 }
 
-/** A WAF rule on the listener the operator made by hand is left alone. */
+/** A WAF rule on the listener the operator made by hand is left alone. So is one
+ *  for all listeners that blocks: a rule on the listener itself would replace it,
+ *  and in monitor mode nothing would be blocked any more. */
 export function manualWafRule(
   input: Pick<ProtectSiteInput, 'listenerId'>,
   existing: Pick<ProtectSiteExisting, 'listeners' | 'wafRules'>,
 ): any | undefined {
   const listener = existing.listeners.find((l) => l.id === input.listenerId)
   const name = wafRuleName(listener?.name ?? String(input.listenerId))
-  return existing.wafRules.find((r) => r.listener_id === input.listenerId && r.name !== name)
+  const rules = existing.wafRules.filter((r) => r.enabled !== false)
+  const own = rules.find((r) => r.listener_id === input.listenerId)
+  if (own) return rules.find((r) => r.listener_id === input.listenerId && r.name !== name)
+  return rules.find((r) => !r.listener_id && !r.backend_id && modeOf(r) === 'block')
 }
 
 export function wafPayload(input: ProtectSiteInput, listenerName: string): Record<string, unknown> {
@@ -109,13 +115,14 @@ export function protectSiteSteps(input: ProtectSiteInput, existing: ProtectSiteE
     })
   }
 
+  // For all listeners. Monitor mode leaves those alone that block already.
   const vpMode = input.enforce ? 'block' : 'detect'
   steps.push({
     key: 'vpatches',
     label: 'vpatches',
     values: { severities: cfg.vpatch_severities.join(', '), mode: vpMode },
     run: async (ctx) => {
-      await waf.vpatches.bulk({ severities: cfg.vpatch_severities, enabled: true, mode: vpMode })
+      await waf.vpatches.bulk({ severities: cfg.vpatch_severities, enabled: true, mode: vpMode, only_off: !input.enforce })
       ctx.dirtyConfig = true
     },
   })
@@ -164,7 +171,7 @@ export async function loadProtectSiteExisting(siteType: SiteType): Promise<Prote
   ])
   return {
     listeners: list.data || [],
-    crsInstalled: crs.data?.mode === 'filesystem',
+    crsInstalled: !!crs.data?.files_present,
     wafRules: wafList.data || [],
     rateLimits: limits.data || [],
     security,

@@ -1481,6 +1481,7 @@
     "updateWaits": "Instalado. Terá efeito na próxima vez que a configuração for aplicada, porque há outras alterações ainda não aplicadas.",
     "updateFailed": "Não foi possível baixar as assinaturas.",
     "imported": "Políticas adicionadas: {{policies}}. Exceções adicionadas: {{exceptions}}.",
+    "importedIdle": "O arquivo é de uma versão anterior. Limites e condições que lá não faziam nada foram omitidos, pois agora removeriam proteção: {{names}}.",
     "notJson": "Este arquivo não é uma exportação JSON.",
     "modes": {
       "detect": "Somente detectar",
@@ -1540,6 +1541,7 @@
       "onlyPath": "Somente caminhos que começam com {{path}}",
       "onlyTypes": "Somente os corpos dos tipos de conteúdo {{types}}",
       "onlyAdds": "Quem decide: {{names}}. Esta política apenas adiciona suas assinaturas e exceções.",
+      "limitApplies": "O limite dela para clientes barrados repetidamente pelo WAF se aplica mesmo assim, pois nenhuma política antes dela tem um.",
       "plusOwn": "mais assinaturas próprias",
       "download": "Baixar as assinaturas novamente",
       "downloaded": "Baixadas: {{time}}",
@@ -1555,6 +1557,7 @@
       "noSignatures": "Não tem assinaturas, por isso não verifica nada.",
       "remoteFailed": "O último download das assinaturas desta política falhou:",
       "remoteMissing": "As assinaturas desta política ainda não foram baixadas, por isso ela não verifica nada.",
+      "badSignature": "Uma das assinaturas desta política não faz nada.",
       "noRedirect": "Não há endereço para o redirecionamento, por isso as solicitações são recusadas.",
       "badPath": "O caminho desta política não pode ser usado, por isso ela verifica todos os caminhos.",
       "badTypes": "Os tipos de conteúdo desta política não podem ser usados, por isso ela verifica todos os corpos.",
@@ -1890,6 +1893,7 @@
         "change": "Informe a nova ação.",
         "everything": "Isto desligaria o WAF inteiro. Escolha assinaturas ou solicitações, ou defina a política como “Desligado”.",
         "path": "Informe um caminho que comece com /.",
+        "oddPath": "O WAF não consegue comparar este caminho porque ele contém um caractere especial, como uma quebra de linha, uma “\\” ou um espaço no final. Escolha outras requisições, por exemplo pelo endereço do visitante.",
         "value": "Informe para quais solicitações ela vale.",
         "sure": "Esta exceção é muito ampla. Torne-a mais restrita ou confirme abaixo que ataques podem passar."
       }

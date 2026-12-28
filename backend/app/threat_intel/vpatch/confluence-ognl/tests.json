@@ -32,5 +32,71 @@
     "expect": "pass",
     "method": "GET",
     "uri": "/rest/api/search?cql=title~%22%24%7Bname%7D%22"
+  },
+  {
+    "name": "OGNL in several brackets",
+    "expect": "block",
+    "method": "GET",
+    "uri": "/%24%7B%28%28%23a%3D1%29%29%7D/"
+  },
+  {
+    "name": "OGNL that starts with a text",
+    "expect": "block",
+    "method": "GET",
+    "uri": "/%24%7B%22%22.getClass%28%29%7D/"
+  },
+  {
+    "name": "OGNL after another value",
+    "expect": "block",
+    "method": "GET",
+    "uri": "/%24%7B1%2C%28%23a%3D1%29%7D/"
+  },
+  {
+    "name": "OGNL after a list",
+    "expect": "block",
+    "method": "GET",
+    "uri": "/%24%7B%7B1%7D%2C%23a%3D1%7D/"
+  },
+  {
+    "name": "template with a doubled slash",
+    "expect": "block",
+    "method": "POST",
+    "uri": "/template//aui/text-inline.vm",
+    "headers": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "body": "label=%5Cu0027%2B%23request"
+  },
+  {
+    "name": "template with a path parameter",
+    "expect": "block",
+    "method": "POST",
+    "uri": "/template/aui;x=1/text-inline.vm",
+    "headers": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "body": "label=%5Cu0027%2B%23request"
+  },
+  {
+    "name": "template by a detour",
+    "expect": "block",
+    "method": "POST",
+    "uri": "/template/aui/..;/aui/text-inline.vm",
+    "headers": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "body": "label=%5Cu0027%2B%23request"
+  },
+  {
+    "name": "a variable with a default",
+    "expect": "pass",
+    "method": "GET",
+    "uri": "/docs?q=%24%7BPORT%3A-8080%7D"
+  },
+  {
+    "name": "a variable and a bracket after it",
+    "expect": "pass",
+    "method": "GET",
+    "uri": "/docs?q=%24%7Bid%7D%20%28new%29"
   }
 ]

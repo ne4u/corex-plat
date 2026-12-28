@@ -242,6 +242,14 @@ fn maybe_stream_replacement(v: &mut Verdict) {
     }
 }
 
+/// What the log says was done for a denial of the WAF. A signature can redirect, too.
+fn waf_action_of(v: &Verdict) -> EvAction {
+    match v.action.as_str() {
+        "redirect" => EvAction::Redirect,
+        _ => EvAction::Deny(v.status.unwrap_or(403) as u16),
+    }
+}
+
 /// Request-aware early body-cap check used by `early_verdict`.
 /// Only applies feature-specific caps when that feature would actually
 /// enforce them later (Armor scope / fingerprint content-type gates).
@@ -1666,7 +1674,13 @@ impl PolicyAgent {
             && (!req.body.is_empty() || req.body_truncated || req.headers_truncated)
         {
             if let Some(mut v) = rt.waf.early(req) {
-                self.record_waf(req, EvAction::Deny(v.status.unwrap_or(403) as u16), &mut v);
+                let listener = Self::listener_id(req);
+                // Who a limit counts it for can take more than is known here.
+                if !Self::waf_hits_count_by_address(&rt, listener, req) {
+                    return None;
+                }
+                self.record_waf(req, waf_action_of(&v), &mut v);
+                self.count_waf_deny(req, &rt, listener, None, &RateWho::default());
                 return Some(finalize(v));
             }
         }
@@ -2008,12 +2022,6 @@ impl PolicyAgent {
             if data.policy_matched && !data.auth_valid {
                 match data.on_failure.as_str() {
                     "challenge" => {
-                        self.events.record(
-                            req,
-                            "armor",
-                            EvAction::Challenge,
-                            json!({"msg": format!("auth: {}", data.auth_error)}),
-                        );
                         match rt
                             .captcha
                             .challenge_verdict(
@@ -2034,6 +2042,12 @@ impl PolicyAgent {
                                 data.auth_error.clear();
                             }
                             Challenge::Verdict(mut v) => {
+                                self.events.record(
+                                    req,
+                                    "armor",
+                                    EvAction::Challenge,
+                                    json!({"msg": format!("auth: {}", data.auth_error)}),
+                                );
                                 v.vars.push(("req_fp".into(), data.fp.var()));
                                 apply_claim_headers(&mut v, &[], &data.strip_headers);
                                 return *v;
@@ -2392,7 +2406,6 @@ impl PolicyAgent {
                     });
                 }
                 RuleHit::Challenge => {
-                    record("rules", EvAction::Challenge, json!({"msg": "challenge"}));
                     // rule.redirect_url backs both redirect+challenge.
                     let url_override = rule.action_params.get("url").and_then(|v| v.as_str());
                     let mode = ChallengeMode::from_param(
@@ -2414,6 +2427,7 @@ impl PolicyAgent {
                         // the rate limits and get past the WAF.
                         Challenge::Solved => {}
                         Challenge::Verdict(v) => {
+                            record("rules", EvAction::Challenge, json!({"msg": "challenge"}));
                             return attach_risk(*v);
                         }
                     }
@@ -2586,6 +2600,17 @@ impl PolicyAgent {
         debug!("allow: {}", req.get("uri").unwrap_or(""));
         attach_risk(v)
     }
+    /// Whether every limit that a WAF hit counts for goes by the address.
+    fn waf_hits_count_by_address(rt: &RuntimeBundle, listener: Option<i64>, req: &Request) -> bool {
+        let by_address = |key: &str| matches!(key, "" | "src" | "ip" | "src_ip" | "src-ip");
+        let profile = var_of(req, "waf_profile").map(|v| v.to_string()).or_else(|| rt.waf.default_profile());
+        let own = profile.and_then(|p| rt.raw.waf_profiles.get(&p)?.rate_limit.as_ref());
+        own.is_none_or(|l| by_address(&l.key))
+            && rt.raw.rate_limits.iter().all(|cfg| {
+                cfg.limit_type != LimitType::Waf || !rl_in_scope(cfg, listener, req) || by_address(&cfg.rate_key)
+            })
+    }
+
     /// Feed `waf`-type rate-limit and per-profile WafRule-rate counters
     /// on a WAF deny (sc-inc-gpc0/gpc1 `if coraza.action=deny` parity), and
     /// on what the `log` action lets through.
@@ -2818,7 +2843,15 @@ impl PolicyAgent {
                                 .await
                             {
                                 Challenge::Solved => return None,
-                                Challenge::Verdict(v) => return Some(*v),
+                                Challenge::Verdict(v) => {
+                                    self.events.record(
+                                        req,
+                                        "ratelimit",
+                                        EvAction::Challenge,
+                                        json!({"msg": format!("waf rule rate limit '{profile}' challenge")}),
+                                    );
+                                    return Some(*v);
+                                }
                             }
                         }
                         let status: i32 = if wr.action == "block" { 429 } else { 403 };
@@ -2881,7 +2914,9 @@ impl PolicyAgent {
             "severity": first.and_then(|r| r.severity.as_deref()),
             "matched_rules": matched.join(","),
             // For which policy it was.
-            "profile": v.vars.iter().find(|(k, _)| k == "waf_profile").map(|(_, p)| p.to_string()),
+            "profile": v.vars.iter().find(|(k, _)| k == "waf_profile").map(|(_, p)| p.to_string())
+                // One that is missing is not in the answer.
+                .or_else(|| var_of(req, "waf_profile").map(|p| p.to_string())),
             "rules": rules,
             "score": score.map(|(score, _)| score),
             "threshold": score.map(|(_, from)| from),
@@ -2943,7 +2978,7 @@ impl PolicyAgent {
                     }
                 }
                 _ => {
-                    self.record_waf(req, EvAction::Deny(v.status.unwrap_or(403) as u16), &mut v);
+                    self.record_waf(req, waf_action_of(&v), &mut v);
                     v
                 }
             }
@@ -2964,7 +2999,8 @@ impl PolicyAgent {
         }
         let why = "too many large bodies at once: not checked";
         let action = if task.denies { EvAction::Deny(503) } else { EvAction::Allow };
-        self.events.record(req, "waf", action, json!({"msg": why}));
+        let profile = var_of(req, "waf_profile").map(|p| p.to_string());
+        self.events.record(req, "waf", action, json!({"msg": why, "profile": profile}));
         if task.denies {
             return Err(Box::new(Verdict::deny(503, &format!("waf: {why}"))));
         }
@@ -3529,6 +3565,14 @@ mod tests {
     }
 
     async fn events_of(module: &str, path: &std::path::Path, n: usize) -> Vec<serde_json::Value> {
+        events_when(module, path, |events| events.len() >= n).await
+    }
+
+    async fn events_when(
+        module: &str,
+        path: &std::path::Path,
+        complete: impl Fn(&[serde_json::Value]) -> bool,
+    ) -> Vec<serde_json::Value> {
         let mut lines: Vec<serde_json::Value> = Vec::new();
         for _ in 0..200 {
             lines = std::fs::read_to_string(path)
@@ -3537,7 +3581,7 @@ mod tests {
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .filter(|l: &serde_json::Value| l["module"] == module)
                 .collect();
-            if lines.len() >= n {
+            if complete(&lines) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -5310,6 +5354,122 @@ mod tests {
         assert!(!e["detail"].to_string().contains("my-secret"));
     }
 
+    /// A WAF whose signatures cannot be read must not look like no WAF: that let
+    /// every request through, and Apply said that all went well.
+    #[tokio::test]
+    async fn a_waf_that_does_not_load_lets_nothing_through() {
+        let bundle = |profiles: serde_json::Value| -> PolicyBundle {
+            serde_json::from_value(json!({"waf_default_profile": "default", "waf_profiles": profiles})).unwrap()
+        };
+        let good = json!({"directives": "SecRuleEngine On\nSecRule ARGS \"@contains evil\" \"id:1,phase:2,deny,status:403\""});
+        let broken = json!({"directives": "SecRuleEngine On\nSecRule ARG \"@contains evil\" \"id:1,phase:2,deny,status:403\""});
+        let missing = json!({"conf_path": "/nonexistent/waf.conf"});
+        let ask = golden_req("default", &json!("/x?q=evil"));
+
+        // From the start, such as after the files of the CRS are gone.
+        for bad in [&broken, &missing] {
+            let agent = PolicyAgent::new(bundle(json!({"default": bad})), None).unwrap();
+            let v = agent.handle(&ask).await;
+            assert_eq!((v.action.as_str(), v.status), ("deny", Some(500)), "{bad}");
+        }
+        let agent = PolicyAgent::new(bundle(json!({})), None).unwrap();
+        assert_eq!(agent.handle(&ask).await.action, "allow", "without a WAF");
+
+        // A new configuration with one is refused, and the old one goes on.
+        for bad in [&broken, &missing] {
+            for old in [json!({}), json!({"default": good})] {
+                let agent = PolicyAgent::new(bundle(old.clone()), None).unwrap();
+                let before = agent.handle(&ask).await.action;
+                for new in [json!({"default": bad}), json!({"default": good, "listener_2": bad})] {
+                    let refused = agent.reload(bundle(new.clone())).unwrap_err().to_string();
+                    assert!(refused.contains("profile"), "{refused}");
+                    assert_eq!(agent.handle(&ask).await.action, before, "{old} -> {new}");
+                }
+            }
+        }
+    }
+
+    /// The first condition of a signature can match an innocent field, or every
+    /// header there is. The log names the one that a later condition is about.
+    #[tokio::test]
+    async fn the_log_names_the_field_that_a_later_condition_picks() {
+        let start = "\"id:942100,phase:2,deny,status:403,msg:'Attack',capture,t:none,t:lowercase";
+        // As in CRS 942440, 932200, 931130, 942570, 942521 and 920450.
+        for (rules, field) in [
+            (format!("SecRule ARGS \"@rx --\" {start},chain\"\nSecRule MATCHED_VARS \"!@rx ^token\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule ARGS \"@rx --\" {start},chain\"\nSecRule MATCHED_VARS \"@rx -\" \"t:none,chain\"\nSecRule MATCHED_VARS \"@rx evil\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule ARGS \"@rx (.*)--\" {start},setvar:'tx.p_%{{MATCHED_VAR_NAME}}=.%{{tx.1}}',chain\"\nSecRule TX:/^p_/ \"!@contains token\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule ARGS \"@rx --.*\" {start},setvar:'tx.count=+1',setvar:'tx.rest_%{{tx.count}}_%{{matched_var_name}}=%{{tx.0}}',chain\"\nSecRule TX:/^rest_/ \"@contains evil\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule ARGS \"@rx (token|call)\" {start},setvar:'tx.word_%{{TX.1}}=%{{TX.1}} within %{{MATCHED_VAR_NAME}}',chain\"\nSecRule TX:word_call \"@rx within\" \"t:none\""), Some("ARGS:Note")),
+            (format!("SecRule REQUEST_HEADERS_NAMES \"@rx ^.*$\" {start},setvar:'tx.header_%{{tx.0}}=/%{{tx.0}}/',chain\"\nSecRule TX:/^header_/ \"@within /x-override/ /x-other/\" \"t:none\""), Some("REQUEST_HEADERS_NAMES:x-override")),
+            // It cannot be told which one: the last match counts here.
+            (format!("SecRule ARGS \"@rx (.*)--\" {start},chain\"\nSecRule TX:1 \"@contains call\" \"t:none\""), None),
+            (format!("SecRule ARGS \"@rx --\" {start},chain\"\nSecRule MATCHED_VAR \"@contains call\" \"t:none\""), None),
+            // Whatever matched first, the later condition is about something else.
+            (format!("SecRule ARGS \"@rx --\" {start},chain\"\nSecRule REQUEST_METHOD \"@streq GET\" \"t:none\""), Some("ARGS:id")),
+        ] {
+            let path = events_path();
+            let agent = |exception: &str| {
+                let bundle = json!({"waf_profiles": {"p": {"directives": format!("SecRuleEngine On\n{exception}{rules}\n")}}});
+                PolicyAgent::new(serde_json::from_value(bundle).unwrap(), path.to_str()).unwrap()
+            };
+            let mut req = golden_req("p", &json!("/x?id=token--1&Note=call--evil"));
+            req.headers.insert("x-override".into(), vec!["1".into()]);
+            assert_eq!(agent("").handle(&req).await.action, "deny", "{rules}");
+            let logged = events_of("waf", &path, 1).await[0]["detail"]["rules"][0]["target"].clone();
+            assert_eq!(logged.as_str(), field, "{rules}");
+            // The exception that is made from it helps, and for this field only.
+            if let Some(field) = field.filter(|f| *f != "ARGS:id") {
+                let one = agent(&format!("SecAction \"id:990200,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942100;{field}\"\n"));
+                assert_eq!(one.handle(&req).await.action, "allow", "{rules}");
+                let mut other = golden_req("p", &json!("/x?id=token--1&Other=call--evil"));
+                other.headers.insert("x-other".into(), vec!["1".into()]);
+                assert_eq!(one.handle(&other).await.action, "deny", "{rules}");
+            }
+        }
+    }
+
+    /// Upper and lower case count in the name of a field, but the engine stores
+    /// it in lower case.
+    #[tokio::test]
+    async fn the_log_spells_a_field_as_the_request_does() {
+        let rules = "SecRuleEngine On\nSecRequestBodyAccess On\n\
+            SecRule REQUEST_HEADERS:Content-Type \"@contains json\" \"id:1,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n\
+            SecRule ARGS|REQUEST_COOKIES \"@rx --.*\" \"id:942100,phase:2,deny,status:403,msg:'Attack',capture,\
+            setvar:'tx.count=+1',setvar:'tx.rest_%{tx.count}_%{matched_var_name}=%{tx.0}',chain\"\n\
+            SecRule TX:/^rest_/ \"@contains evil\" \"t:none\"\n";
+        for (uri, content_type, body, cookie, field) in [
+            ("/x?id=token--1&userName=call--evil", "", "", "", Some("ARGS:userName")),
+            ("/x?id=token--1&user%5BfirstName%5D=call--evil", "", "", "", Some("ARGS:user[firstName]")),
+            ("/x", "application/x-www-form-urlencoded", "id=token--1&Note=note--evil", "", Some("ARGS:Note")),
+            ("/x", "application/json", r#"{"id":"token--1","User":{"Notes":["a","b--evil"]}}"#, "", Some("ARGS:json.User.Notes.1")),
+            ("/x", "application/json", r#"{"id":"token--1","User" : {"firstName" : "b--evil"}}"#, "", Some("ARGS:json.User.firstName")),
+            ("/x?id=token--1", "", "", "a=1; cartId=b--evil", Some("REQUEST_COOKIES:cartId")),
+            // Two fields: which one it is about cannot be told.
+            ("/x?id=token--1&note=no&Note=call--evil", "", "", "", None),
+        ] {
+            let path = events_path();
+            let agent = |exception: &str| {
+                let bundle = json!({"waf_profiles": {"p": {"directives": format!("{exception}{rules}")}}});
+                PolicyAgent::new(serde_json::from_value(bundle).unwrap(), path.to_str()).unwrap()
+            };
+            let mut req = golden_req("p", &json!(uri));
+            for (name, value) in [("content-type", content_type), ("cookie", cookie)] {
+                if !value.is_empty() {
+                    req.headers.insert(name.into(), vec![value.into()]);
+                }
+            }
+            req.body = body.as_bytes().to_vec();
+            assert_eq!(agent("").handle(&req).await.action, "deny", "{uri} {body}");
+            let logged = events_of("waf", &path, 1).await[0]["detail"]["rules"][0]["target"].clone();
+            assert_eq!(logged.as_str(), field, "{uri} {body}");
+            if let Some(field) = field {
+                let one = agent(&format!("SecAction \"id:990200,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942100;{field}\"\n"));
+                assert_eq!(one.handle(&req).await.action, "allow", "{uri} {body}");
+            }
+        }
+    }
+
     /// The event log names a field only if an exception for that field helps, and
     /// leaves the rest of the signature on. Else an exception would be made that
     /// does nothing, or one that turns off more than it says.
@@ -5488,14 +5648,17 @@ mod tests {
         let path = events_path();
         let bundle = json!({"waf_profiles": {"high": policy("a score of 10")}});
         let agent = PolicyAgent::new(serde_json::from_value(bundle).unwrap(), path.to_str()).unwrap();
+        let started = std::time::Instant::now();
         for _ in 0..50 {
             agent.handle(&golden_req("high", &json!(sql))).await;
         }
         agent.handle(&golden_req("high", &json!(both))).await;
-        let logged = events_of("waf", &path, 6).await;
+        // It is the last one to be written.
+        let logged = events_when("waf", &path, |events| events.iter().any(|e| e["action"] == "deny")).await;
         let denied = logged.iter().filter(|e| e["action"] == "deny").count();
-        // In one second, or two.
-        assert!(denied == 1 && (6..=11).contains(&logged.len()), "{} events", logged.len());
+        // Five in each second that it took a part of.
+        let most = 5 * (started.elapsed().as_secs() as usize + 2) + 1;
+        assert!(denied == 1 && (6..=most).contains(&logged.len()), "{} events, {denied} denied", logged.len());
     }
 
     /// The UI makes an exception of the fields in the log. So each has to be a
@@ -5673,6 +5836,240 @@ mod tests {
         let denied = format!("deny {leak}");
         let below = "noticed 920350";
         assert_eq!(logged, [below, request, &passed, below, request, &passed, &denied]);
+    }
+
+    /// The limit was one for all, and what a quiet listener noticed got lost.
+    #[tokio::test]
+    async fn a_busy_listener_does_not_take_the_log_of_a_quiet_one() {
+        let path = events_path();
+        let rule = "SecRuleEngine On\nSecRule REQUEST_URI \"@contains odd\" \"id:920350,phase:1,pass,log,msg:'Odd'\"\n";
+        let profile = json!({"directives": rule});
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "busy",
+            "waf_profiles": {"busy": profile, "quiet": profile},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        for _ in 0..40 {
+            assert_eq!(agent.handle(&waf_req(http_request(), "busy", "/odd")).await.action, "allow");
+        }
+        assert_eq!(agent.handle(&waf_req(http_request(), "quiet", "/odd")).await.action, "allow");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let logged = events_of("waf", &path, 1).await;
+        let of = |name: &str| logged.iter().filter(|e| e["detail"]["profile"] == name).count();
+        assert_eq!(of("quiet"), 1);
+        // Two seconds' worth at most, if a new one began in between.
+        assert!((5..=10).contains(&of("busy")), "{}", of("busy"));
+    }
+
+    /// A denial that came before the body did not count for the limit of the
+    /// policy, so clients that attack with a body were never stopped.
+    #[tokio::test]
+    async fn an_early_denial_counts_for_the_limit() {
+        for key in ["src", "header"] {
+            let bundle: PolicyBundle = serde_json::from_value(json!({
+                "waf_default_profile": "shop",
+                "waf_profiles": {"shop": {
+                    "directives": "SecRequestBodyAccess On\n\
+                        SecRule REQUEST_HEADERS:x-tool \"@contains evil\" \"id:1,phase:1,deny,status:403\"\nSecRuleEngine On",
+                    "rate_limit": {"events": 2, "window_secs": 60, "key": key, "header": "x-api-key", "action": "block"},
+                }},
+            }))
+            .unwrap();
+            let agent = PolicyAgent::new(bundle, None).unwrap();
+            let visit = |tool: &str, who: &str| {
+                let mut req = waf_req(http_request(), "shop", "/");
+                req.headers.insert("x-tool".into(), vec![tool.to_string().into()]);
+                req.headers.insert("x-api-key".into(), vec![who.to_string().into()]);
+                req
+            };
+            for _ in 0..3 {
+                let mut attack = visit("evil", "one");
+                attack.body = b"a=1".to_vec().into();
+                let v = match agent.early_verdict(&attack).await {
+                    Some(v) => v,
+                    None => agent.handle(&attack).await,
+                };
+                assert_eq!(v.status, Some(403));
+            }
+            assert_eq!(agent.handle(&visit("none", "one")).await.status, Some(429), "{key}");
+            let other = if key == "src" { Some(429) } else { None };
+            assert_eq!(agent.handle(&visit("none", "two")).await.status, other, "{key}");
+        }
+    }
+
+    /// Whoever had solved the challenge was in the list with every request.
+    #[tokio::test]
+    async fn only_who_is_challenged_is_logged_as_that() {
+        let path = events_path();
+        let agent = ruled_agent(Some(valkey_with_a_solved_challenge().await), &path, json!({}));
+        for cookie in ["_cv=solved", "_cv=solved", "_cv=other"] {
+            let mut req = waf_req(http_request(), "on", "/challenge");
+            req.headers.insert("cookie".into(), vec![cookie.into()]);
+            agent.handle(&req).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(events_of("rules", &path, 1).await.len(), 1);
+    }
+
+    /// Visitors saw a challenge, and nothing said why.
+    #[tokio::test]
+    async fn the_challenge_of_a_waf_limit_is_logged() {
+        let path = events_path();
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "captcha": {"challenge_path": "/captcha"},
+            "waf_default_profile": "shop",
+            "waf_profiles": {"shop": {
+                "directives": "SecRule REQUEST_URI \"@contains evil\" \"id:1,phase:1,deny,status:403\"\nSecRuleEngine On",
+                "rate_limit": {"events": 1, "window_secs": 60, "key": "src", "action": "challenge"},
+            }},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        for _ in 0..2 {
+            agent.handle(&waf_req(http_request(), "shop", "/evil")).await;
+        }
+        assert_eq!(agent.handle(&waf_req(http_request(), "shop", "/")).await.status, Some(302));
+        let logged = events_of("ratelimit", &path, 1).await;
+        assert_eq!(logged[0]["action"], "challenge");
+    }
+
+    /// The Events tab filters by both.
+    #[tokio::test]
+    async fn waf_events_name_the_listener_and_what_was_done() {
+        let path = events_path();
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "listener_1",
+            "waf_profiles": {"listener_1": {"directives":
+                "SecRule REQUEST_URI \"@contains old\" \"id:1,phase:1,redirect:'https://example.com/new',status:302\"\nSecRuleEngine On"}},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        assert_eq!(agent.handle(&waf_req(http_request(), "listener_1", "/old")).await.action, "redirect");
+        assert_eq!(agent.handle(&waf_req(http_request(), "listener_9", "/")).await.status, Some(500));
+        let logged = events_of("waf", &path, 2).await;
+        assert_eq!((&logged[0]["action"], &logged[0]["detail"]["profile"]), (&json!("redirect"), &json!("listener_1")));
+        assert_eq!(logged[1]["detail"]["profile"], "listener_9");
+    }
+
+    /// A path that leads out of the site, for one. The proxy refuses it without
+    /// asking, and only its own page comes here. The log showed an attack
+    /// without a path or a host for each of them, and the visitor got a 403.
+    #[tokio::test]
+    async fn what_the_proxy_could_not_read_is_no_attack() {
+        let path = events_path();
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "shop",
+            "waf_profiles": {"shop": {"directives":
+                "SecRule &REQUEST_HEADERS:Host \"@eq 0\" \"id:920280,phase:1,deny,status:403,msg:'No host'\"\nSecRuleEngine On"}},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        let page = |uri: &str| {
+            let mut req = waf_req(http_request(), "shop", uri);
+            req.msg = "http-response".into();
+            req.fields.insert("status".into(), Value::Uint(400));
+            req.fields.insert("req-headers".into(), Value::Kvl(vec![]));
+            req
+        };
+        assert_eq!(agent.handle(&page("")).await.action, "allow");
+        // A page of the application is checked with its request.
+        assert_eq!(agent.handle(&page("/")).await.status, Some(403));
+        assert_eq!(events_of("waf", &path, 1).await.len(), 1);
+    }
+
+    /// The backend's signature for bodies that cannot be read. What the proxy
+    /// cut has no end, whoever sent it.
+    #[tokio::test]
+    async fn a_body_that_cannot_be_read_scores_unless_it_was_cut() {
+        let golden: serde_json::Value = serde_json::from_str(include_str!("../../shared/waf-policy-golden.json")).unwrap();
+        let lines = golden["cases"][0]["directives"].as_array().unwrap();
+        let own: Vec<&str> = lines.iter().filter_map(|l| l.as_str())
+            .skip_while(|l| !l.contains("REQBODY_ERROR")).take(2).collect();
+        assert_eq!(own.len(), 2);
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "shop",
+            "waf_profiles": {"shop": {"body_prefix": 16, "directives": format!(
+                "SecRequestBodyAccess On\n{}\n\
+                 SecRule TX:inbound_anomaly_score_pl1 \"@ge 5\" \"id:949110,phase:2,deny,status:403\"\nSecRuleEngine On", own.join("\n"))}},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        for (body, cut, status) in [
+            ("{\"a\": \"complete\"}", false, None),
+            ("/**/{\"a\": \"complete\"}", false, Some(403)),
+            ("{\"a\": \"not complete", false, Some(403)),
+            ("{\"a\": \"not complete", true, None),
+        ] {
+            let mut req = waf_req(http_request(), "shop", "/");
+            req.fields.insert("method".into(), Value::Str("POST".into()));
+            req.headers.insert("content-type".into(), vec!["application/json".into()]);
+            req.body = body.as_bytes().to_vec().into();
+            req.body_truncated = cut;
+            assert_eq!(agent.handle(&req).await.status, status, "{body} {cut}");
+        }
+    }
+
+    /// CRS 3 sets what "block" means for requests only. Without the backend's
+    /// lines for pages, each signature denied one by itself. Those that are not
+    /// from the CRS still do.
+    #[tokio::test]
+    async fn a_page_is_blocked_from_its_score_with_an_older_crs() {
+        let golden: serde_json::Value = serde_json::from_str(include_str!("../../shared/waf-policy-golden.json")).unwrap();
+        let lines: Vec<&str> = golden["cases"][0]["directives"].as_array().unwrap().iter().filter_map(|l| l.as_str()).collect();
+        let rules = lines.iter().position(|l| l.starts_with("Include") && l.contains("/rules/")).unwrap();
+        let defaults = |part: &[&str]| -> String {
+            part.iter().filter(|l| l.starts_with("SecDefaultAction")).map(|l| format!("{l}\n")).collect()
+        };
+        let (before, after) = (defaults(&lines[..rules]), defaults(&lines[rules..]));
+        assert!(!before.is_empty() && !after.is_empty());
+        let own = "SecRule RESPONSE_BODY \"@contains SQL\" \"id:7,phase:4,block\"";
+        for (limit, own, status) in [(4, "", Some(403)), (5, "", None), (5, own, Some(403))] {
+            let bundle: PolicyBundle = serde_json::from_value(json!({
+                "waf_default_profile": "shop",
+                "waf_profiles": {"shop": {"directives": format!(
+                    "SecResponseBodyAccess On\nSecResponseBodyMimeType text/html\n{before}\
+                     SecDefaultAction \"phase:1,log,auditlog,pass\"\nSecDefaultAction \"phase:2,log,auditlog,pass\"\n\
+                     SecRule RESPONSE_BODY \"@contains SQL syntax\" \"id:951100,phase:4,block,setvar:'tx.outbound=+4'\"\n\
+                     SecRule TX:outbound \"@ge {limit}\" \"id:959100,phase:4,deny,status:403\"\n{after}{own}\nSecRuleEngine On")}},
+            }))
+            .unwrap();
+            let agent = PolicyAgent::new(bundle, None).unwrap();
+            let mut page = waf_req(http_request(), "shop", "/");
+            page.msg = "http-response".into();
+            page.fields.insert("status".into(), Value::Uint(200));
+            page.fields.insert("content-type".into(), Value::Str("text/html".into()));
+            page.headers.insert("content-type".into(), vec!["text/html".into()]);
+            page.body = b"error in your SQL syntax".to_vec().into();
+            assert_eq!(agent.handle(&page).await.status, status, "{limit}");
+        }
+    }
+
+    /// With the engine On, the same upload is refused. Nothing announced it.
+    #[tokio::test]
+    async fn detection_logs_a_body_that_is_too_long_to_check() {
+        for (engine, action, logged_as, lines) in
+            [("On", "deny", "deny", 1), ("DetectionOnly", "allow", "pass", 1), ("Off", "allow", "", 0)]
+        {
+            let path = events_path();
+            let bundle: PolicyBundle = serde_json::from_value(json!({
+                "waf_default_profile": "shop",
+                "waf_profiles": {"shop": {"directives": format!("SecRequestBodyAccess On\nSecRuleEngine {engine}"), "body_prefix": 131_072}},
+            }))
+            .unwrap();
+            let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+            let mut upload = waf_req(http_request(), "shop", "/upload");
+            upload.body = b"a=1".to_vec().into();
+            upload.body_truncated = true;
+            assert_eq!(agent.handle(&upload).await.action, action, "{engine}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let logged = events_of("waf", &path, lines).await;
+            assert_eq!(logged.len(), lines, "{engine}");
+            for event in logged {
+                assert_eq!((&event["action"], &event["detail"]["noticed"]), (&json!(logged_as), &json!(false)));
+                assert_eq!(event["detail"]["reason"], "waf: request body truncated");
+            }
+        }
     }
 
     /// A virtual patch that only detects has rules that let through, and left

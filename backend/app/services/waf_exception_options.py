@@ -21,7 +21,7 @@ import json
 import logging
 import os
 import re
-from collections import deque
+from itertools import islice
 from typing import Any
 
 from sqlalchemy import func
@@ -151,12 +151,18 @@ def _rule_texts(db: Session) -> list[str]:
         active = get_active_crs_version(db)
         if active:
             rules_dir = os.path.join(_crs_dir(active), "rules")
-            texts.extend(_read_rule_files(rules_dir))
+            texts.extend(_read_files(sorted(glob.glob(os.path.join(rules_dir, "*.conf")))))
     except Exception:
         pass
 
-    # Downloaded remote rule sets (one .conf per WafRule name).
-    texts.extend(_read_rule_files(os.path.abspath(settings.CUSTOM_RULES_DIR)))
+    # Downloaded remote rule sets. The files of deleted policies can still be there.
+    try:
+        from .rule_set_downloader import rule_file
+
+        remote = db.query(WafRule).filter(WafRule.rule_set == "remote").order_by(WafRule.id)
+        texts.extend(_read_files([path for rule in remote if (path := rule_file(rule))]))
+    except Exception:
+        pass
 
     # Inline custom SecRules stored on each WafRule.
     try:
@@ -169,11 +175,9 @@ def _rule_texts(db: Session) -> list[str]:
     return texts
 
 
-def _read_rule_files(directory: str) -> list[str]:
+def _read_files(paths: list[str]) -> list[str]:
     texts: list[str] = []
-    if not os.path.isdir(directory):
-        return texts
-    for path in sorted(glob.glob(os.path.join(directory, "*.conf"))):
+    for path in paths:
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 texts.append(f.read(RULE_FILE_MAX_BYTES))
@@ -209,26 +213,41 @@ def _collect_within(text: str | None, variables: dict[tuple[str, str], None]) ->
             variables[(zone, key)] = None
 
 
-def _scan_log_tail() -> tuple[set, set, set, dict[tuple[str, str], None]]:
+def _collect_logged(obj: dict[str, Any], ids: set, msgs: dict, variables: dict[tuple[str, str], None]) -> None:
+    """What the agent writes for each signature."""
+    detail = obj.get("detail")
+    rules = detail.get("rules") if isinstance(detail, dict) else None
+    for rule in rules if isinstance(rules, list) else []:
+        if not isinstance(rule, dict) or not (rid := str(rule.get("rule_id") or "")):
+            continue
+        ids.add(rid)
+        if msg := rule.get("msg"):
+            msgs[str(msg)] = rid
+        zone, _, key = str(rule.get("target") or "").partition(":")
+        if zone:
+            variables[(zone, key)] = None
+
+
+def _scan_log_tail() -> tuple[set, set, dict[str, str | None], dict[tuple[str, str], None]]:
     """Best-effort extraction of ids/tags/msgs/variable targets from the raw log."""
+    from .waf_metrics import event_module, latest_lines
+
     ids: set = set()
     tags: set = set()
-    msgs: set = set()
+    msgs: dict[str, str | None] = {}
     variables: dict[tuple[str, str], None] = {}
 
-    path = settings.POLICY_AGENT_LOG_PATH
-    if not os.path.exists(path):
-        return ids, tags, msgs, variables
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            lines = deque(f, maxlen=LOG_SCAN_LINES)
+        # The other protections write to it as well.
+        every = islice(latest_lines(), 10 * LOG_SCAN_LINES)
+        lines = list(islice((line for line in every if event_module(line) == "waf"), LOG_SCAN_LINES))
     except OSError:
         return ids, tags, msgs, variables
 
     for line in lines:
         ids.update(_LOG_ID_RE.findall(line))
         tags.update(_LOG_TAG_RE.findall(line))
-        msgs.update(_LOG_MSG_RE.findall(line))
+        msgs.update(dict.fromkeys(_LOG_MSG_RE.findall(line)))
         for data_field in _LOG_DATA_RE.findall(line):
             _collect_within(data_field, variables)
 
@@ -241,6 +260,9 @@ def _scan_log_tail() -> tuple[set, set, set, dict[tuple[str, str], None]]:
             continue
         if not isinstance(obj, dict):
             continue
+        if "module" in obj:
+            _collect_logged(obj, ids, msgs, variables)
+            continue
         for match in _iter_match_objects(obj):
             for t in match.get("tags") or []:
                 if t:
@@ -250,7 +272,7 @@ def _scan_log_tail() -> tuple[set, set, set, dict[tuple[str, str], None]]:
                 ids.add(str(rid))
             msg = match.get("msg") or match.get("message")
             if isinstance(msg, str) and msg:
-                msgs.add(msg)
+                msgs.setdefault(msg, None)
             data_field = match.get("data")
             if isinstance(data_field, str):
                 _collect_within(data_field, variables)
@@ -318,8 +340,10 @@ def get_exception_options(db: Session) -> dict[str, Any]:
     for rid in log_ids:
         add_rule(rid)
     tags.update(log_tags)
-    for msg in log_msgs:
-        add_msg(msg)
+    for msg, rid in log_msgs.items():
+        add_msg(msg, rule_id=rid)
+        if rid:
+            add_rule(rid, msg=msg)
     variables.update(log_vars)
 
     # --- Values already used by configured exceptions ---

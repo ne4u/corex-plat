@@ -1481,6 +1481,7 @@
     "updateWaits": "Instalado. Surtirá efecto la próxima vez que se aplique la configuración, porque hay otros cambios sin aplicar.",
     "updateFailed": "No se pudieron descargar las firmas.",
     "imported": "Políticas añadidas: {{policies}}. Excepciones añadidas: {{exceptions}}.",
+    "importedIdle": "El archivo es de una versión anterior. Se omitieron los límites y condiciones que allí no hacían nada, porque ahora quitarían protección: {{names}}.",
     "notJson": "Este archivo no es una exportación JSON.",
     "modes": {
       "detect": "Solo detectar",
@@ -1540,6 +1541,7 @@
       "onlyPath": "Solo rutas que empiezan por {{path}}",
       "onlyTypes": "Solo los cuerpos de los tipos de contenido {{types}}",
       "onlyAdds": "Decide: {{names}}. Esta política solo añade sus firmas y excepciones.",
+      "limitApplies": "Su límite para clientes que chocan una y otra vez con el WAF sí se aplica, porque ninguna política anterior tiene uno.",
       "plusOwn": "más firmas propias",
       "download": "Descargar de nuevo las firmas",
       "downloaded": "Descargadas: {{time}}",
@@ -1555,6 +1557,7 @@
       "noSignatures": "No tiene firmas, así que no comprueba nada.",
       "remoteFailed": "La última descarga de sus firmas falló:",
       "remoteMissing": "Sus firmas aún no se han descargado, así que no comprueba nada.",
+      "badSignature": "Una de sus firmas no hace nada.",
       "noRedirect": "No hay ninguna dirección a la que redirigir, así que las solicitudes se rechazan.",
       "badPath": "Su ruta no se puede usar, así que comprueba todas las rutas.",
       "badTypes": "Sus tipos de contenido no se pueden usar, así que comprueba todos los cuerpos.",
@@ -1890,6 +1893,7 @@
         "change": "Introduzca la nueva acción.",
         "everything": "Esto desactivaría todo el WAF. Elija firmas o solicitudes, o ponga la política en «Desactivado».",
         "path": "Introduzca una ruta que empiece por /.",
+        "oddPath": "El WAF no puede comparar esta ruta porque contiene un carácter especial, como un salto de línea, una «\\» o un espacio al final. Elija otras solicitudes, por ejemplo por la dirección del visitante.",
         "value": "Indique para qué solicitudes vale.",
         "sure": "Esta excepción es muy amplia. Acótela más o confirme abajo que pueden pasar ataques."
       }

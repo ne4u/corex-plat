@@ -238,11 +238,14 @@ class DockerRuntime(RuntimeBackend):
         """Locate the policy-agent container by compose service label or name."""
         name = _agent_container_name()
         try:
-            for container in client.containers.list(all=True):
-                labels = container.labels or {}
-                if labels.get("com.docker.compose.service") == "policy-agent":
-                    return container
-                if container.name == name or "policy-agent" in container.name:
+            containers = client.containers.list(all=True)
+            # With a second one, both have it in their name.
+            for is_it in (
+                lambda c: c.name == name,
+                lambda c: (c.labels or {}).get("com.docker.compose.service") == "policy-agent",
+                lambda c: "policy-agent" in c.name,
+            ):
+                if container := next(filter(is_it, containers), None):
                     return container
         except Exception as exc:
             logger.warning("Could not list containers: %s", exc)

@@ -5,7 +5,7 @@ import { useDateTime } from '../../contexts/DateTimeContext'
 import useLoad from '../../hooks/useLoad'
 import useWafWords, { CATEGORIES } from '../../hooks/useWafWords'
 import {
-  BLANK_EXCEPTION, canName, CRS_TAG, eventsCovered, ExceptionFields, hasNames, Kind, kindOf, onlyScores, PARTS, pathOf, readEvents, Selected, selectedBy, selectorsOf, SignatureOptions,
+  BLANK_EXCEPTION, canCompare, canName, CRS_TAG, eventsCovered, ExceptionFields, hasNames, Kind, kindOf, onlyScores, PARTS, pathOf, readEvents, Selected, selectedBy, selectorsOf, SignatureOptions,
   splitList, takesScores, Target, targetFields, targetsOf, WafData, WafEvent, Where, whereOf, widthOf,
 } from '../../lib/waf'
 import { waf, wafExceptions } from '../../services/api'
@@ -71,6 +71,23 @@ const toForm = (ex: ExceptionFields): Form => {
   }
 }
 
+/** What each part of an exception is made from in the form. */
+const MADE_FROM: [(keyof ExceptionFields)[], (keyof Form)[]][] = [
+  [['rule_id', 'rule_tag', 'rule_msg'], ['kind', 'selected', 'ids', 'tags']],
+  [['zone', 'variable'], ['kind', 'targets']],
+  [['matcher', 'value'], ['kind', 'matcher', 'content']],
+  [['update_action', 'update_target'], ['kind', 'change']],
+  [['condition_variable', 'condition_operator', 'condition_value'], ['kind', 'where', 'variable', 'operator', 'value']],
+]
+/** An old one can do nothing for a reason that the form does not show. It must not
+ *  start to let requests through because somebody gave it another name. */
+const keepUntouched = (fields: ExceptionFields, row: ExceptionFields, touched: Set<keyof Form>): ExceptionFields => {
+  const kept = MADE_FROM.filter(([, from]) => !from.some((key) => touched.has(key))).flatMap(([parts]) => parts)
+  // "comment" is saved as "remove", which takes more than IDs.
+  const same = row.action === 'comment' ? kept.filter((part) => !part.startsWith('rule_')) : kept
+  return { ...fields, ...Object.fromEntries(same.map((part) => [part, row[part]])) }
+}
+
 const toFields = (form: Form, row: ExceptionFields): ExceptionFields => {
   const { kind, selected, where } = form
   const always = where === 'always' || kind === 'change'
@@ -94,7 +111,9 @@ const toFields = (form: Form, row: ExceptionFields): ExceptionFields => {
     update_target: kind === 'change' ? row.update_target : null,
     condition_variable: always ? null : where === 'other' ? form.variable.trim() : kept ?? VARIABLE[where]!,
     condition_operator: where === 'address' ? 'ipMatch' : where === 'host' || where === 'method' ? 'equals' : form.operator,
-    condition_value: always ? null : where === 'address' ? splitList(form.value).join(',') : where === 'host' ? form.value.trim().toLowerCase() : form.value.trim(),
+    // As it is for a path: "/a " is another one than "/a".
+    condition_value: always ? null : where === 'path' ? form.value : where === 'address' ? splitList(form.value).join(',')
+      : where === 'host' ? form.value.trim().toLowerCase() : where === 'method' ? form.value.trim().toUpperCase() : form.value.trim(),
   }
 }
 
@@ -119,12 +138,14 @@ export default function ExceptionDialog({ data, exception, event, isNew, onSave,
   const { data: events } = useLoad(loadEvents)
   const [form, setForm] = useState(() => toForm(row))
   const [sure, setSure] = useState(false)
+  const [touched, setTouched] = useState<Set<keyof Form>>(new Set())
   const set = (change: Partial<Form>) => {
     setForm((now) => ({ ...now, ...change }))
+    setTouched((now) => new Set([...now, ...(Object.keys(change) as (keyof Form)[])]))
     setSure(false)
   }
   const { kind, selected, where } = form
-  const fields = toFields(form, row)
+  const fields = isNew ? toFields(form, row) : keepUntouched(toFields(form, row), row, touched)
   const width = widthOf(fields)
 
   /** Why it cannot be saved yet. The rest is up to the server. */
@@ -138,6 +159,7 @@ export default function ExceptionDialog({ data, exception, event, isNew, onSave,
     if (kind === 'off' && selected === 'all' && where === 'always') return t('pages:waf.exceptionDialog.errors.everything')
     if (fields.condition_variable !== null && !fields.condition_value) return t(`pages:waf.exceptionDialog.errors.${where === 'path' ? 'path' : 'value'}`)
     if (where === 'path' && kind !== 'change' && !fields.condition_value?.startsWith('/')) return t('pages:waf.exceptionDialog.errors.path')
+    if (where === 'path' && kind !== 'change' && !canCompare(form.value, form.operator)) return t('pages:waf.exceptionDialog.errors.oddPath')
     return ''
   }
 

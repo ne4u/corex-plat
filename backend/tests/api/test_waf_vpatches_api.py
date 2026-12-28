@@ -80,6 +80,18 @@ def test_bulk_enable_critical_in_detect_mode(client):
             assert p["enabled"] and p["mode"] == "detect"
 
 
+def test_bulk_can_leave_alone_what_is_on(client):
+    """Turning all on to detect made those that blocked only detect."""
+    critical = [p for p in vpatch.load_packs() if p.severity == "critical"]
+    assert client.put(f"{BASE}/{critical[0].id}", json={"enabled": True, "mode": "block"}).status_code == 200
+    res = client.post(f"{BASE}/bulk", json={
+        "severities": ["critical"], "enabled": True, "mode": "detect", "only_off": True,
+    }).json()
+    assert set(res["updated"]) == {p.id for p in critical[1:]}
+    modes = {p["id"]: p["mode"] for p in res["packs"] if p["enabled"]}
+    assert modes == {critical[0].id: "block", **{p.id: "detect" for p in critical[1:]}}
+
+
 def test_bulk_requires_a_change(client):
     assert client.post(f"{BASE}/bulk", json={"severities": ["critical"]}).status_code == 400
 

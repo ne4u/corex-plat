@@ -597,6 +597,9 @@ AWAITING_PROVIDER_SUPPORT_TABLES: dict[str, str] = {
     "logic_logins": "Business logic: application logins",
     "dns_accounts": "DNS: reusable provider accounts (encrypted credentials)",
 }
+# Without these, an exception would be for more requests than it is, or do
+# something else. So one that has them is left out as a whole.
+WAF_EXCEPTION_NARROWS = ("condition_variable", "condition_operator", "condition_value", "update_action", "update_target")
 AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
     "api_armor_auth_policy": {"jwt_cookie"},
     "certificate": {"extra_domains", "dns_account_id"},
@@ -645,8 +648,8 @@ AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
         "token_ttl",
     },
     "security_rule": {"challenge_mode"},
-    "waf_rule": {"allow_large_bodies", "priority"},
-    "waf_exception": {"priority"},
+    "waf_rule": {"allow_large_bodies", "content_types", "priority", "sec_rules"},
+    "waf_exception": {"priority", *WAF_EXCEPTION_NARROWS},
     "mcp_identity": {
         "max_delegation_depth",
         "scopes",
@@ -1007,6 +1010,11 @@ def _build_attributes(
 
 
 # ─── Module Container ───────────────────────────────────────────────────────
+
+
+def _is_narrowed(ex: WafException) -> bool:
+    # The operator has a default, so it says nothing by itself.
+    return any((getattr(ex, col) or "").strip() for col in WAF_EXCEPTION_NARROWS if col != "condition_operator")
 
 
 class Module:
@@ -1439,7 +1447,10 @@ class TerraformExporter:
         return lines
 
     def _query_all(self, model_cls) -> list:
-        return self.db.query(model_cls).order_by(model_cls.id).all()
+        rows = self.db.query(model_cls).order_by(model_cls.id).all()
+        if model_cls is WafException:
+            return [ex for ex in rows if not _is_narrowed(ex)]
+        return rows
 
     def _exported_feeds(self) -> list:
         """Dynamic feeds the provider can recreate.
@@ -5406,8 +5417,7 @@ override.tf.json
 # *.real.key
 """
 
-    @staticmethod
-    def _unsupported_readme_section() -> str:
+    def _unsupported_readme_section(self) -> str:
         """README section naming configuration the provider can't express yet."""
         lines = [
             "",
@@ -5420,6 +5430,15 @@ override.tf.json
         lines += [f"- {desc} (`{table}`)" for table, desc in sorted(AWAITING_PROVIDER_SUPPORT_TABLES.items())]
         for resource_type, cols in sorted(AWAITING_PROVIDER_SUPPORT_COLUMNS.items()):
             lines.append(f"- `corex_{resource_type}`: {', '.join(f'`{c}`' for c in sorted(cols))}")
+        narrowed = [ex for ex in self.db.query(WafException).order_by(WafException.id) if _is_narrowed(ex)]
+        if narrowed:
+            lines += [
+                "",
+                "These WAF exceptions are not included either. They have a condition or change what a",
+                "signature does, and without that they would let more requests through:",
+                "",
+                *(f"- {' '.join(ex.name.split())}" for ex in narrowed),
+            ]
         return "\n".join(lines) + "\n"
 
     def _generate_readme(self, modules: dict[str, Module]) -> str:

@@ -38,6 +38,10 @@ export interface Pack {
   tests?: { name: string; expect: 'block' | 'pass'; method: string; uri: string }[]
 }
 
+/** What the IDs of a patch start with, to find the events of all of them: each patch has its own ten. */
+const commonStart = (ids: number[]) =>
+  ids.map(String).reduce((start, id) => start.slice(0, [...start].findIndex((c, i) => c !== id[i]) >>> 0))
+
 interface PackList {
   packs: Pack[]
   rule_id_range: [number, number]
@@ -94,7 +98,7 @@ export default function VirtualPatchesTab({ data: site }: { data: Pick<WafData, 
           icon={ShieldCheck}
           disabled={busy || !data}
           onClick={() => window.confirm(t('pages:waf.vpatches.bulkConfirm')) && void run(t('pages:waf.vpatches.title'), async () => {
-            await waf.vpatches.bulk({ severities: ['critical'], enabled: true, mode: 'detect' })
+            await waf.vpatches.bulk({ severities: ['critical'], enabled: true, mode: 'detect', only_off: true })
             await changed()
           })}
         >
@@ -157,7 +161,7 @@ export default function VirtualPatchesTab({ data: site }: { data: Pick<WafData, 
                     </select>
                   </td>
                   <td className="py-2.5 pe-4 tabular-nums">
-                    {p.hits_24h > 0 ? <Link to={`/waf?tab=events&module=waf&search=${p.rule_ids.length === 1 ? p.rule_ids[0] : encodeURIComponent(p.cves[0] ?? '')}`} className={LINK}>{p.hits_24h}</Link> : 0}
+                    {p.hits_24h > 0 ? <Link to={`/waf?tab=events&module=waf&search=${commonStart(p.rule_ids)}`} className={LINK}>{p.hits_24h}</Link> : 0}
                   </td>
                   <td className="py-2.5 pe-4"><IconButton icon={Eye} aria-label={t('common:actions.details')} onClick={() => setDetail(p.id)} /></td>
                 </tr>

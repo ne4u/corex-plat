@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -45,6 +47,16 @@ def get_active_crs_version(db: Session) -> str | None:
     """Return the currently active CRS version, or None if none is installed."""
     val = get_setting(db, "crs_active_version")
     return val if val else None
+
+
+def crs_setup(db: Session) -> str | None:
+    """The settings that the CRS in use comes with, or None if it is not there."""
+    version = get_active_crs_version(db)
+    try:
+        with open(os.path.join(_crs_dir(version), "crs-setup.conf.example"), encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except (OSError, TypeError):
+        return None
 
 
 def get_pinned_crs_version(db: Session) -> str | None:
@@ -117,6 +129,20 @@ def _extract_zip(zip_bytes: bytes, dest_dir: str) -> str:
     return dest_dir
 
 
+def _crs_problem(path: str) -> str | None:
+    """Why a folder does not have the CRS in it. The engine takes one without
+    rules, too, and then finds no attacks."""
+    if not os.path.isfile(os.path.join(path, "crs-setup.conf.example")):
+        return "crs-setup.conf.example is missing"
+    rules = os.path.join(path, "rules")
+    names = [n for n in os.listdir(rules) if n.endswith(".conf")] if os.path.isdir(rules) else []
+    # Those that set the scores up, and block because of them.
+    for part in ("REQUEST-901-", "REQUEST-949-"):
+        if not any(n.startswith(part) for n in names):
+            return f"rules/{part}*.conf is missing"
+    return None
+
+
 def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
     """Download and extract the CRS rules. Returns a result dict.
 
@@ -124,7 +150,7 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
     1. Resolve the version (pinned or latest)
     2. Download the minimal ZIP
     3. Compute SHA256 of the ZIP
-    4. Extract to data/crs/{version}/
+    4. Extract it, check it, and only then put it into data/crs/{version}/
     5. Save a CRS snapshot to the settings table
     6. Set the active version to the new version
     7. Apply it, unless other changes are not applied yet
@@ -148,54 +174,111 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
     file_hash = hashlib.sha256(zip_bytes).hexdigest()
 
     dest = _crs_dir(dir_version)
-    if os.path.exists(dest):
-        shutil.rmtree(dest)
-    os.makedirs(dest, exist_ok=True)
-
+    # This can be the version in use. Folders with a dot are not sent to other nodes.
+    os.makedirs(settings.CRS_DIR, exist_ok=True)
+    work = tempfile.mkdtemp(prefix=".new-", dir=os.path.abspath(settings.CRS_DIR))
     try:
-        _extract_zip(zip_bytes, dest)
-    except Exception as exc:
-        return {"ok": False, "version": version, "file_hash": file_hash, "error": f"Extraction failed: {exc}"}
+        # The agent can run as another user.
+        os.chmod(work, 0o755)
+        new = os.path.join(work, "new")
+        os.mkdir(new)
+        try:
+            _extract_zip(zip_bytes, new)
+            problem = _crs_problem(new)
+        except Exception as exc:
+            problem = str(exc)
+        if problem:
+            return {"ok": False, "version": version, "file_hash": file_hash, "error": f"Extraction failed: {problem}"}
+        return _install(db, version, file_hash, work, created_by)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _install(db: Session, version: str, file_hash: str, work: str, created_by: str | None) -> dict[str, Any]:
+    """Put the files in ``work``/new in place, and use them."""
+    dir_version = version.lstrip("v")
+    dest, new, old = _crs_dir(dir_version), os.path.join(work, "new"), os.path.join(work, "old")
 
     # Stock CRS uses PCRE-isms the Rust rule engine (zentinel-modsec)
     # rejects: literal `{` outside counted repetitions and `\<punct>`
     # escapes inside character classes. Normalize the extracted rules so
     # every @rx pattern parses — the rewrites are PCRE-identical too.
     try:
-        rx_subs = normalize_rx_tree(dest)
+        rx_subs = normalize_rx_tree(new)
         if rx_subs:
             logger.info("normalized %d @rx pattern(s) for the Rust rule engine in %s", rx_subs, dest)
     except Exception as exc:
         logger.warning("rx normalization skipped for %s: %s", dest, exc)
 
-    snapshot_id = _next_snapshot_id(db)
-    snapshot_data = {
-        "id": snapshot_id,
-        "version": version,
-        "dir_version": dir_version,
-        "file_hash": file_hash,
-        "file_path": dest,
-        "created_at": _utcnow().replace(tzinfo=None).isoformat(),
-        "created_by": created_by,
-    }
-    set_setting(db, f"crs_snapshot_{snapshot_id}", json.dumps(snapshot_data))
+    placed, key = False, ""
 
-    _prune_crs_snapshots(db)
+    def put_back() -> None:
+        """What was there before, and nothing of this version. Once is enough."""
+        nonlocal placed, key
+        if placed:
+            placed = False
+            shutil.rmtree(dest, ignore_errors=True)
+        if os.path.exists(old):
+            os.rename(old, dest)
+        if key:
+            db.query(Setting).filter(Setting.key == key).delete()
+            db.commit()
+            key = ""
 
-    applied, refusal = _activate(db, dir_version, created_by)
+    try:
+        if os.path.exists(dest):
+            os.rename(dest, old)
+        os.rename(new, dest)
+        placed = True
+
+        snapshot_id = _next_snapshot_id(db)
+        snapshot_data = {
+            "id": snapshot_id,
+            "version": version,
+            "dir_version": dir_version,
+            "file_hash": file_hash,
+            "file_path": dest,
+            "created_at": _utcnow().replace(tzinfo=None).isoformat(),
+            "created_by": created_by,
+        }
+        key = f"crs_snapshot_{snapshot_id}"
+        set_setting(db, key, json.dumps(snapshot_data))
+    except Exception:
+        # The caller deletes what is not in place.
+        db.rollback()
+        put_back()
+        raise
+    applied, refusal = _activate(db, dir_version, created_by, put_back)
+    if not refusal:
+        _prune_crs_snapshots(db)
     return {"ok": not refusal, "version": version, "file_hash": file_hash, "applied": applied, "error": refusal}
 
 
-def _activate(db: Session, dir_version: str, created_by: str | None) -> tuple[bool, str | None]:
+def _activate(
+    db: Session, dir_version: str, created_by: str | None, put_back: Callable[[], None] = lambda: None
+) -> tuple[bool, str | None]:
     """→ (does it run already, why it was rejected)"""
     from .config import apply_unless_pending, has_unapplied_changes
 
-    previous = get_active_crs_version(db) or ""
-    pending = has_unapplied_changes(db)
-    set_setting(db, "crs_active_version", dir_version)
-    return apply_unless_pending(
-        db, pending, lambda: set_setting(db, "crs_active_version", previous),
-        created_by=created_by, comment=f"Auto-apply: CRS {dir_version}")
+    previous = dir_version
+
+    def undo() -> None:
+        # The files last: they have to stay for as long as this version is the active one.
+        if previous != dir_version:
+            set_setting(db, "crs_active_version", previous)
+        put_back()
+
+    try:
+        pending = has_unapplied_changes(db)
+        previous = get_active_crs_version(db) or ""
+        set_setting(db, "crs_active_version", dir_version)
+        return apply_unless_pending(
+            db, pending, undo,
+            created_by=created_by, comment=f"Auto-apply: CRS {dir_version}")
+    except Exception:
+        db.rollback()
+        undo()
+        raise
 
 
 def list_crs_snapshots(db: Session) -> list[dict[str, Any]]:
@@ -320,7 +403,7 @@ def get_crs_status(db: Session) -> dict[str, Any]:
 
     if active:
         dest = _crs_dir(active)
-        files_exist = os.path.exists(dest)
+        files_exist = os.path.exists(dest) and _crs_problem(dest) is None
         return {
             "mode": "filesystem",
             "active_version": active,

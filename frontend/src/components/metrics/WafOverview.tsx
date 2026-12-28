@@ -36,7 +36,8 @@ export interface WafSummary {
   end: string
   step: number
   kpis: WafKpis
-  previous_kpis: WafKpis
+  /** Not if the events of that time are deleted already. */
+  previous_kpis: WafKpis | null
   timeline: { time: string; blocked: number; detected: number }[]
   categories: { key: string; count: number }[]
   severity: { key: string; count: number }[]
@@ -339,7 +340,7 @@ export default function WafOverview({
     )
   }
   if (!summary) return null
-  if (summary.kpis.flagged === 0 && summary.previous_kpis.flagged === 0) {
+  if (summary.kpis.flagged === 0 && !summary.previous_kpis?.flagged) {
     return (
       <div className="rounded-lg border border-border bg-card shadow-sm p-4">
         <div className="flex items-center gap-2 mb-2">
@@ -369,7 +370,7 @@ export default function WafOverview({
               <p className="text-xl font-semibold tabular-nums" data-testid={`waf-kpi-${kpi.key}`}>
                 {kpi.points ? `${value}%` : value.toLocaleString()}
               </p>
-              <Trend current={value} previous={summary.previous_kpis[kpi.key]} points={kpi.points} rangeLabel={rangeLabel} />
+              {summary.previous_kpis && <Trend current={value} previous={summary.previous_kpis[kpi.key]} points={kpi.points} rangeLabel={rangeLabel} />}
             </div>
           )
         })}

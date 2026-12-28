@@ -1481,6 +1481,7 @@
     "updateWaits": "Installato. Avrà effetto alla prossima applicazione, perché ci sono altre modifiche non ancora applicate.",
     "updateFailed": "Impossibile scaricare le firme.",
     "imported": "Policy aggiunte: {{policies}}. Eccezioni aggiunte: {{exceptions}}.",
+    "importedIdle": "Il file proviene da una versione precedente. Limiti e condizioni che lì non avevano effetto sono stati omessi, altrimenti ora toglierebbero protezione: {{names}}.",
     "notJson": "Questo file non è un'esportazione JSON.",
     "modes": {
       "detect": "Solo rilevamento",
@@ -1540,6 +1541,7 @@
       "onlyPath": "Solo i percorsi che iniziano con {{path}}",
       "onlyTypes": "Solo il corpo dei tipi di contenuto {{types}}",
       "onlyAdds": "Policy che decide: {{names}}. Questa aggiunge soltanto le sue firme ed eccezioni.",
+      "limitApplies": "Il suo limite per i client fermati di continuo dal WAF vale comunque, perché nessuna policy prima di essa ne ha uno.",
       "plusOwn": "+ firme personalizzate",
       "download": "Scarica di nuovo le firme",
       "downloaded": "Scaricate: {{time}}",
@@ -1555,6 +1557,7 @@
       "noSignatures": "Non ha firme, quindi non controlla nulla.",
       "remoteFailed": "L'ultimo download delle sue firme non è riuscito:",
       "remoteMissing": "Le sue firme non sono ancora state scaricate, quindi non controlla nulla.",
+      "badSignature": "Una delle sue firme non fa nulla.",
       "noRedirect": "Manca l'indirizzo a cui reindirizzare, quindi le richieste vengono rifiutate.",
       "badPath": "Il suo percorso non è utilizzabile, quindi controlla tutti i percorsi.",
       "badTypes": "I suoi tipi di contenuto non sono utilizzabili, quindi controlla tutti i corpi.",
@@ -1890,6 +1893,7 @@
         "change": "Inserisca la nuova azione.",
         "everything": "Questo disattiverebbe l'intero WAF. Scelga firme o richieste, oppure imposti la policy su “Disattivato”.",
         "path": "Inserisca un percorso che inizia con /.",
+        "oddPath": "Il WAF non può confrontare questo percorso perché contiene un carattere speciale, come un a capo, una “\\” o uno spazio alla fine. Scegli altre richieste, ad esempio in base all’indirizzo del visitatore.",
         "value": "Indichi per quali richieste vale.",
         "sure": "Questa eccezione è molto ampia. La restringa oppure confermi qui sotto che possono passare attacchi."
       }

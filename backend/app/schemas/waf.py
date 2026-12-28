@@ -164,6 +164,9 @@ class WafRuleResponse(_WafRuleFields):
 
     model_config = ConfigDict(from_attributes=True)
 
+    # Why one of its own or downloaded signatures does nothing.
+    signature_problem: str | None = None
+
 
 class WafRuleReorder(BaseModel):
     ordered_ids: list[int]
@@ -210,9 +213,9 @@ class WafExceptionResponse(_WafExceptionFields):
     @property
     def problem(self) -> str | None:
         """Why one from before there were checks does nothing, or not what it says."""
-        from ..services.waf_directives import exception_problem
+        from ..services.waf_directives import saved_exception_problem
 
-        return exception_problem(self)
+        return saved_exception_problem(self)
 
 
 class WafExceptionReorder(BaseModel):
@@ -298,6 +301,8 @@ class VpatchBulkRequest(BaseModel):
     pack_ids: list[str] | None = Field(default=None, max_length=500)
     severities: list[VpatchSeverity] | None = None
     only_new: bool = False
+    # Leave those that are on as they are: one that blocks goes on blocking.
+    only_off: bool = False
     enabled: bool | None = None
     mode: VpatchMode | None = None
 

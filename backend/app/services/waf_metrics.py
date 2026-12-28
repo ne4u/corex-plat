@@ -4,9 +4,11 @@ import os
 import re
 import threading
 import time
+from collections import defaultdict
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from typing import Any, BinaryIO
 
 import geoip2.database
@@ -149,6 +151,9 @@ def _extract_from_match(match: dict[str, Any], time: Any = None, level: Any = No
         "unique_id": _stringify(match.get("unique_id")),
         "host": _stringify(match.get("host")),
     }
+    # For all requests of one program, whatever address and name it uses.
+    if ja4 := match.get("ja4"):
+        parsed["ja4"] = _stringify(ja4)
     # The policy agent writes one line per request, with the rules behind it.
     detail = match.get("detail")
     profile = detail.get("profile") if isinstance(detail, dict) else None
@@ -246,6 +251,14 @@ def _rotated_path() -> str:
     return settings.POLICY_AGENT_LOG_PATH + ".1"
 
 
+def _kept_path() -> str:
+    """Not one that Vector reads, or it would send these events twice."""
+    return settings.POLICY_AGENT_LOG_PATH + ".blocked"
+
+
+_KEPT_PER_LISTENER = 500
+
+
 def _backwards(f: BinaryIO, block: int = 1 << 16) -> Iterator[str]:
     """The lines of a file, the last first, without all of it in memory."""
     rest = b""
@@ -259,14 +272,61 @@ def _backwards(f: BinaryIO, block: int = 1 << 16) -> Iterator[str]:
 
 
 def latest_lines() -> Iterator[str]:
-    """The lines of the log, the latest first, then those from before it was rotated."""
-    last = None
-    for path in (settings.POLICY_AGENT_LOG_PATH, _rotated_path()):
-        with suppress(FileNotFoundError), open(path, "rb") as f:
-            # Rotated in between: this is the file that was just read.
-            if (inode := os.fstat(f.fileno()).st_ino) != last:
-                last = inode
-                yield from _backwards(f)
+    """The lines of the log, the latest first, then those from before it was rotated,
+    then what was blocked before that."""
+    with ExitStack() as opened:
+        files: dict[int, BinaryIO] = {}
+        # All at once, as the log can be rotated while they are read.
+        for path in (settings.POLICY_AGENT_LOG_PATH, _rotated_path(), _kept_path()):
+            with suppress(FileNotFoundError):
+                f = opened.enter_context(open(path, "rb"))
+                files.setdefault(os.fstat(f.fileno()).st_ino, f)
+        for f in files.values():
+            yield from _backwards(f)
+
+
+def event_module(line: str) -> str:
+    found = re.search(r'"module":\s*"(\w+)"', line)
+    # Agents that were only a WAF did not say so.
+    return found[1] if found else "waf"
+
+
+def _kept_as(line: str) -> tuple[str, int | None] | None:
+    """Whose event it is, if it is one to keep: blocked, or it would have been."""
+    module = event_module(line)
+    parsed = _parse_line(line)
+    if not parsed or parsed.get("action") in (None, "unknown") or _captured_at(parsed.get("time")) is None:
+        return None
+    if parsed["action"] not in _BLOCKING_ACTIONS and (module != "waf" or parsed.get("noticed")):
+        return None
+    return module, parsed.get("listener_id")
+
+
+def _keep_blocked() -> None:
+    """Save the blocked events of the rotated file, which is about to be replaced.
+
+    Hits below the score limit and bans can be many a second. An exception is
+    made from what was blocked, maybe days ago, so they must not push that out.
+    """
+    # Each listener has its own, for the same reason. The lines with their place.
+    latest: defaultdict[tuple[str, int | None], dict[str, int]] = defaultdict(dict)
+    place = count()
+    for path in (_kept_path(), _rotated_path()):
+        with suppress(FileNotFoundError), open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.rstrip("\n")
+                if whose := _kept_as(line):
+                    lines = latest[whose]
+                    # There already if this was interrupted before.
+                    lines.pop(line, None)
+                    lines[line] = next(place)
+                    if len(lines) > _KEPT_PER_LISTENER:
+                        del lines[next(iter(lines))]
+    new = _kept_path() + ".new"
+    with open(new, "w", encoding="utf-8") as f:
+        both = {line: at for lines in latest.values() for line, at in lines.items()}
+        f.writelines(line + "\n" for line in sorted(both, key=both.__getitem__))
+    os.replace(new, _kept_path())
 
 
 def _read_offsets() -> dict:
@@ -293,9 +353,9 @@ def _signal_agent_reopen() -> bool:
         return False
 
 
-def _captured_at(value: Any) -> datetime:
+def _captured_at(value: Any) -> datetime | None:
     """When it happened, as a line may wait in the log while the database is down.
-    The present if the time of the line makes no sense."""
+    The present if the time of the line makes no sense. None if it is too old to keep."""
     now = datetime.now(UTC).replace(tzinfo=None)
     try:
         value = float(value)
@@ -305,7 +365,10 @@ def _captured_at(value: Any) -> datetime:
         time = agent_events._ts(value)
     except OverflowError, ValueError, OSError:
         return now
-    return time if now - timedelta(days=settings.WAF_METRICS_RETENTION_DAYS) < time < now else now
+    # Before there were agents: a clock that is not set.
+    if time.year < 2020:
+        return now
+    return None if time < now - timedelta(days=settings.WAF_METRICS_RETENTION_DAYS) else min(time, now)
 
 
 def _rows(line: str, reader: geoip2.database.Reader | None) -> list[Any] | None:
@@ -318,13 +381,17 @@ def _rows(line: str, reader: geoip2.database.Reader | None) -> list[Any] | None:
     if '"module":"logic"' in line:
         event = business_logic.event_from_line(line)
         return [event] if event is not None else None
+    # Nor bans, rate limits, and the like. They have no signature.
+    if event_module(line) != "waf":
+        return None
     parsed = _parse_line(line)
     # Skip log lines that don't represent an actual WAF decision.
     # These are typically health-checks, startup noise, or plain
     # audit messages that the parser could not classify.
     if not parsed or not parsed.get("action") or parsed["action"] == "unknown":
         return None
-    captured_at = _captured_at(parsed.get("time"))
+    if (captured_at := _captured_at(parsed.get("time"))) is None:
+        return None
     country = _geo_country(parsed.get("client"), reader)
     # One row per rule. Without an ID, each would count as a request.
     rules = parsed.get("rules") if parsed.get("unique_id") else None
@@ -337,7 +404,8 @@ def _rows(line: str, reader: geoip2.database.Reader | None) -> list[Any] | None:
             msg=rule.get("msg"),
             client=parsed.get("client"),
             country=country,
-            uri=parsed.get("uri"),
+            # Each value of a parameter would be a path of its own.
+            uri=(parsed.get("uri") or "").partition("?")[0] or None,
             unique_id=parsed.get("unique_id") or None,
         )
         for rule in rules or [parsed]
@@ -447,6 +515,10 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
         # The not-yet-sampled tail (live offset .. EOF) moves to the rotated
         # file — carry the offset over so sample_waf_metrics drains it from
         # .1 instead of losing it.
+        try:
+            _keep_blocked()
+        except OSError as exc:
+            logger.warning("Could not keep the blocked events of %s: %s", rotated, exc)
         os.rename(path, rotated)
         _write_offsets(
             {
@@ -543,8 +615,8 @@ def get_waf_metrics(
     step: int | None = None,
     breakdown: str = "action",
 ) -> dict[str, Any]:
-    end = (end or datetime.now(UTC)).replace(tzinfo=None)
-    start = start.replace(tzinfo=None) if start else (end - timedelta(minutes=5))
+    end = _naive_utc(end or datetime.now(UTC))
+    start = _naive_utc(start) if start else (end - timedelta(minutes=5))
     step = step or _auto_step(start, end)
 
     if breakdown not in _ALLOWED_BREAKDOWN_COLS:
@@ -763,7 +835,10 @@ def get_waf_summary(db: Session, start: datetime, end: datetime | None = None) -
     kpis = _summary_kpis(db, start, end)
     # Both bounds are inclusive, so end the previous window just before `start`
     # or an event sampled exactly at `start` would count in both periods.
-    previous_kpis = _summary_kpis(db, start - duration, start - timedelta(microseconds=1))
+    # There is nothing to compare with if a part of that is no longer kept. Rows
+    # are deleted once an hour, and the time until then is no reason.
+    kept = start - duration >= now - max_span - timedelta(minutes=5)
+    previous_kpis = _summary_kpis(db, start - duration, start - timedelta(microseconds=1)) if kept else None
 
     timeline_rows = db.execute(
         text(

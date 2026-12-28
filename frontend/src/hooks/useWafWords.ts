@@ -27,7 +27,8 @@ export default function useWafWords() {
     const { ids, tags, messages } = selectorsOf(ex)
     const say = (form: 'All' | 'Tag' | 'One' | 'Many', some: string[]) =>
       t(`waf.says.${kindOf(ex)}${form}`, { ids: list(some), parts: list(targetsOf(ex).map(part)), action: ex.update_action })
-    const says = selectedBy(ex) === 'all' ? [say('All', [])] : [
+    // The group of the CRS has no own signatures in it.
+    const says = selectorsOf(ex).tags.length === 0 && selectedBy(ex) === 'all' ? [say('All', [])] : [
       ids.length > 0 && say(ids.length === 1 && !ids[0].includes('-') ? 'One' : 'Many', ids),
       tags.length > 0 && say('Tag', tags.map(category)),
       messages.length > 0 && say('Many', messages.map((msg) => `“${msg}”`)),

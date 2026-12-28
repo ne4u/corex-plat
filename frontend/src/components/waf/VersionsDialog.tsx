@@ -12,7 +12,7 @@ import { Field, MoreOptions } from '../businessLogic/fields'
 import Modal from '../Modal'
 import { Button, IconButton } from '../ui'
 
-interface Version { id: number; version: string; created_at: string; created_by: string | null }
+interface Version { id: number; version: string; created_at: string; created_by: string | null; snapshot?: Partial<WafPolicy> }
 
 /** Copies of a policy that were saved by hand, to go back to. */
 export default function VersionsDialog({ policy, onRestored, onClose }: { policy: WafPolicy; onRestored: () => Promise<unknown>; onClose: () => void }) {
@@ -28,6 +28,12 @@ export default function VersionsDialog({ policy, onRestored, onClose }: { policy
   }, [policy.id])
   const { data, error, reload } = useLoad(load)
   const [max, setMax] = useState<string | null>(null)
+
+  // Before the limits worked, a policy could have one that did nothing. It does once it is back.
+  const limits = ({ snapshot: { path_pattern: path, content_types: types } = {} }: Version) => [
+    ...(path?.trim() && path !== '/' ? [t('pages:waf.policies.onlyPath', { path: path.replace(/\*+$/, '') })] : []),
+    ...(types?.trim() ? [t('pages:waf.policies.onlyTypes', { types })] : []),
+  ]
 
   const save = (e: FormEvent) => {
     e.preventDefault()
@@ -61,6 +67,7 @@ export default function VersionsDialog({ policy, onRestored, onClose }: { policy
                 <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                   <div className="font-medium">{v.version}</div>
                   <div className="text-xs text-muted-foreground">{formatDateTime(v.created_at)}{v.created_by && ` · ${v.created_by}`}</div>
+                  {limits(v).map((limit) => <div key={limit} className="text-xs text-muted-foreground">{limit}</div>)}
                 </div>
                 <Button
                   size="sm"
@@ -68,7 +75,7 @@ export default function VersionsDialog({ policy, onRestored, onClose }: { policy
                   icon={RotateCcw}
                   disabled={busy}
                   onClick={() => {
-                    if (!window.confirm(t('pages:waf.versions.confirmRestore', { version: v.version, name: policy.name }))) return
+                    if (!window.confirm([t('pages:waf.versions.confirmRestore', { version: v.version, name: policy.name }), ...limits(v)].join('\n\n'))) return
                     void run(policy.name, async () => {
                       await waf.ruleVersions.restore(policy.id, v.id)
                       await onRestored()

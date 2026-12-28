@@ -20,6 +20,10 @@ import os
 
 logger = logging.getLogger(__name__)
 
+# What could not be saved, such as on a full disk. Without it, the same lines
+# would be read again every time.
+_unsaved: dict[str, dict] = {}
+
 
 def read_offsets(path: str) -> dict:
     """Read the persisted offset state; tolerates legacy formats.
@@ -28,6 +32,8 @@ def read_offsets(path: str) -> dict:
     used before per-file tracking). Missing inode keys mean "unknown" — the
     next reconcile seeds them without resetting offsets.
     """
+    if path in _unsaved:
+        return dict(_unsaved[path])
     try:
         with open(path) as f:
             raw = f.read().strip()
@@ -47,11 +53,17 @@ def read_offsets(path: str) -> dict:
 
 
 def write_offsets(path: str, state: dict) -> None:
+    # Not into the file itself: it would be empty if there is no space left.
+    new = f"{path}.new"
     try:
-        with open(path, "w") as f:
+        with open(new, "w") as f:
             f.write(json.dumps(state))
-    except Exception:
-        pass
+        os.replace(new, path)
+        _unsaved.pop(path, None)
+    except OSError as exc:
+        if path not in _unsaved:
+            logger.error("Could not save how far a log was read to %s: %s", path, exc)
+        _unsaved[path] = dict(state)
 
 
 def _ino(path: str) -> int:

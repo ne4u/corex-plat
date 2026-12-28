@@ -38,6 +38,13 @@ beforeEach(() => {
 })
 
 describe('WafOverview', () => {
+  it('compares with nothing if the events of that time are deleted already', async () => {
+    h.summary.mockResolvedValue({ data: summary({ previous_kpis: null }) })
+    render(<WafOverview range={604800} rangeLabel="7d" />)
+    expect(await screen.findByTestId('waf-kpi-blocked')).toHaveTextContent('20')
+    expect(screen.queryAllByTestId('waf-kpi-trend')).toHaveLength(0)
+  })
+
   it('renders KPI values and trends against the previous window', async () => {
     h.summary.mockResolvedValue({ data: summary() })
     render(<WafOverview range={3600} rangeLabel="1h" />)

@@ -328,8 +328,13 @@ def _zip(content):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as z:
         z.writestr("crs/crs-setup.conf.example", "")
-        z.writestr("crs/rules/a.conf", content)
+        z.writestr("crs/rules/REQUEST-901-INITIALIZATION.conf", content)
+        z.writestr("crs/rules/REQUEST-949-BLOCKING-EVALUATION.conf", content)
     return buffer.getvalue()
+
+
+def _rules(name):
+    return f'SecAction "id:1,phase:1,pass,msg:\'{name}\'"'
 
 
 @pytest.fixture
@@ -338,7 +343,7 @@ def rule_sets(db, client, agent, monkeypatch, tmp_path):
     for key, name in {"CUSTOM_RULES_DIR": "rule-sets", "CRS_DIR": "crs", "RESP_TRANSFORM_DIR": "transforms"}.items():
         monkeypatch.setattr(get_settings(), key, str(tmp_path / name))
     monkeypatch.setattr(rule_set_downloader, "_refused", {})
-    served = {"rules": "old", "tag": "v3"}
+    served = {"rules": _rules("old"), "tag": "v3"}
 
     def get(url, **kwargs):
         release = {"tag_name": served["tag"], "assets": [{"name": "minimal.zip", "browser_download_url": "zip"}]}
@@ -362,15 +367,17 @@ def rule_sets(db, client, agent, monkeypatch, tmp_path):
     def post(path):
         return lambda: client.post(f"/api/v1/waf/{path}")
 
-    served.update(rules="new\r\n", tag="v4")
+    served.update(rules=_rules("new") + "\r\n", tag="v4")
     agent.calls.clear()
-    return SimpleNamespace(rule=rule, served=served, update={
+    return SimpleNamespace(rule=rule, served=served, file=f"rule-sets/policy.{rule.id}.conf", update={
         "scheduled": scheduled, "refresh": post(f"rules/{rule.id}/refresh-rule-set"),
         "crs": post("crs/download"), "crs rollback": post("crs/rollback/1")})
 
 
-def _on_disk(files):
-    return files()["rule-sets/remote.conf"]
+def _on_disk(files, rule_sets):
+    where, _, text = files()[rule_sets.file].partition("\n")
+    assert where.startswith("# Downloaded for ")
+    return text
 
 
 @pytest.mark.parametrize("kind", ["scheduled", "refresh", "crs"])
@@ -419,16 +426,16 @@ def test_a_scheduled_update_waits_for_the_apply_of_other_changes(db, agent, file
 
     angie.apply_config(db)
     rule_sets.update["scheduled"]()
-    assert _on_disk(files) == "new\n" and rule_sets.rule.rule_set_last_error is None
+    assert _on_disk(files, rule_sets) == _rules("new") + "\n" and rule_sets.rule.rule_set_last_error is None
     assert get_config_status(db) is False
 
 
 def test_a_new_rule_does_not_go_live_with_its_first_download(db, agent, files, rule_sets):
-    make_waf_rule(db, name="not-applied", rule_set="remote", rule_set_url="https://example.com/b.conf")
+    rule = make_waf_rule(db, name="not-applied", rule_set="remote", rule_set_url="https://example.com/b.conf")
     db.commit()
     live = files()["agent.json"]
     rule_set_downloader.RuleSetUpdater()._update_due_rules(db)
-    assert "rule-sets/not-applied.conf" in files()  # so that the next Apply has the rules
+    assert f"rule-sets/policy.{rule.id}.conf" in files()  # so that the next Apply has the rules
     assert agent.calls == [] and files()["agent.json"] == live
     assert get_config_status(db) is True
 
@@ -455,9 +462,9 @@ def test_a_refused_rule_set_is_put_back(db, agent, files, rule_sets, kind):
     if kind == "scheduled":
         rule_sets.update[kind]()  # not every five minutes
         assert agent.calls == []
-        rule_sets.served["rules"], agent.verdict = "repaired", lambda n: "accept"
+        rule_sets.served["rules"], agent.verdict = _rules("repaired"), lambda n: "accept"
         rule_sets.update[kind]()
-        assert _on_disk(files) == "repaired" and rule_sets.rule.rule_set_last_error is None
+        assert _on_disk(files, rule_sets) == _rules("repaired") and rule_sets.rule.rule_set_last_error is None
 
 
 def test_the_crs_version_that_runs_cannot_be_deleted(db, rule_sets):

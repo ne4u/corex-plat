@@ -2067,6 +2067,7 @@
     "updateWaits": "Installed. It takes effect with the next Apply, because there are other changes that are not applied yet.",
     "updateFailed": "The signatures could not be downloaded.",
     "imported": "Policies added: {{policies}}. Exceptions added: {{exceptions}}.",
+    "importedIdle": "The file is from an older version. Limits and conditions that did nothing there were left out, or they would end protection now: {{names}}.",
     "notJson": "This file is not a JSON export.",
     "modes": {
       "detect": "Detect only",
@@ -2126,6 +2127,7 @@
       "onlyPath": "Only paths that start with {{path}}",
       "onlyTypes": "Only bodies of the content types {{types}}",
       "onlyAdds": "{{names}} decides. This policy only adds its signatures and exceptions.",
+      "limitApplies": "Its limit for clients that hit the WAF again and again does apply, as no policy before it has one.",
       "plusOwn": "plus own signatures",
       "download": "Download the signatures again",
       "downloaded": "Downloaded {{time}}",
@@ -2141,6 +2143,7 @@
       "noSignatures": "It has no signatures, so it checks nothing.",
       "remoteFailed": "The last download of its signatures failed:",
       "remoteMissing": "Its signatures are not downloaded yet, so it checks nothing.",
+      "badSignature": "One of its signatures does nothing.",
       "noRedirect": "There is no address to redirect to, so requests are refused.",
       "badPath": "Its path cannot be used, so it checks all paths.",
       "badTypes": "Its content types cannot be used, so it checks all bodies.",
@@ -2476,6 +2479,7 @@
         "change": "Enter the new action.",
         "everything": "This would turn off the whole WAF. Choose signatures or requests, or set the policy to “Off”.",
         "path": "Enter a path that starts with /.",
+        "oddPath": "The WAF cannot compare this path, because of a special character in it, such as a line break, a “\\”, or a space at the end. Choose other requests, for example by the address of the visitor.",
         "value": "Enter which requests it is for.",
         "sure": "This exception is very wide. Make it narrower, or confirm below that attacks can get through."
       }

@@ -3351,6 +3351,24 @@ class TestWafExceptionFiltering:
         assert "orphan" in imports, "WAF exception without waf_rule_id should get an import block"
 
 
+    def test_exceptions_with_a_condition_are_left_out(self, db):
+        """Without it, the exception for one path would be one for every request."""
+        make_waf_exception(db, name="plain", rule_id="942100")
+        make_waf_exception(
+            db, name="shop only", rule_id="942100", condition_variable="REQUEST_FILENAME", condition_value="/shop"
+        )
+        changed = make_waf_exception(db, name="only logs", action="update", rule_id="942100")
+        changed.update_action = "pass"
+        db.commit()
+        zf = _export(db)
+        for name in ("environments/dev.tfvars", "imports.tf"):
+            text = _read(zf, name)
+            assert "plain" in text
+            assert "shop" not in text and "only logs" not in text and "only_logs" not in text, name
+        readme = _read(zf, "README.md")
+        assert "- shop only\n- only logs\n" in readme and "- plain" not in readme
+
+
 class TestNoDuplicateModuleArgs:
     """Root main.tf should not pass duplicate arguments to modules."""
 

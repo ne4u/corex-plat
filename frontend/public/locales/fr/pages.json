@@ -1481,6 +1481,7 @@
     "updateWaits": "Installé. La prise d'effet aura lieu à la prochaine application, car d'autres modifications n'ont pas encore été appliquées.",
     "updateFailed": "Les signatures n'ont pas pu être téléchargées.",
     "imported": "Politiques ajoutées : {{policies}}. Exceptions ajoutées : {{exceptions}}.",
+    "importedIdle": "Le fichier vient d’une version plus ancienne. Les limites et conditions qui n’y avaient aucun effet ont été omises, sinon elles supprimeraient maintenant une protection : {{names}}.",
     "notJson": "Ce fichier n'est pas un export JSON.",
     "modes": {
       "detect": "Détecter uniquement",
@@ -1540,6 +1541,7 @@
       "onlyPath": "Seulement les chemins qui commencent par {{path}}",
       "onlyTypes": "Seulement les corps des types de contenu {{types}}",
       "onlyAdds": "Politique qui décide : {{names}}. Celle-ci ne fait qu'ajouter ses signatures et ses exceptions.",
+      "limitApplies": "Sa limite pour les clients arrêtés sans cesse par le WAF s'applique toutefois, car aucune politique avant elle n'en a une.",
       "plusOwn": "+ signatures personnalisées",
       "download": "Télécharger à nouveau les signatures",
       "downloaded": "Téléchargées : {{time}}",
@@ -1555,6 +1557,7 @@
       "noSignatures": "Elle n'a pas de signatures, donc elle ne contrôle rien.",
       "remoteFailed": "Le dernier téléchargement de ses signatures a échoué :",
       "remoteMissing": "Ses signatures ne sont pas encore téléchargées, donc elle ne contrôle rien.",
+      "badSignature": "Une de ses signatures ne fait rien.",
       "noRedirect": "Il n'y a pas d'adresse de redirection, donc les requêtes sont refusées.",
       "badPath": "Son chemin est inutilisable, donc elle contrôle tous les chemins.",
       "badTypes": "Ses types de contenu sont inutilisables, donc elle contrôle tous les corps.",
@@ -1890,6 +1893,7 @@
         "change": "Saisissez la nouvelle action.",
         "everything": "Cela désactiverait tout le WAF. Choisissez des signatures ou des requêtes, ou réglez la politique sur « Désactivé ».",
         "path": "Saisissez un chemin qui commence par /.",
+        "oddPath": "Le WAF ne peut pas comparer ce chemin, car il contient un caractère spécial, comme un saut de ligne, un « \\ » ou une espace à la fin. Choisissez d’autres requêtes, par exemple selon l’adresse du visiteur.",
         "value": "Indiquez pour quelles requêtes elle vaut.",
         "sure": "Cette exception est très large. Restreignez-la ou confirmez ci-dessous que des attaques peuvent passer."
       }

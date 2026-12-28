@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
@@ -24,8 +25,9 @@ use zentinel_modsec::actions::{DisruptiveOutcome, Severity};
 use zentinel_modsec::engine::phase::Phase;
 use zentinel_modsec::engine::ruleset::{CompiledRule, RuleEngineMode};
 use zentinel_modsec::engine::CtlDirective;
-use zentinel_modsec::parser::{Action, DisruptiveAction};
+use zentinel_modsec::parser::{Action, DataAction, DisruptiveAction, Selection, SetVarSpec, SetVarValue};
 use zentinel_modsec::variables::MutableCollection;
+use zentinel_modsec::engine::transaction::MatchedData;
 use zentinel_modsec::{Intervention, ModSecurity, Transaction};
 
 use crate::config::PolicyBundle;
@@ -38,6 +40,9 @@ const HEADERS_TRUNCATED: &str = "waf: request headers truncated";
 const PREFIX_CHECKED: &str = "waf: only the start of the request body checked";
 /// Set for an [`is_binary`] body.
 const BINARY_BODY: &str = "corex_binary_body";
+/// Set where only the start of a body is checked: it has no end, so that it
+/// cannot be read says nothing about the sender.
+const CUT_BODY: &str = "corex_cut_body";
 /// The last rule of every profile's phase 1: such a body is not cut up into
 /// form fields. The library does that with every type it does not know; a
 /// file becomes thousands of fields, and each rule runs on each of them.
@@ -99,6 +104,69 @@ struct IdRule {
     counted: Vec<String>,
     /// Whether its first condition is about one thing only.
     single: bool,
+    /// Whether that is a single field, such as `ARGS:q`.
+    one_field: bool,
+    /// The collections its first condition looks at.
+    collections: Vec<&'static str>,
+    /// Whether its first condition keeps what it matched in `TX:0` to `TX:9`.
+    captures: bool,
+    /// What its first condition stores about each field it matches.
+    stored: Vec<Stored>,
+}
+
+/// A `setvar` that depends on what matched, as CRS uses it to have a later
+/// condition decide about each field: `tx.rfi_parameter_%{MATCHED_VAR_NAME}`.
+/// The group `field` is the name of the field, `member` that without its
+/// collection.
+struct Stored {
+    key: Regex,
+    value: Regex,
+}
+
+impl Stored {
+    /// `names`: whether the rule matches names as a whole, so that what it
+    /// matched is the name.
+    fn of(spec: &SetVarSpec, names: bool) -> Option<Self> {
+        let value = match &spec.value {
+            SetVarValue::Macro(raw) | SetVarValue::String(raw) => raw.as_str(),
+            _ => "",
+        };
+        if !spec.collection.eq_ignore_ascii_case("tx") || !(spec.key.contains("%{") || value.contains("%{")) {
+            return None;
+        }
+        Some(Self { key: pattern_of(&spec.key, names)?, value: pattern_of(value, names)? })
+    }
+
+    /// The field that `record` is about, a match on what was stored.
+    fn field(&self, rule: &IdRule, key: &str, value: &str) -> Option<String> {
+        let found = [self.value.captures(value), self.key.captures(key)];
+        let group = |name| found.iter().flatten().find_map(|c| c.name(name)).map(|m| m.as_str());
+        if let (Some(member), [collection]) = (group("member"), rule.collections.as_slice()) {
+            return Some(format!("{collection}:{member}"));
+        }
+        // The engine keeps its keys in lower case.
+        let (collection, member) = group("field")?.split_once(':')?;
+        let collection = rule.collections.iter().find(|c| c.eq_ignore_ascii_case(collection))?;
+        Some(format!("{collection}:{member}"))
+    }
+}
+
+/// What a text with macros (`header_%{tx.0}`) can become.
+fn pattern_of(text: &str, names: bool) -> Option<Regex> {
+    let mut pattern = String::from("(?is)^");
+    let mut rest = text;
+    while let Some((before, (name, after))) = rest.split_once("%{").and_then(|(b, a)| Some((b, a.split_once('}')?))) {
+        pattern += &regex::escape(before);
+        let group = match name.to_ascii_lowercase().as_str() {
+            "matched_var_name" => "?<field>",
+            "tx.0" | "matched_var" if names => "?<member>",
+            _ => "",
+        };
+        // A group has its name only once.
+        pattern += &format!("({}.*?)", if pattern.contains(group) { "" } else { group });
+        rest = after;
+    }
+    Regex::new(&(pattern + &regex::escape(rest) + "$")).ok()
 }
 
 /// The scope of an `allow`, from the rule's last disruptive action.
@@ -144,6 +212,20 @@ fn stops(r: &CompiledRule) -> bool {
     matches!(r.on_match.disruptive, Some(Deny(_) | Block | Drop | Redirect(_)))
 }
 
+/// What the first condition of a chain stores about each field it matches.
+fn stored_by(r: &CompiledRule) -> Vec<Stored> {
+    if !r.is_chain {
+        return Vec::new();
+    }
+    let names = r.operator_spec.argument == "^.*$"
+        && matches!(r.variables.as_slice(), [v] if v.name.seclang_name().ends_with("_NAMES"));
+    let specs = r.actions.iter().filter_map(|a| match a {
+        Action::Data(DataAction::SetVar(spec)) => Some(spec),
+        _ => None,
+    });
+    specs.filter_map(|spec| Stored::of(spec, names)).collect()
+}
+
 impl Profile {
     fn new(waf: ModSecurity) -> Profile {
         let set = waf.ruleset();
@@ -183,6 +265,10 @@ impl Profile {
                                     again: None,
                                     counted: r.variables.iter().filter(|v| v.count_mode).map(|v| v.counted_name()).collect(),
                                     single: r.variables.len() == 1,
+                                    one_field: matches!(r.variables.as_slice(), [v] if matches!(v.selection, Some(Selection::Key(_)))),
+                                    collections: r.variables.iter().map(|v| v.name.seclang_name()).collect(),
+                                    captures: r.actions.iter().any(|a| matches!(a, Action::Data(DataAction::Capture))),
+                                    stored: stored_by(r),
                                 },
                             );
                         }
@@ -289,6 +375,10 @@ enum Stream {
 }
 
 pub struct Waf {
+    /// Whether the bundle has profiles, loaded or not.
+    configured: bool,
+    /// The profiles that did not load.
+    failed: HashSet<String>,
     engines: HashMap<String, Arc<Profile>>,
     /// sha256 of directives/conf key per profile name — enables Arc reuse
     /// across reloads when content is unchanged.
@@ -306,7 +396,9 @@ pub struct Waf {
     /// Decoded-size bound for coded response bodies (XNAP v2 carries wire
     /// bytes; decoded plaintext is unbounded without this).
     pub max_decoded: usize,
-    noticed: PerSecond,
+    /// Per profile name, so per listener: a busy one must leave some for the
+    /// others. Not in [`Profile`], which those with the same rules share.
+    noticed: HashMap<String, PerSecond>,
 }
 
 /// Lets [`NOTICED_PER_SECOND`] through each second. Ordinary traffic can match
@@ -446,14 +538,14 @@ impl Waf {
     /// Like [`load`], but reuses unchanged `Arc<Profile>` instances
     /// from `previous` when the directive/conf content hash matches.
     ///
-    /// It is an error if a profile that runs in `previous` does not compile
-    /// anymore: without it, its listener answers every request with 500.
+    /// With a `previous`, it is an error if a profile does not load: without it,
+    /// its listener answers every request with 500. What runs is better. One
+    /// that did not load before either does not hold up other changes.
     pub fn load_reusing(bundle: &PolicyBundle, previous: Option<&Waf>) -> anyhow::Result<Self> {
         let mut problems = Vec::new();
         let waf = Self::build(bundle, previous, &mut problems)?;
-        let running = previous.map(|p| &p.engines);
         problems.retain(|p| {
-            running.is_some_and(|r| r.keys().any(|n| p.starts_with(&format!("profile '{n}'"))))
+            previous.is_some_and(|w| !w.failed.iter().any(|n| p.starts_with(&format!("profile '{n}'"))))
         });
         if !problems.is_empty() {
             problems.sort();
@@ -534,6 +626,8 @@ impl Waf {
             engines.insert(name.clone(), engine);
         }
         Ok(Self {
+            configured: !bundle.waf_profiles.is_empty(),
+            failed: bundle.waf_profiles.keys().filter(|n| !engines.contains_key(*n)).cloned().collect(),
             engines,
             content_hashes: hashes,
             body_prefixes: bundle
@@ -563,7 +657,7 @@ impl Waf {
                 .collect(),
             default_profile: bundle.waf_default_profile.clone(),
             max_decoded: DEFAULT_MAX_DECODED,
-            noticed: PerSecond::default(),
+            noticed: bundle.waf_profiles.keys().map(|name| (name.clone(), PerSecond::default())).collect(),
         })
     }
 
@@ -657,6 +751,7 @@ impl Waf {
     /// connection-drop action, so `drop_connection` collapses to deny.
     fn deny_of(
         &self,
+        req: &Request,
         p: &Profile,
         itv: &Intervention,
         tx: &Transaction,
@@ -696,7 +791,7 @@ impl Waf {
         if let Some(first) = itv.rule_ids.first() {
             v.vars.push(("waf_rule_id".into(), first.to_string().into()));
             let severity = itv.metadata.first().and_then(|m| m.severity);
-            Denial::new(p, tx, itv.phase, first, severity, itv.log.as_deref()).put(&mut v);
+            Denial::new(p, tx, itv.phase, first, severity, itv.log.as_deref()).put(&mut v, req);
         }
         v
     }
@@ -705,6 +800,7 @@ impl Waf {
     /// under DetectionOnly. `reason` is an own deny the engine mode waived.
     fn allow_of(
         &self,
+        req: &Request,
         p: &Profile,
         tx: &Transaction,
         profile: &str,
@@ -720,9 +816,15 @@ impl Waf {
                 .push(("waf_rule_id".into(), tx.matched_rules()[0].to_string().into()));
         }
         let detected = || Denial::detected(p, tx, stream, self.detect_rules.get(profile)?);
-        let noticed = || Denial::noticed(p, tx, stream, &self.noticed);
-        if let Some(denial) = Denial::waived(p, tx, stream).or_else(detected).or_else(noticed) {
-            denial.put(&mut v);
+        let noticed = || Denial::noticed(p, tx, stream, self.noticed.get(profile)?);
+        // With the engine On, the WAF itself denies what it does not see all of.
+        let own = || {
+            let denies = matches!(reason, Some(TRUNCATED | HEADERS_TRUNCATED));
+            (denies && tx.engine_mode() == RuleEngineMode::DetectionOnly)
+                .then(|| Denial { reason: reason.map(str::to_string), ..Denial::default() })
+        };
+        if let Some(denial) = Denial::waived(p, tx, stream).or_else(own).or_else(detected).or_else(noticed) {
+            denial.put(&mut v, req);
         }
         v
     }
@@ -759,7 +861,7 @@ impl Waf {
             return None;
         }
         if let Some(i) = tx.intervention() {
-            return Some(self.deny_of(p, i, &tx, &profile, Stream::Request));
+            return Some(self.deny_of(req, p, i, &tx, &profile, Stream::Request));
         }
         // The body is still to come: `handle_request` sees how much of it did.
         match own_checks(p, &tx, req, self.body_prefix(req).is_some()) {
@@ -786,7 +888,7 @@ impl Waf {
             return Verdict::deny(500, "waf: header phase error");
         }
         if let Some(i) = tx.intervention() {
-            return self.deny_of(p, i, &tx, profile, Stream::Request);
+            return self.deny_of(req, p, i, &tx, profile, Stream::Request);
         }
         // A body can also be cut because nothing of it was read.
         let enough = self.body_prefix(req).is_some_and(|min| req.body.len() >= min);
@@ -798,6 +900,9 @@ impl Waf {
         // under Off (or an allow) no phase-2 rule runs: the body is not
         // needed. Request bodies reach phase 2 as received, Content-Encoding
         // still applied, as ModSecurity v3 behind nginx sees them.
+        if req.body_truncated {
+            tx.tx_mut().set(CUT_BODY.into(), "1".into());
+        }
         if !binary && !req.body.is_empty() && runs(&tx) && !checked.allow_waives_body {
             let _ = tx.append_request_body(&req.body);
         }
@@ -805,7 +910,7 @@ impl Waf {
             return Verdict::deny(500, "waf: body phase error");
         }
         match tx.intervention() {
-            Some(i) => self.deny_of(p, i, &tx, profile, Stream::Request),
+            Some(i) => self.deny_of(req, p, i, &tx, profile, Stream::Request),
             // a body-side deny waived before phase 2 stands when phase
             // 2 enforced after all: its rules saw a prefix, not the body
             // v3 sees
@@ -819,7 +924,7 @@ impl Waf {
                         false if checked.prefix_checked => Some(PREFIX_CHECKED),
                         false => waived.as_deref(),
                     };
-                    self.allow_of(p, &tx, profile, Stream::Request, reason)
+                    self.allow_of(req, p, &tx, profile, Stream::Request, reason)
                 }
             },
         }
@@ -842,6 +947,11 @@ impl Waf {
     /// RESPONSE-9xx data-leak rules live there. An intervention
     /// discards the held response and denies.
     fn handle_response(&self, p: &Profile, req: &Request, profile: &str) -> Verdict {
+        // The proxy's own page for a request that it could not read. There is
+        // nothing to rebuild, and no application that could leak something.
+        if req.get("uri").is_none_or(str::is_empty) {
+            return Verdict::allow();
+        }
         let mut tx = match self.tx_request(&p.waf, req, true) {
             Ok(t) => t,
             Err(e) => return Verdict::deny(500, &format!("waf: {e}")),
@@ -917,14 +1027,14 @@ impl Waf {
             return Verdict::deny(500, "waf: response body phase error");
         }
         let mut v = match tx.intervention() {
-            Some(i) => self.deny_of(p, i, &tx, profile, Stream::Response),
+            Some(i) => self.deny_of(req, p, i, &tx, profile, Stream::Response),
             // the decode error waived after phase 3 stands when phase 4
             // enforced after all (a ctl:ruleEngine=On there)
             None => match &waived {
                 Some(why) if enforced_in(p, &tx, Phase::ResponseBody) => {
                     return self.own_deny(&tx, profile, Stream::Response, why);
                 }
-                _ => self.allow_of(p, &tx, profile, Stream::Response, waived.as_deref()),
+                _ => self.allow_of(req, p, &tx, profile, Stream::Response, waived.as_deref()),
             },
         };
         if capped {
@@ -955,15 +1065,16 @@ impl Waf {
         v
     }
 
+    /// Whether there is to be a WAF: also if none of its profiles loaded.
     pub fn configured(&self) -> bool {
-        !self.engines.is_empty()
+        self.configured
     }
 
     /// Pipeline entry — request phases on `http-request`, response
     /// phases on `http-response`.
     pub fn evaluate(&self, req: &Request) -> Verdict {
-        if self.engines.is_empty() {
-            return Verdict::allow(); // WAF not configured — stage skipped
+        if !self.configured {
+            return Verdict::allow(); // stage skipped
         }
         let (profile, engine) = match self.engine_for(req) {
             Ok(v) => v,
@@ -1041,21 +1152,94 @@ pub struct LoggedRule {
     /// `ARGS:comment`: see [`target_of`]. Not its value, which can be a password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The letters of `target` can differ in case from what was sent.
+    #[serde(skip)]
+    any_case: bool,
 }
 
 /// What a rule matched, if it checks anything else without it. The engine keeps
 /// the first match of each condition, and leaves parts out of the first
 /// condition only. It counts (`&ARGS`) them all the same. A rule about one
 /// thing, such as the method, is as good as off without it.
-fn target_of(p: &Profile, tx: &Transaction, rule_id: &str) -> Option<String> {
+///
+/// With it: whether its letters can differ in case from what was sent.
+fn target_of(p: &Profile, tx: &Transaction, rule_id: &str) -> Option<(String, bool)> {
     let rule = p.ids.get(rule_id)?;
-    let name = &tx.matched_data().iter().find(|m| m.rule_id.as_deref() == Some(rule_id))?.variable;
+    let records: Vec<_> = tx.matched_data().iter().filter(|m| m.rule_id.as_deref() == Some(rule_id)).collect();
+    let (name, any_case) = &field_of(rule, &records)?;
     // What the rules keep for themselves is no part of the request.
     let own = name.is_empty() || name.starts_with("TX") || name.starts_with("MATCHED_VAR");
     let all_of_it = rule.single && !name.contains(':');
     let usable = !own && !all_of_it && !rule.counted.contains(name);
     // Cut off, it would be the name of another one.
-    (usable && name.len() <= LOGGED_MSG_CHARS).then(|| name.to_string())
+    (usable && name.len() <= LOGGED_MSG_CHARS).then(|| (name.to_string(), *any_case))
+}
+
+/// The field that a rule is about. `records` has the first match of each
+/// condition. The first condition can match several fields, such as every
+/// header, and a later one then says which of them it is. None if that cannot
+/// be told: the wrong field would make an exception that does nothing.
+fn field_of(rule: &IdRule, records: &[&MatchedData]) -> Option<(String, bool)> {
+    let first = records.first()?.variable.clone();
+    if rule.one_field {
+        return Some((first, false));
+    }
+    let mut unknown = false;
+    for (n, record) in records.iter().enumerate().skip(1).rev() {
+        // Each condition can look at what the one before it matched.
+        let (mut name, mut back) = (record.variable.as_str(), 0);
+        while let Some(rest) = name.strip_prefix("MATCHED_VARS:").or_else(|| name.strip_prefix("MATCHED_VARS_NAMES:")) {
+            (name, back) = (rest, back + 1);
+        }
+        if back == n {
+            return Some((name.to_string(), false));
+        }
+        // These are about the last match, not the first.
+        unknown |= n == 1 && matches!(name, "MATCHED_VAR" | "MATCHED_VAR_NAME");
+        let Some(key) = name.strip_prefix("TX:") else { continue };
+        unknown |= n == 1 && rule.captures && key.len() == 1 && key.as_bytes()[0].is_ascii_digit();
+        for stored in rule.stored.iter().filter(|s| s.key.is_match(key)) {
+            match stored.field(rule, key, &record.value) {
+                Some(field) => return Some((field, true)),
+                None => unknown = true,
+            }
+        }
+    }
+    (!unknown).then_some((first, false))
+}
+
+/// `target` as the request spells it: the engine stores it in lower case, but
+/// an exception for `ARGS:note` leaves `Note` on. None if the request has it in
+/// more than one way, or in none that is found.
+fn as_sent(req: &Request, target: &str) -> Option<String> {
+    let (collection, member) = target.split_once(':')?;
+    // The engine reads these in any case.
+    if collection.starts_with("REQUEST_HEADERS") {
+        return Some(target.to_string());
+    }
+    let uri = req.get("uri").unwrap_or_default();
+    let cookies = req.headers.get("cookie").into_iter().flatten().map(|c| Cow::Borrowed(c.as_str()));
+    let sent: Vec<Cow<str>> = [Cow::Borrowed(uri), String::from_utf8_lossy(&req.body)].into_iter().chain(cookies).collect();
+    let decoded: Vec<String> = sent.iter().filter(|t| t.contains('%') || t.contains('+')).map(|t| super::rules::url_decode(t)).collect();
+    let texts: Vec<&str> = sent.iter().map(|t| &**t).chain(decoded.iter().map(String::as_str)).collect();
+    if let Some(name) = spelling(&texts, member) {
+        return Some(format!("{collection}:{name}"));
+    }
+    // A field in JSON has the names of those around it: `json.user.note`.
+    let path = member.strip_prefix("json.")?;
+    let names: Option<Vec<_>> = path.split('.').map(|name| spelling(&texts, name)).collect();
+    Some(format!("{collection}:json.{}", names?.join(".")))
+}
+
+/// How the texts write a name, if all of them do so in one way.
+fn spelling<'a>(texts: &[&'a str], name: &'a str) -> Option<&'a str> {
+    if !name.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return Some(name);
+    }
+    let found = Regex::new(&format!(r#"(?i-u:(?:^|[?&;\s"'])({})["'=])"#, regex::escape(name))).ok()?;
+    let mut ways = texts.iter().flat_map(|t| found.captures_iter(t)).filter_map(|c| c.get(1)).map(|m| m.as_str());
+    let first = ways.next()?;
+    ways.all(|w| w == first).then_some(first)
 }
 
 /// Whether a CRS rule only adds up the scores of the others: it denies, but
@@ -1094,11 +1278,15 @@ impl Denial {
             rules: rules
                 .into_iter()
                 .take(LOGGED_RULES)
-                .map(|(id, severity, msg)| LoggedRule {
-                    rule_id: id.to_string(),
-                    severity: severity.map(|s| Severity::from(s).name().to_string()),
-                    msg: msg.map(cut),
-                    target: target_of(p, tx, id),
+                .map(|(id, severity, msg)| {
+                    let (target, any_case) = target_of(p, tx, id).unzip();
+                    LoggedRule {
+                        rule_id: id.to_string(),
+                        severity: severity.map(|s| Severity::from(s).name().to_string()),
+                        msg: msg.map(cut),
+                        target,
+                        any_case: any_case.unwrap_or_default(),
+                    }
                 })
                 .collect(),
         }
@@ -1174,9 +1362,12 @@ impl Denial {
         Denial::new(p, tx, phase, id, own.and_then(|m| m.severity), own.and_then(|m| m.msg.as_deref()))
     }
 
-    fn put(&self, v: &mut Verdict) {
+    fn put(mut self, v: &mut Verdict, req: &Request) {
+        for rule in self.rules.iter_mut().filter(|r| r.any_case) {
+            rule.target = rule.target.take().and_then(|t| as_sent(req, &t));
+        }
         // Strings only: this cannot fail.
-        v.vars.push((DENIAL.into(), serde_json::to_string(self).unwrap_or_default().into()));
+        v.vars.push((DENIAL.into(), serde_json::to_string(&self).unwrap_or_default().into()));
     }
 }
 

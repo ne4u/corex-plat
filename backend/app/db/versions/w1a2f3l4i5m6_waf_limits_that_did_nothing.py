@@ -17,6 +17,10 @@ need to work, and their description says what they were:
 - Those with a condition that never matched: a network or a list of addresses,
   which was compared as text, and what is only in the body, which was not read
   yet. Some turn the whole WAF off, and any sender can write a body that fits.
+- Those that leave out a field by what is in it, if that is only in the body, or
+  a list of fields, which was taken for the name of one.
+
+Saved states and exports get the same in services/waf_before_limits.py.
 
 A condition on ARGS stays: it matched fields in the address, so whoever wants to
 get past the WAF with it can do that today.
@@ -50,16 +54,33 @@ BEFORE_THE_BODY = {
 }
 SELECTORS = ("rule_id", "rule_tag", "rule_msg")
 CONDITION = ("condition_variable", "condition_operator", "condition_value")
+CONTENT = ("zone", "variable", "matcher", "value")
 
 
 def _never_matched(ex: sa.RowMapping) -> bool:
-    operator, value = (ex["condition_operator"] or "").strip(), ex["condition_value"].strip()
+    if not (ex["condition_variable"] or "").strip() or not (ex["condition_value"] or "").strip():
+        return False
+    return _none_matched(ex["condition_variable"], ex["condition_operator"], ex["condition_value"])
+
+
+def _field_never_matched(ex: sa.RowMapping) -> bool:
+    if ex["action"] != "allow" or not any(ex[name] for name in SELECTORS):
+        return False
+    if re.search(r"[,\s]", (ex["variable"] or "").strip()):
+        return True
+    content = [(ex[name] or "").strip() for name in ("zone", "matcher", "value")]
+    return all(content) and _none_matched(*content)
+
+
+def _none_matched(variables: str, operator: str | None, value: str) -> bool:
+    operator, value = (operator or "").strip(), value.strip()
     if operator == "ipMatch":
         try:
-            return str(ipaddress.ip_address(value)) != value
+            if str(ipaddress.ip_address(value)) != value:
+                return True
         except ValueError:
             return True
-    for variable in re.split(r"[|,\s]+", ex["condition_variable"].strip()):
+    for variable in re.split(r"[|,\s]+", variables.strip()):
         name = variable.lstrip("&").partition(":")[0].upper()
         if name not in BEFORE_THE_BODY:
             return False
@@ -106,7 +127,9 @@ def upgrade() -> None:
 
     exceptions = sa.table(
         "waf_exceptions",
-        *(sa.column(n, sa.String) for n in ("update_action", "update_target", "description", *SELECTORS, *CONDITION)),
+        *(sa.column(n, sa.String) for n in (
+            "update_action", "update_target", "description", *SELECTORS, *CONDITION, *CONTENT,
+        )),
         sa.column("action", sa.String),
         sa.column("id", sa.Integer),
     )
@@ -123,22 +146,20 @@ def upgrade() -> None:
             .values(update_action=None, description="\n".join(filter(None, (ex["description"], note))))
         )
 
-    conditional = (sa.func.trim(exceptions.c.condition_variable) != "") & (
-        sa.func.trim(exceptions.c.condition_value) != ""
-    )
-    for ex in conn.execute(sa.select(exceptions).where(conditional)).mappings().all():
-        if not _never_matched(ex):
+    for ex in conn.execute(sa.select(exceptions)).mappings().all():
+        never, field = _never_matched(ex), _field_never_matched(ex)
+        if not never and not field:
             continue
         # Without the signatures as well: for older versions, an exception that
         # has some and no condition is for all requests.
         signatures = ", ".join(ex[name] for name in SELECTORS if ex[name]) or "all"
-        condition = " ".join(ex[name] for name in CONDITION if ex[name])
-        note = f"{NOTE} It was for signatures: {signatures}. Condition: {condition}"
+        what = " ".join(ex[name] for name in (CONDITION if never else CONTENT) if ex[name])
+        note = f"{NOTE} It was for signatures: {signatures}. {'Condition' if never else 'Field'}: {what}"
         conn.execute(
             exceptions.update()
             .where(exceptions.c.id == ex["id"])
             .values(
-                **dict.fromkeys((*SELECTORS, "condition_variable", "condition_value")),
+                **dict.fromkeys((*SELECTORS, *(("condition_variable", "condition_value") if never else ("value",)))),
                 description="\n".join(filter(None, (ex["description"], note))),
             )
         )
