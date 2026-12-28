@@ -106,6 +106,10 @@ turn_off_unusable_quic_bpf() {
 }
 turn_off_unusable_quic_bpf /app/data/angie.conf /proc/self/status
 
+# The config may still name modules that older images had. The receiver knows
+# them, because it can also be sent such a config.
+python3 /usr/local/lib/corex/receiver.py --update-config /app/data/angie.conf || true
+
 # Angie removes the sockets it listens on when it stops, but not when it is
 # killed. /run/xngin is a volume, so they would still be there, and Angie
 # refuses to start ("bind() failed (98: Address already in use)"). Nothing

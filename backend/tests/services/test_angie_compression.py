@@ -1,10 +1,13 @@
 """Angie response-compression emission for each exposed algorithm."""
 
+import json
 import re
 
 import pytest
+from app.models.proxy import Backend
 from app.services import angie
-from tests.factories import make_backend, make_listener, make_server
+from app.services.settings import set_setting
+from tests.factories import make_backend, make_fcgi_app, make_listener, make_server
 
 
 def _cfg_for(db, *, name: str, options: dict) -> str:
@@ -175,3 +178,52 @@ def test_content_type_prefixes(db, prefixes, compressed, other):
         assert len(listed) == len(set(listed))
         assert compressed <= set(listed)
         assert not (other | {"text/html"}) & set(listed)
+
+
+@pytest.mark.parametrize("algorithm, module", [
+    ("zstd", True), ("brotli", True),
+    # Only to count what it saves.
+    ("gzip", True),
+    # An HA node with an older image does not have the module.
+    ("none", False),
+])
+def test_module_of_our_own_is_loaded_when_it_is_needed(db, algorithm, module):
+    cfg = _cfg_for(db, name="comp", options={"compression_algorithm": algorithm})
+    modules = re.findall(r"load_module\s+\S+/ngx_http_(\w+)_module\.so;", cfg)
+    assert modules.count("recode") == module
+    assert not {"brotli_filter", "brotli_static", "zstd_filter", "image_filter"} & set(modules)
+
+
+@pytest.mark.parametrize("algorithm, counted", [
+    ("zstd", ["compress", "gzip"]), ("brotli", ["compress", "gzip"]), ("gzip", ["gzip"]), ("none", []),
+])
+def test_what_compression_saves_is_counted(db, algorithm, counted):
+    cfg = _cfg_for(db, name="comp", options={"compression_algorithm": algorithm})
+    [backend] = db.query(Backend)
+    lines = re.findall(r"metric  (.*);", _location(cfg))
+    assert lines == [f"0cx_saved  {backend.id}.{how}=${how}_saved" for how in counted]
+    assert cfg.count("metric_zone  0cx_saved:1m  gauge;") == bool(counted)
+
+
+def test_fastcgi_is_compressed_and_counted_too(db):
+    backend = make_backend(db, name="php", options={"compression_algorithm": "zstd"}, fcgi_app_id=make_fcgi_app(db).id)
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, name="php_in")
+    db.flush()
+    cfg = angie.generate_config(db)
+    assert "zstd  on;" in cfg and f"metric  0cx_saved  {backend.id}.compress=$compress_saved;" in cfg
+
+
+def test_metrics_of_raw_options_go_on(db):
+    """A location with a `metric` does not inherit those from above."""
+    of = {level: {"directive": "metric", "value": f"mine {level}=1"} for level in ("global", "listener")}
+    set_setting(db, "haproxy_global_options", json.dumps([
+        {"directive": "metric_zone", "value": "mine:1m count"}, of["global"]]))
+    cfg = _cfg_for(db, name="comp", options={"compression_algorithm": "gzip"})
+    assert "metric mine global=1;" in _location(cfg)
+
+    make_listener(db, backend=db.query(Backend).one(), name="own", bind_port=81).haproxy_options = [of["listener"]]
+    db.flush()
+    own = angie.generate_config(db)
+    location = _location(own[own.index("listen  0.0.0.0:81"):])
+    assert "metric mine listener=1;" in location and "global=1" not in location

@@ -612,7 +612,6 @@ export default function Backends() {
                       onChange={e => setForm({ ...form, options: { ...form.options, img_2_webp_quality: Number(e.target.value) } })}
                     />
                   </div>
-                  <p className="col-span-2 text-xs text-amber-400">{t('pages:backends.imageConversion.unsupportedOptionsNotice')}</p>
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.imageConversion.maxFileSizeHelp')}>{t('pages:backends.imageConversion.maxFileSize')}</LabelWithTooltip>
                     <input
@@ -623,6 +622,7 @@ export default function Backends() {
                       onChange={e => setForm({ ...form, options: { ...form.options, img_2_webp_max_size: Number(e.target.value) } })}
                     />
                   </div>
+                  <p className="col-span-2 text-xs text-muted-foreground">{t('pages:backends.imageConversion.limitsNotice')}</p>
                 </div>
               )}
             </div>

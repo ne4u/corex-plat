@@ -27,7 +27,7 @@ def _cleared_before_start() -> str:
 
 
 def test_entrypoint_clears_every_socket_angie_listens_on(db):
-    backend = make_backend(db, name="img", options={"img_2_webp_enabled": True})
+    backend = make_backend(db, name="app")
     make_server(db, backend.id)
     make_listener(db, backend=backend, name="web")
     set_setting(db, "page_protect_monitoring_enabled", "true")
@@ -36,7 +36,7 @@ def test_entrypoint_clears_every_socket_angie_listens_on(db):
 
     sockets = re.findall(r"listen\s+unix:([^;\s]+)", angie.generate_config(db))
 
-    assert len(sockets) == 2  # Page Protect sink and WebP converter
+    assert len(sockets) == 1  # Page Protect sink
     assert [s for s in sockets if not fnmatch(s, _cleared_before_start())] == []
 
 
@@ -48,7 +48,7 @@ def test_entrypoint_keeps_the_policy_agent_socket():
 
 def test_internal_servers_take_no_port_a_listener_could_use(db):
     """Angie does not start when a TCP listener has the same port."""
-    backend = make_backend(db, name="img", options={"img_2_webp_enabled": True})
+    backend = make_backend(db, name="app")
     make_server(db, backend.id)
     make_listener(db, backend=backend, name="web", bind_port=80)
     set_setting(db, "page_protect_monitoring_enabled", "true")

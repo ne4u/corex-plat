@@ -1,8 +1,9 @@
 """Cache metrics sampler — periodically captures cache stats for time-series charts.
 
-Reads the counters of Angie's cache zones (``/status/http/caches``) every
+Reads the counters of Angie's cache zones (``/status/http/caches``), and of what
+compression and WebP save (``/status/http/metric_zones``), every
 CACHE_METRICS_SAMPLE_INTERVAL_SECONDS, stores them in a CacheMetricSnapshot row
-for each backend, and prunes old data.
+for each backend that has any, and prunes old data.
 """
 
 import logging
@@ -44,40 +45,27 @@ def sample_cache_metrics() -> None:
         # settings. In both columns, everything would count twice.
         zones = stats.get_cache_zone_stats()
 
-        # Get Lua module stats once (global counters from Rust modules).
-        # The function returns 0 for unavailable counters.
-        lua_module_stats: dict[str, Any] = {}
-        try:
-            lua_module_stats = stats.get_lua_module_stats()
-        except Exception as exc:
-            logger.debug("Failed to fetch Lua module stats: %s", exc)
+        saved = stats.get_bytes_saved()
+        configs = {cc.backend_id: cc for cc in db.query(CacheConfig)}
 
-        # Store per-backend snapshots. Use a single timestamp for all rows in
-        # this sample cycle so that the global Lua counters (which are
-        # stored identically on every backend row) can be deduplicated by
-        # epoch-second in get_cache_metrics. If each row got its own
-        # datetime.now() and the loop crossed a second boundary, the dedup
-        # would fail and global counters would be double-counted.
         sample_time = datetime.now(UTC).replace(tzinfo=None)
-        for cc in db.query(CacheConfig).all():
-            on_disk = cc.disk_cache_enabled and disk_globally_enabled
-            if not (cc.haproxy_enabled or on_disk):
-                continue
-            backend = db.get(Backend, cc.backend_id)
-            if not backend:
-                continue
-            # Angie has no zone if the config is not applied yet, for a TCP
-            # backend, or if it did not answer.
-            counters = zones.get(_cache_zone(backend.name))
-            if counters is None:
+        for backend in db.query(Backend).all():
+            cc = configs.get(backend.id)
+            on_disk = bool(cc and cc.disk_cache_enabled and disk_globally_enabled)
+            counters: dict[str, int] = {}
+            if cc and (cc.haproxy_enabled or on_disk):
+                # Angie has no zone if the config is not applied yet, for a TCP
+                # backend, or if it did not answer.
+                counters = zones.get(_cache_zone(backend.name)) or {}
+            if not counters and backend.id not in saved:
                 continue
 
             db.add(CacheMetricSnapshot(
                 created_at=sample_time,
-                backend_id=cc.backend_id,
+                backend_id=backend.id,
                 haproxy_stats={} if on_disk else counters,
                 disk_cache_stats=counters if on_disk else {},
-                lua_module_stats=lua_module_stats,
+                bytes_saved=saved.get(backend.id, {}),
             ))
 
         db.commit()
@@ -118,6 +106,14 @@ def _auto_step(start: datetime, end: datetime) -> int:
     if duration <= 604800:
         return 3600
     return 86400
+
+
+# What did it, as Angie counts it, and what that is called in the answer.
+_SAVED = {
+    "compress": "brotli_zstd_bytes_saved",
+    "gzip": "native_compression_bytes_saved",
+    "webp": "webp_bytes_saved",
+}
 
 
 def _hit_rate(hits: int, misses: int) -> float | None:
@@ -165,9 +161,8 @@ def get_cache_metrics(
     backends without disk cache, ``disk_*`` the others. What the memory of a
     cache does is ``memory_used`` of ``memory_size``.
 
-    Angie's status has neither the number of objects in a cache nor what
-    compression saves: ``disk_cache_objects`` and
-    ``native_compression_bytes_saved`` are always 0.
+    Angie's status does not have the number of objects in a cache:
+    ``disk_cache_objects`` is always 0.
 
     Returns {"snapshots": [...], "summary": {...}, "backends": [...]}.
     """
@@ -213,8 +208,7 @@ def get_cache_metrics(
                 # Bandwidth-saved accumulators (bytes):
                 "memory_cache_bytes_saved": 0,
                 "disk_cache_bytes_saved": 0,
-                "brotli_zstd_bytes_saved": 0,
-                "webp_bytes_saved": 0,
+                **dict.fromkeys(_SAVED.values(), 0),
             },
         )
 
@@ -250,34 +244,19 @@ def get_cache_metrics(
                 bucket[name] += rise
                 totals[key] += rise
 
-    # --- Lua module stats: GLOBAL cumulative counters (brotli/zstd + WebP) ---
-    # The sampler stores the same global counters on every per-backend row.
-    lua_series: dict[int, dict[str, int]] = {}  # epoch_second -> counters
+    # --- What compression and WebP saved ---
+    prev_saved: dict[tuple[int, str], int] = {}
     for snap in snapshots:
-        ls = snap.lua_module_stats or {}
-        if not ls:
-            continue
-        cur_br_zstd = int(ls.get("brotli_zstd_bytes_saved", 0) or 0)
-        cur_webp = int(ls.get("webp_bytes_saved", 0) or 0)
-        key = int(snap.created_at.replace(tzinfo=UTC).timestamp())
-        existing = lua_series.get(key)
-        if existing is None:
-            lua_series[key] = {"br_zstd": cur_br_zstd, "webp": cur_webp}
-        else:
-            existing["br_zstd"] = max(existing["br_zstd"], cur_br_zstd)
-            existing["webp"] = max(existing["webp"], cur_webp)
-
-    prev_lua: dict[str, int] | None = None
-    for key in sorted(lua_series.keys()):
-        cur = lua_series[key]
-        ts = datetime.fromtimestamp(key, tz=UTC).replace(tzinfo=None)
-        if ts >= from_ts:
-            b = _bucket(ts, step)
-            bucket = _ensure_bucket(b)
-            if prev_lua is not None:
-                bucket["brotli_zstd_bytes_saved"] += _counter_delta(cur["br_zstd"], prev_lua["br_zstd"])
-                bucket["webp_bytes_saved"] += _counter_delta(cur["webp"], prev_lua["webp"])
-        prev_lua = cur
+        for how, name in _SAVED.items():
+            value = (snap.bytes_saved or {}).get(how)
+            if value is None:
+                continue
+            before = prev_saved.get((snap.backend_id, how))
+            prev_saved[snap.backend_id, how] = value
+            if snap.created_at >= from_ts:
+                bucket = _ensure_bucket(_bucket(snap.created_at, step))
+                if before is not None:
+                    bucket[name] += _counter_delta(value, before)
 
     # --- Build response ---
     result_snapshots: list[dict[str, Any]] = []
@@ -287,8 +266,7 @@ def get_cache_metrics(
     total_disk_miss = 0
     total_memory_cache_bytes_saved = 0
     total_disk_cache_bytes_saved = 0
-    total_brotli_zstd_bytes_saved = 0
-    total_webp_bytes_saved = 0
+    total_saved = dict.fromkeys(_SAVED.values(), 0)
 
     for bucket_time in sorted(buckets.keys()):
         b = buckets[bucket_time]
@@ -298,8 +276,7 @@ def get_cache_metrics(
         d_miss = b["disk_miss"]
         mem_bytes = b["memory_cache_bytes_saved"]
         disk_bytes = b["disk_cache_bytes_saved"]
-        br_zstd_bytes = b["brotli_zstd_bytes_saved"]
-        webp_bytes = b["webp_bytes_saved"]
+        saved = {name: b[name] for name in _SAVED.values()}
 
         total_haproxy_hits += h_hit
         total_haproxy_miss += h_miss
@@ -307,10 +284,10 @@ def get_cache_metrics(
         total_disk_miss += d_miss
         total_memory_cache_bytes_saved += mem_bytes
         total_disk_cache_bytes_saved += disk_bytes
-        total_brotli_zstd_bytes_saved += br_zstd_bytes
-        total_webp_bytes_saved += webp_bytes
+        for name, value in saved.items():
+            total_saved[name] += value
 
-        total_bandwidth_saved = mem_bytes + disk_bytes + br_zstd_bytes + webp_bytes
+        total_bandwidth_saved = mem_bytes + disk_bytes + sum(saved.values())
 
         result_snapshots.append(
             {
@@ -329,10 +306,8 @@ def get_cache_metrics(
                 "disk_hit_rate": _hit_rate(d_hit, d_miss),
                 # Bandwidth-saved fields (bytes per interval):
                 "memory_cache_bytes_saved": mem_bytes,
-                "native_compression_bytes_saved": 0,
                 "disk_cache_bytes_saved": disk_bytes,
-                "brotli_zstd_bytes_saved": br_zstd_bytes,
-                "webp_bytes_saved": webp_bytes,
+                **saved,
                 "total_bandwidth_saved": total_bandwidth_saved,
             }
         )
@@ -342,8 +317,7 @@ def get_cache_metrics(
     total_bandwidth = (
         total_memory_cache_bytes_saved
         + total_disk_cache_bytes_saved
-        + total_brotli_zstd_bytes_saved
-        + total_webp_bytes_saved
+        + sum(total_saved.values())
     )
 
     summary = {
@@ -361,10 +335,8 @@ def get_cache_metrics(
         "total_disk_miss": total_disk_miss,
         # Bandwidth-saved totals (bytes):
         "total_memory_cache_bytes_saved": total_memory_cache_bytes_saved,
-        "total_native_compression_bytes_saved": 0,
         "total_disk_cache_bytes_saved": total_disk_cache_bytes_saved,
-        "total_brotli_zstd_bytes_saved": total_brotli_zstd_bytes_saved,
-        "total_webp_bytes_saved": total_webp_bytes_saved,
+        **{f"total_{name}": value for name, value in total_saved.items()},
         "total_bandwidth_saved": total_bandwidth,
     }
 

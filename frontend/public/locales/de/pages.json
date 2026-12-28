@@ -1218,7 +1218,7 @@
     "noServers": "Keine Backend-Server konfiguriert.",
     "imageConversion": {
       "title": "Bildkonvertierung (WebP)",
-      "description": "JPEG/PNG on-the-fly in WebP konvertieren (via Accept-Header verhandelt)",
+      "description": "JPEG/PNG/GIF on-the-fly in WebP konvertieren (via Accept-Header verhandelt)",
       "quality": "Qualität (0-100)",
       "qualityHelp": "WebP-Codierungsqualität (0-100). 100 = beste Qualität, 0 = kleinste Datei.",
       "maxDimension": "Max Dimension (px)",
@@ -1229,7 +1229,7 @@
       "minFileSizeHelp": "Minimale Antwortkörpergröße in Bytes für Konvertierung. Kleinere Körper werden unverändert durchgelassen. 0 deaktiviert die Grenze.",
       "sourceTypes": "Quelltypen",
       "sourceTypesHelp": "Kommagetrennte MIME-Typ-Präfixe für Konvertierung. Standard: image/jpeg,image/png,image/gif",
-      "unsupportedOptionsNotice": "Angie rendert nur Qualität und maximale Dateigröße. Steuerelemente für Abmessungen, Mindestgröße und Quelltypen haben kein Angie-Äquivalent und bleiben ausgeblendet.",
+      "limitsNotice": "Animationen bleiben erhalten. Dateien unter 1 KB, Bilder mit mehr als 16 Millionen Pixeln und Bilder, die nicht kleiner würden, werden unverändert gesendet.",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {

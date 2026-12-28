@@ -37,8 +37,8 @@ agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 
 ### Performance
 - **Caching** — Angie `proxy_cache` zones per backend (shared-memory keys, optional disk storage) driven by ordered cacheability rules, with on-demand purge
-- **Response compression** — Brotli, Zstandard, and Gzip via a native Rust module
-- **Image-to-WebP conversion** on the fly, negotiated from the `Accept` header
+- **Response compression** — Brotli and Zstandard via a native Rust module, and Gzip; Metrics shows the bytes that each saves
+- **Image-to-WebP conversion** of JPEG, PNG and GIF on the fly, with transparency and animation, negotiated from the `Accept` header
 - **Response transforms** — hide personal data (stars, or tokens that turn back into the value), replace or insert text, with a live preview
 
 ### Operations

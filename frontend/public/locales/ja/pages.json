@@ -1218,7 +1218,7 @@
     "noServers": "バックエンドサーバーが設定されていません。",
     "imageConversion": {
       "title": "画像変換 (WebP)",
-      "description": "Convert JPEG/PNG to WebP on the fly (content-negotiated via Accept header)",
+      "description": "Convert JPEG/PNG/GIF to WebP on the fly (content-negotiated via Accept header)",
       "quality": "品質 (0-100)",
       "qualityHelp": "WebP encoding quality (0-100). 100 = best quality, 0 = smallest file.",
       "maxDimension": "最大寸法 (ピクセル)",
@@ -1229,7 +1229,7 @@
       "minFileSizeHelp": "Minimum response body size in bytes to attempt converting. Smaller bodies pass through unchanged. Set to 0 to disable.",
       "sourceTypes": "ソースタイプ",
       "sourceTypesHelp": "Comma-separated source MIME-type prefixes eligible for conversion. Default: image/jpeg,image/png,image/gif",
-      "unsupportedOptionsNotice": "Angie が生成するのは品質と最大ファイルサイズのみです。寸法、最小サイズ、ソースタイプの設定には Angie の同等機能がなく、非表示のままです。",
+      "limitsNotice": "アニメーションはそのまま維持されます。1 KB 未満のファイル、1,600 万ピクセルを超える画像、小さくならない画像は変換せずに送信されます。",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {

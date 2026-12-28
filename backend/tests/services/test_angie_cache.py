@@ -266,7 +266,6 @@ def test_cache_key_has_the_rewritten_url_too(db):
 def test_responses_to_a_login_or_token_are_not_shared(db):
     """A page fetched with a Bearer token was served to an anonymous visitor."""
     backend = _cached(db, "web")
-    backend.options = {"img_2_webp_enabled": True}
     config = db.query(CacheConfig).filter_by(backend_id=backend.id).one()
     config.haproxy_rfc7234_compliance = True
     make_cache_rule(db, config.id, match_type="status_code", pattern="5xx", action="bypass")
@@ -276,7 +275,7 @@ def test_responses_to_a_login_or_token_are_not_shared(db):
     cfg = angie.generate_config(db)
     read = re.findall(r"proxy_cache_bypass  (.*);", cfg)
     stored = re.findall(r"proxy_no_cache  (.*);", cfg)
-    assert len(read) == len(stored) == cfg.count("proxy_cache  0cx_") == 3  # with both WebP locations
+    assert len(read) == len(stored) == cfg.count("proxy_cache  0cx_") == 1
     assert all({"$http_authorization", "$cx_upgrade"} <= set(line.split()) for line in read + stored)
 
 

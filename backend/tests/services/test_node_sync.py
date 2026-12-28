@@ -126,6 +126,30 @@ def test_changes_without_an_apply(db, cluster):
     assert cluster.one.files()["crs/4.0/rules/a.conf"] == "rule a"
 
 
+def test_a_config_for_an_older_image_is_sent_once(db, cluster):
+    """The node changes it, but tells which one it was sent."""
+    load = "load_module  /usr/lib/angie/modules/ngx_http_{}_module.so;\n"
+    (cluster.home / "angie.conf").write_text(load.format("brotli_filter") + load.format("zstd_filter"))
+    assert node_sync.sync_nodes(db) == {}
+    assert cluster.two.files()["angie.conf"] == load.format("recode")
+
+    cluster.two.requests.clear()
+    assert node_sync.sync_nodes(db) == {}
+    assert [r.split()[0] for r in cluster.two.requests] == ["GET"]
+
+    (cluster.home / "angie.conf").write_text(load.format("recode"))
+    node_sync.sync_nodes(db)
+    cluster.two.requests.clear()
+    node_sync.sync_nodes(db)
+    assert [r.split()[0] for r in cluster.two.requests] == ["GET"]
+
+
+def test_a_node_with_an_older_image_is_named_as_the_reason(db, cluster):
+    cluster.two.valid = (False, 'dlopen() "/usr/lib/angie/modules/ngx_http_recode_module.so" failed (No such file)')
+    message = node_sync.sync_nodes(db)["two"]
+    assert "the Angie image of this node has no ngx_http_recode_module; update it" in message
+
+
 def test_a_missing_database_here_is_not_deleted_there(db, cluster):
     node_sync.sync_nodes(db)
     (cluster.home / "GeoLite2-Country.mmdb").unlink()

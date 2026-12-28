@@ -91,21 +91,6 @@ def test_retry_attempts_still_come_from_backend_retries(db):
     assert cfg.count("proxy_next_upstream  ") == 1
 
 
-def test_webp_fallback_inherits_http_scope_proxy_tuning(db):
-    backend = make_backend(db, name="img")
-    backend.options = {"img_2_webp_enabled": True}
-    make_server(db, backend.id)
-    db.flush()
-    _web_listener(db, backend=backend)
-
-    cfg = angie.generate_config(db)
-
-    assert "location @webp_raw_img" in cfg
-    # Not re-declared per location: inheritance from http{} covers it.
-    assert "proxy_connect_timeout" in _http_section(cfg)
-    assert cfg.count("proxy_connect_timeout") == 1
-
-
 # --------------------------------------------------------------- overrides --
 
 

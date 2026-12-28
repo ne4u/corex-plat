@@ -5,16 +5,19 @@
 #   Stage 1  AWS-LC (TLS stack — fastest measured, QUIC/h3, FIPS-capable, ML-KEM)
 #   Stage 2  module sources (xngin + off-the-shelf nginx modules)
 #   Stage 3  Angie build (verify AWS-LC linkage baked in)
-#   Stage 4  slim runtime
+#   Stage 4  our response filters in Rust, against the Angie of stage 3
+#   Stage 5  slim runtime
 #
-# Angie's third-party module packages are what our own modules replace:
-#   - google/ngx_brotli              (replaces compression Rust module, brotli half)
-#   - tokers/zstd-nginx-module       (replaces compression Rust module, zstd half)
+# Third-party modules, for what were Rust modules of our own in HAProxy:
 #   - leev/ngx_http_geoip2_module    (replaces geoip2 Rust module)
 #   - openresty/headers-more         (simple resp_transform cases)
 #   - limithit/ngx_dynamic_limit_req (timed IP bans; Valkey/Redis-backed)
 #   - nginx-modules/ngx_cache_purge  (cache purge API parity)
-#   - --with-http_image_filter_module (replaces img_2_webp; Angie adds `convert`)
+#
+# zstd, brotli and images as WebP are the work of ne4u/nginx-recode. Before it,
+# this image had ngx_brotli, zstd-nginx-module and Angie's image filter. A new
+# container starts with the angie.conf of the one before, which may still load
+# those: receiver.py replaces them (`current_config`).
 #
 # Verified pairings: xngin CI tests Angie 1.12.x (1.12.6) + AWS-LC >= v1.58.0.
 
@@ -22,6 +25,8 @@ ARG ANGIE_VERSION=1.12.6
 ARG AWSLC_TAG=v1.58.0
 # Same commit as policy-agent/vendor/xngin-rs (see UPSTREAM.md there).
 ARG XNGIN_REF=6490d14ff22872f0b90574897dda9bfe7dfa9a03
+# The directives that backend/app/services/angie.py writes depend on this one.
+ARG RECODE_REF=71e6f3f8ff18c11492de2a4b4b015f8aa493d488
 
 # ----------------------------------------------------------------- AWS-LC --
 FROM golang:1.27-trixie AS awslc
@@ -56,9 +61,7 @@ WORKDIR /modsrc
 RUN git clone https://github.com/ne4u/nginx-xngin xngin \
     && git -C xngin checkout "${XNGIN_REF}"
 # Third-party modules — pinned to known-good refs.
-RUN git clone --depth 1 --recursive https://github.com/google/ngx_brotli ngx_brotli \
- && git clone --depth 1 https://github.com/tokers/zstd-nginx-module zstd-nginx-module \
- && git clone --depth 1 https://github.com/leev/ngx_http_geoip2_module ngx_http_geoip2_module \
+RUN git clone --depth 1 https://github.com/leev/ngx_http_geoip2_module ngx_http_geoip2_module \
  && git clone --depth 1 https://github.com/openresty/headers-more-nginx-module headers-more-nginx-module \
  && git clone --depth 1 --branch 1.9.3 https://github.com/limithit/ngx_dynamic_limit_req_module ngx_dynamic_limit_req_module \
     || git clone --depth 1 https://github.com/limithit/ngx_dynamic_limit_req_module ngx_dynamic_limit_req_module \
@@ -69,8 +72,8 @@ FROM debian:trixie-slim AS angie-build
 ARG ANGIE_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential curl ca-certificates patch \
-        libpcre2-dev zlib1g-dev libgd-dev libmaxminddb-dev \
-        libbrotli-dev libzstd-dev libhiredis-dev libxml2-dev libxslt1-dev \
+        libpcre2-dev zlib1g-dev libmaxminddb-dev \
+        libhiredis-dev libxml2-dev libxslt1-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=awslc /awslc-install /opt/awslc
 COPY --from=awslc /awslc-tag /awslc-tag
@@ -90,11 +93,6 @@ RUN set -e; \
     else \
         echo "== AWS-LC detection present in auto/lib"; \
     fi
-# zstd-nginx-module's auto-discovery prefers -l:libzstd.a and only falls back
-# to the shared lib when the static feature test fails; Debian ships a non-PIC
-# archive, which links the test binary fine but can't go into a .so. Removing
-# the archive forces the dynamic path (libzstd1 is a runtime dep).
-RUN rm -f /usr/lib/*/libzstd.a /usr/lib/libzstd.a
 # Configure mirrors the documented xngin/AWS-LC recipe: static .a paths in
 # ld-opt PLUS -L so the openssl feature check can't resolve a system libssl.
 RUN ./configure \
@@ -118,13 +116,10 @@ RUN ./configure \
         --with-http_sub_module --with-http_dav_module \
         --with-http_gunzip_module --with-http_gzip_static_module \
         --with-http_auth_request_module --with-http_stub_status_module \
-        --with-http_slice_module --with-http_image_filter_module=dynamic \
-        --with-http_secure_link_module \
+        --with-http_slice_module --with-http_secure_link_module \
         --with-stream --with-stream_ssl_module --with-stream_realip_module \
         --with-stream_ssl_preread_module \
         --add-dynamic-module=/modsrc/xngin/module \
-        --add-dynamic-module=/modsrc/ngx_brotli \
-        --add-dynamic-module=/modsrc/zstd-nginx-module \
         --add-dynamic-module=/modsrc/ngx_http_geoip2_module \
         --add-dynamic-module=/modsrc/headers-more-nginx-module \
         --add-dynamic-module=/modsrc/ngx_dynamic_limit_req_module \
@@ -138,10 +133,26 @@ RUN /usr/sbin/angie -V 2>&1 | tee /tmp/angie-v.txt \
     && grep -q -- '--with-http_v3_module' /tmp/angie-v.txt \
     && ls /usr/lib/angie/modules/ngx_http_xngin_module.so
 
+# ------------------------------------------------------------ Rust filters --
+# A stage of its own, so that a new version does not compile Angie again.
+FROM rust:1.100-slim-trixie AS recode
+ARG RECODE_REF
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git ca-certificates libclang-dev libpcre2-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone https://github.com/ne4u/nginx-recode /recode \
+    && git -C /recode checkout "${RECODE_REF}"
+# Angie only loads a module that was built for its exact version and options.
+COPY --from=angie-build /opt/awslc /opt/awslc
+COPY --from=angie-build /build /build
+WORKDIR /recode
+RUN NGINX_BUILD_DIR="$(echo /build/angie-*/objs)" cargo build --locked --release \
+    && cp target/release/libngx_http_recode_module.so /ngx_http_recode_module.so
+
 # ------------------------------------------------------------------ runtime --
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libgd3 libmaxminddb0 libzstd1 libhiredis1.1.0 \
+        libmaxminddb0 libhiredis1.1.0 \
         libpcre2-8-0 zlib1g libxml2 libxslt1.1 \
         curl ca-certificates \
         python3 keepalived \
@@ -151,6 +162,7 @@ COPY --from=angie-build /usr/sbin/angie /usr/sbin/angie
 COPY --from=angie-build /usr/lib/angie /usr/lib/angie
 COPY --from=angie-build /usr/share/angie /usr/share/angie
 COPY --from=angie-build /etc/angie /etc/angie
+COPY --from=recode /ngx_http_recode_module.so /usr/lib/angie/modules/
 COPY --from=awslc /awslc-tag /usr/lib/angie/awslc-tag
 RUN mkdir -p /var/log/angie /var/cache/angie /run/xngin /app/data \
     && chown -R angie:angie /var/log/angie /var/cache/angie

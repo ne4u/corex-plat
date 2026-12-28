@@ -277,13 +277,14 @@ class Settings(BaseSettings):
     # The env var itself must be set on the haproxy service (not the backend).
     RESP_TRANSFORM_FALLBACK_KEY_ENV: str = "RESP_TRANSFORM_KEY"
 
-    # Image conversion — per-backend opt-in via ngx_http_image_filter_module.
-    # Performs content negotiation on the Accept header (Vary: Accept keeps
-    # WebP vs original as separate cache entries).
+    # Image conversion — per-backend opt-in via ngx_http_recode_module. It looks
+    # at the Accept header, and sets Vary: Accept. The proxy cache only has the
+    # originals.
     IMG_2_WEBP_DEFAULT_QUALITY: int = 80
-    # Angie's internal server that converts the images. A TCP port could clash
-    # with a listener. See PAGE_PROTECT_SINK_SOCKET for the file name.
-    IMG_2_WEBP_SOCKET: str = "unix:/run/xngin/cx-webp.sock"
+    # Memory for converted images, shared by all of Angie's workers. It fills up
+    # as images are converted, then the least used make room. A `webp_cache`
+    # among the global options goes first.
+    IMG_2_WEBP_CACHE_SIZE: str = "64m"
     # Minimum response body size to attempt converting. Below ~1KB the WebP
     # container/bitstream overhead means conversion rarely wins, and the
     # decode+encode CPU is pure waste. 0 disables the floor.

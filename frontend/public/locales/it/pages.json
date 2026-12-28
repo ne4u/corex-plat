@@ -1218,7 +1218,7 @@
     "noServers": "Nessun server backend configurato.",
     "imageConversion": {
       "title": "Conversione immagini (WebP)",
-      "description": "Converti JPEG/PNG in WebP al volo.",
+      "description": "Converti JPEG/PNG/GIF in WebP al volo.",
       "quality": "Qualità (0-100)",
       "qualityHelp": "Qualità WebP (0-100). 100 = migliore, 0 = più piccolo.",
       "maxDimension": "Dimensione max (px)",
@@ -1229,7 +1229,7 @@
       "minFileSizeHelp": "Dimensione minima in byte per conversione. 0 disattiva il limite.",
       "sourceTypes": "Tipi sorgente",
       "sourceTypesHelp": "Prefissi MIME separati da virgole.",
-      "unsupportedOptionsNotice": "Angie genera solo qualità e dimensione massima del file. I controlli per dimensione, dimensione minima e tipi sorgente non hanno un equivalente Angie e restano nascosti.",
+      "limitsNotice": "Le animazioni restano animate. I file sotto 1 KB, le immagini con più di 16 milioni di pixel e quelle che non diventerebbero più piccole vengono inviati invariati.",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {

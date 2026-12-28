@@ -365,21 +365,6 @@ def test_http_retries_emit_next_upstream_try_budget(db):
     assert "proxy_next_upstream_tries  4;" in cfg
 
 
-def test_webp_fallback_retries_emit_next_upstream_try_budget(db):
-    backend = make_backend(db, name="retry_webp")
-    backend.retries = 3
-    backend.options = {"img_2_webp_enabled": True}
-    make_server(db, backend.id)
-    make_listener(db, backend=backend, name="retry_webp_in")
-    db.flush()
-
-    cfg = angie.generate_config(db)
-
-    assert "location @webp_raw_retry_webp" in cfg
-    fallback = cfg[cfg.index("location @webp_raw_retry_webp"):]
-    assert "proxy_next_upstream_tries  4;" in fallback
-
-
 def test_fastcgi_retries_emit_next_upstream_try_budget(db):
     app = make_fcgi_app(db, name="retry_php")
     backend = make_backend(db, name="retry_fcgi", protocol="fastcgi", fcgi_app_id=app.id)

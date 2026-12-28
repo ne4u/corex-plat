@@ -135,7 +135,7 @@ def test_grpc_goes_to_the_backend_over_http2(db, tls, scheme):
     # anyone can be one.
     assert {"grpc_read_timeout  1h;", "grpc_send_timeout  1h;"} <= set(body)
     assert not [line for line in body if line.startswith("client_body_timeout")]
-    assert not [line for line in body if re.match("proxy_|gzip|if ", line)]
+    assert not [line for line in body if re.match("proxy_|gzip|webp|if ", line)]
 
 
 @pytest.mark.parametrize("protocol, own, module, expected", [

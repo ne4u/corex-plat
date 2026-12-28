@@ -14,6 +14,7 @@ Keepalived (VIP failover) is unchanged; zone/stick-table replication moved to
 the policy-agent's shared Valkey state, so there is no `peers` section to emit.
 """
 
+import re
 from typing import Any
 
 import httpx
@@ -91,6 +92,8 @@ def _refusal(e: httpx.HTTPStatusError, what: str) -> dict[str, Any]:
         detail = ": ".join(filter(None, [body["message"], body.get("output")]))
     except Exception:
         return {"status": "error", "message": f"{what}: {e.response.text or e}"}
+    if missing := re.search(r'dlopen\(\) "[^"]*/(\w+)\.so" failed', detail):
+        what += f": the Angie image of this node has no {missing[1]}; update it to the version of the control plane"
     result = {"status": "error", "message": f"{what}: {detail}"}
     if body.get("rejected"):
         result["rejected"] = True

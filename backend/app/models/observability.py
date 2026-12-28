@@ -24,7 +24,9 @@ class CacheMetricSnapshot(Base):
     )  # null = global aggregate
     haproxy_stats = Column(JSON, default=dict)  # stats.get_cache_zone_stats() of a cache in memory only
     disk_cache_stats = Column(JSON, default=dict)  # the same, for one that also uses the disk cache
-    lua_module_stats = Column(JSON, default=dict)  # brotli/zstd + WebP bytes-saved from Rust module CLI
+    # stats.get_bytes_saved() of this backend. The column has the name of what
+    # counted that in HAProxy, and older rows the sums of all backends.
+    bytes_saved = Column("lua_module_stats", JSON, default=dict)
 
 
 class SslLabsScan(Base):
