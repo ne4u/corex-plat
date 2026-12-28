@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import Base, SessionLocal
 from ..models.models import ConfigSnapshot, Setting
+from ..services import waf_before_limits
 from ..services.angie import applied_config
 from ..services.angie import apply_config as apply_angie_config
 from ..services.backend_names import refuse_restored_name_clashes
@@ -172,17 +173,14 @@ def _stream_db_json_to_zip(
     # installs with large tables — reserve the ZIP64 field up front since the
     # entry size isn't known until the stream closes.
     with zf.open("db.json", "w", force_zip64=True) as f:
-        f.write(b"{")
-        first_table = True
+        f.write(f'{{"{waf_before_limits.MARK}":true'.encode())
         for table in tables:
             name = table.name
             if name in SECRET_TABLES and not include_secrets:
                 continue
             if name in METRICS_TABLES and not include_metrics:
                 continue
-            if not first_table:
-                f.write(b",")
-            first_table = False
+            f.write(b",")
             f.write(json.dumps(name).encode("utf-8"))
             f.write(b":")
             f.write(b"[")
@@ -269,6 +267,7 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
     from . import dns_registrars, revocations
 
     slow_start_in_seconds(snapshot)
+    waf_before_limits.keep_idle(snapshot)
     added_only = {
         revocations.CredentialRevocation.__tablename__: revocations.restore,
         dns_registrars.DnsNameserverChange.__tablename__: dns_registrars.restore_changes,

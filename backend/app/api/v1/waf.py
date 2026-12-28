@@ -18,7 +18,7 @@ from ...core.config import get_settings
 from ...models.models import *
 from ...schemas.settings import SettingCreate, SettingResponse
 from ...schemas.waf import *
-from ...services import vpatch
+from ...services import vpatch, waf_before_limits
 from ...services.settings import get_cap_keys, get_setting, set_setting
 from ...services.waf_directives import *
 from ..deps import get_current_user, get_db, rate_limit, rate_limit_by_ip, require_admin, require_write
@@ -781,6 +781,7 @@ def set_crs_pinned_version_endpoint(
 @router.get("/waf/rules/export")
 def export_waf_rules(db: Session = Depends(get_db), user=Depends(require_admin), _=Depends(rate_limit)):
     return {
+        waf_before_limits.MARK: True,
         "rules": [_columns(r) for r in db.query(WafRule).order_by(WafRule.priority, WafRule.id)],
         "exceptions": [_columns(e) for e in db.query(WafException).order_by(WafException.priority, WafException.id)],
     }
@@ -796,6 +797,13 @@ def import_waf_rules(data: dict, db: Session = Depends(get_db), user=Depends(req
     rules, exceptions = data.get("rules") or [], data.get("exceptions") or []
     if not isinstance(rules, list) or not isinstance(exceptions, list) or not (rules or exceptions):
         raise HTTPException(status_code=400, detail="This is not an export of WAF policies")
+    # The first policy of a listener decides. Older exports are in no order.
+    rules, exceptions = _by_priority(rules), _by_priority(exceptions)
+    left_out = waf_before_limits.keep_idle({
+        waf_before_limits.MARK: data.get(waf_before_limits.MARK),
+        "waf_rules": [r for r in rules if isinstance(r, dict)],
+        "waf_exceptions": [e for e in exceptions if isinstance(e, dict)],
+    })
     # The ids of the export belong to other rows here, or to none.
     new_ids: dict[Any, int] = {}
     entry: Any = None
@@ -826,7 +834,15 @@ def import_waf_rules(data: dict, db: Session = Depends(get_db), user=Depends(req
         db.rollback()
         raise
     db.commit()
-    return {"status": "ok", "rules": len(rules), "exceptions": len(exceptions)}
+    return {"status": "ok", "rules": len(rules), "exceptions": len(exceptions), "left_out": left_out}
+
+
+def _by_priority(entries: list[Any]) -> list[Any]:
+    def place(entry: Any) -> int:
+        priority = entry.get("priority") if isinstance(entry, dict) else None
+        return priority if isinstance(priority, int) else 0
+
+    return sorted(entries, key=place)
 
 
 @router.get("/waf/rule-versions", response_model=list[WafRuleVersionResponse])

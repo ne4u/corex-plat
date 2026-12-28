@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import Base
 from ..schemas.backends import MAX_SLOWSTART
+from . import waf_before_limits
 from .backend_names import refuse_restored_name_clashes
 from .settings import set_setting
 
@@ -124,7 +125,7 @@ def _build_db_snapshot(db: Session) -> dict[str, list[dict[str, Any]]]:
 def _write_db_snapshot(snapshot: dict[str, list[dict[str, Any]]], path: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        json.dump(snapshot, f, indent=2, default=str)
+        json.dump({**snapshot, waf_before_limits.MARK: True}, f, indent=2, default=str)
 
 
 def _max_snapshots(db: Session) -> int:
@@ -370,6 +371,7 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
     _keep_current_settings(db, snapshot)
     _keep_current_agent_tokens(db, snapshot)
     slow_start_in_seconds(snapshot)
+    waf_before_limits.keep_idle(snapshot)
     sorted_tables = list(Base.metadata.sorted_tables)
     # Clear FK references from excluded (runtime) tables to config tables that
     # are about to be deleted. Without this, PostgreSQL raises a FK violation

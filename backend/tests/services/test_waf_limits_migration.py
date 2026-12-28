@@ -1,5 +1,6 @@
 """Limits of WAF policies had no effect. An update must not end protection."""
 
+import copy
 import importlib.util
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from app.models.models import WafException, WafRule, WafRuleVersion
+from app.services import waf_before_limits
 from app.services.waf_directives import exception_problem
 from tests.factories import make_waf_exception, make_waf_rule
 
@@ -103,11 +105,103 @@ def test_conditions_that_matched_stay(db, variable, operator, value):
     assert not ex.description
 
 
+@pytest.mark.parametrize("zone, variable, matcher, value, idle", [
+    ("REQUEST_BODY", None, "contains", "java", True),
+    ("ARGS_POST", "q", "regex", ".*", True),
+    # It was taken for the name of one field.
+    ("ARGS", "q,p", "equals", None, True),
+    ("ARGS", "q, p", "contains", "x", True),
+    ("ARGS", "q", "contains", "OR", False),
+    ("ARGS", "q", "equals", None, False),
+    ("REQUEST_BODY ARGS", None, "contains", "java", False),
+    ("REQUEST_BODY", None, "regex", ".*", False),
+])
+def test_fields_that_were_not_left_out_stay_checked(db, zone, variable, matcher, value, idle):
+    ex = make_waf_exception(db, name="a", action="allow", rule_id="944100", zone=zone, variable=variable)
+    ex.matcher, ex.value = matcher, value
+    _upgrade(db)
+    assert (exception_problem(ex) == "Choose the signatures that the exception is for") is idle
+    assert bool(ex.description and ex.description.startswith("Did nothing before the update.")) is idle
+    assert (ex.rule_id, ex.value) == ((None, None) if idle else ("944100", value))
+
+
 def test_twice_is_the_same_as_once(db):
     make_waf_rule(db, name="api", path_pattern="/api")
+    make_waf_exception(db, name="c", action="allow", rule_id="1", zone="ARGS", variable="q,p")
     make_waf_exception(db, name="b", condition_variable="REQUEST_BODY", condition_value="x")
     make_waf_exception(db, name="a", action="update", rule_id="1", update_action="pass")
     _upgrade(db)
     _upgrade(db)
     assert db.query(WafRuleVersion).count() == 1
-    assert [e.description.count("Did nothing") for e in db.query(WafException)] == [1, 1]
+    assert [e.description.count("Did nothing") for e in db.query(WafException)] == [1, 1, 1]
+
+
+def _old_rows(db):
+    """One of everything that did nothing, and some that worked."""
+    make_waf_rule(db, name="api", path_pattern="/api", content_types="application/json")
+    make_waf_rule(db, name="all")
+    make_waf_exception(db, name="net", condition_variable="REMOTE_ADDR", condition_value="10.0.0.0/8")
+    make_waf_exception(db, name="body", rule_id="942100", condition_variable="REQUEST_BODY", condition_value="x")
+    make_waf_exception(db, name="act", action="update", rule_id="1", update_action="pass")
+    make_waf_exception(db, name="two", action="allow", rule_id="1", zone="ARGS", variable="q,p")
+    make_waf_exception(db, name="java", action="allow", rule_id="1", zone="REQUEST_BODY", value="java")
+    make_waf_exception(db, name="one", rule_id="942100", condition_variable="REMOTE_ADDR", condition_value="10.0.0.1")
+    make_waf_exception(db, name="q", action="allow", rule_id="942100", zone="ARGS", variable="q")
+    for name, operator in (("net", "ipMatch"), ("body", "contains"), ("java", None)):
+        ex = db.query(WafException).filter_by(name=name).one()
+        ex.condition_operator, ex.matcher = operator or ex.condition_operator, "contains"
+    db.commit()
+
+
+def _rows(db, model):
+    skip = {"created_at", "updated_at"}
+    return [{c.key: getattr(r, c.key) for c in r.__table__.columns if c.key not in skip} for r in db.query(model).order_by(model.id)]
+
+
+def test_saved_rows_get_the_same_as_those_in_the_database(db):
+    _old_rows(db)
+    saved = {"waf_rules": _rows(db, WafRule), "waf_exceptions": _rows(db, WafException)}
+    new = {**copy.deepcopy(saved), waf_before_limits.MARK: True}
+    assert waf_before_limits.keep_idle(new) == []
+    assert new == {**saved, waf_before_limits.MARK: True}
+
+    assert len(waf_before_limits.keep_idle(saved)) == 6
+    _upgrade(db)
+    assert saved["waf_rules"] == _rows(db, WafRule)
+    assert saved["waf_exceptions"] == _rows(db, WafException)
+    (version,) = db.query(WafRuleVersion)
+    (kept,) = saved["waf_rule_versions"]
+    assert (kept["waf_rule_id"], kept["version"]) == (version.waf_rule_id, version.version)
+    assert kept["snapshot"]["path_pattern"] == version.snapshot["path_pattern"] == "/api"
+
+
+@pytest.mark.parametrize("old", [True, False])
+def test_an_import_from_before_the_update(client, db, old):
+    """It switched limits and exceptions on that had done nothing."""
+    _old_rows(db)
+    export = client.get("/api/v1/waf/rules/export").json()
+    assert export[waf_before_limits.MARK] is True
+    if old:
+        del export[waf_before_limits.MARK]
+    for model in (WafException, WafRule):
+        db.query(model).delete()
+    db.commit()
+    res = client.post("/api/v1/waf/rules/import", json=export)
+    assert (res.status_code, len(res.json()["left_out"])) == (200, 6 if old else 0)
+    assert {r.path_pattern for r in db.query(WafRule)} == ({None} if old else {None, "/api"})
+    net = db.query(WafException).filter_by(name="net").one()
+    assert net.condition_value == (None if old else "10.0.0.0/8")
+    assert db.query(WafException).filter_by(name="one").one().condition_value == "10.0.0.1"
+
+
+def test_an_import_keeps_the_order_of_the_policies(client, db):
+    """The first one decides, so another order can end the blocking."""
+    for place, (name, engine) in enumerate([("strict", "On"), ("lenient", "DetectionOnly")], 1):
+        make_waf_rule(db, name=name, engine=engine).priority = place
+    db.commit()
+    export = client.get("/api/v1/waf/rules/export").json()
+    export["rules"].reverse()
+    db.query(WafRule).delete()
+    db.commit()
+    assert client.post("/api/v1/waf/rules/import", json=export).status_code == 200
+    assert [r.name for r in db.query(WafRule).order_by(WafRule.priority)] == ["strict", "lenient"]

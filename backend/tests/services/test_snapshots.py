@@ -15,11 +15,11 @@ from app.models.agent_governance import AgentEvent, ApprovalRequest
 from app.models.auth import Setting, User, UserPreference
 from app.models.business_logic import LogicEvent
 from app.models.mcp import AgentIdentity, Team, UserTeam
-from app.models.models import AuditEvent, Backend, ConfigSnapshot, Server
-from app.services import agent_tokens, angie, backup, policy_agent, snapshots
+from app.models.models import AuditEvent, Backend, ConfigSnapshot, Server, WafException, WafRule, WafRuleVersion
+from app.services import agent_tokens, angie, backup, policy_agent, snapshots, waf_before_limits
 from app.services.config import list_config_snapshots
 from app.services.settings import get_setting, set_setting
-from tests.factories import make_backend, make_server
+from tests.factories import make_backend, make_server, make_waf_exception, make_waf_rule
 
 
 @pytest.fixture
@@ -179,6 +179,50 @@ def test_slow_starts_from_when_they_were_in_milliseconds(db, apply, restore):
         backup.restore_export(db, archive, apply_config=False)
 
     assert [s.slowstart for s in db.query(Server).order_by(Server.name)] == [None, 30, 900, 1, 30, 900]
+
+
+@pytest.mark.parametrize("restore", ["rollback", "revert", "backup"])
+@pytest.mark.parametrize("old", [True, False])
+def test_waf_limits_from_before_they_worked(db, apply, restore, old):
+    """"Discard changes" right after the update switched the WAF off for these."""
+    make_waf_rule(db, name="shop", path_pattern="/api")
+    ex = make_waf_exception(db, name="office", condition_variable="REMOTE_ADDR", condition_value="198.51.100.0/24")
+    ex.condition_operator = "ipMatch"
+    apply("one")
+    export = Path(backup.create_export(db)[0])
+    archive = export.read_bytes()
+    export.unlink()
+    if old:
+        for path in {snapshots._snapshot_path(), db.get(ConfigSnapshot, _id(db, "one")).snapshot_path}:
+            saved = json.loads(Path(path).read_text())
+            del saved[waf_before_limits.MARK]
+            Path(path).write_text(json.dumps(saved))
+        archive = _without_mark(archive)
+
+    if restore == "rollback":
+        angie.rollback_to_snapshot(db, _id(db, "one"))
+    elif restore == "revert":
+        angie.revert_to_applied_config(db)
+    else:
+        backup.restore_export(db, archive, apply_config=False)
+
+    assert db.query(WafRule).one().path_pattern == (None if old else "/api")
+    assert db.query(WafException).one().condition_value == (None if old else "198.51.100.0/24")
+    limited = [v.snapshot["path_pattern"] for v in db.query(WafRuleVersion)]
+    assert limited == (["/api"] if old and restore == "backup" else [])
+
+
+def _without_mark(archive):
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf, zipfile.ZipFile(out, "w") as new:
+        for name in zf.namelist():
+            data = zf.read(name)
+            if name == "db.json":
+                saved = json.loads(data)
+                assert saved.pop(waf_before_limits.MARK) is True
+                data = json.dumps(saved).encode()
+            new.writestr(name, data)
+    return out.getvalue()
 
 
 def _agent(db, name, **kw):
