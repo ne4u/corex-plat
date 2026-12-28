@@ -736,6 +736,9 @@ def _app_directives(
         active_crs = get_active_crs_version(db)
         if active_crs and os.path.exists(_crs_dir(active_crs)):
             crs_path = _agent_crs_path(active_crs)
+            # Older versions of the CRS leave these two out, and the engine then
+            # denies a page for any signature, whatever the score.
+            lines.extend(f'SecDefaultAction "phase:{phase},log,auditlog,pass"' for phase in (3, 4))
             lines.append(f"Include {crs_path}/crs-setup.conf.example")
             lines.extend(_only_for(with_crs, [*_UNREADABLE_BODY, f"Include {crs_path}/rules/*.conf"], 0))
         else:

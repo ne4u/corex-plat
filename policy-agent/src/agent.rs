@@ -5999,6 +5999,34 @@ mod tests {
         }
     }
 
+    /// CRS 3 sets what "block" means for requests only. Without the backend's
+    /// lines for pages, each signature denied one by itself.
+    #[tokio::test]
+    async fn a_page_is_blocked_from_its_score_with_an_older_crs() {
+        let golden: serde_json::Value = serde_json::from_str(include_str!("../../shared/waf-policy-golden.json")).unwrap();
+        let own: Vec<&str> = golden["cases"][0]["directives"].as_array().unwrap().iter().filter_map(|l| l.as_str())
+            .filter(|l| l.starts_with("SecDefaultAction")).collect();
+        for (limit, status) in [(4, Some(403)), (5, None)] {
+            let bundle: PolicyBundle = serde_json::from_value(json!({
+                "waf_default_profile": "shop",
+                "waf_profiles": {"shop": {"directives": format!(
+                    "SecResponseBodyAccess On\nSecResponseBodyMimeType text/html\n{}\n\
+                     SecDefaultAction \"phase:1,log,auditlog,pass\"\nSecDefaultAction \"phase:2,log,auditlog,pass\"\n\
+                     SecRule RESPONSE_BODY \"@contains SQL syntax\" \"id:951100,phase:4,block,setvar:'tx.outbound=+4'\"\n\
+                     SecRule TX:outbound \"@ge {limit}\" \"id:959100,phase:4,deny,status:403\"\nSecRuleEngine On", own.join("\n"))}},
+            }))
+            .unwrap();
+            let agent = PolicyAgent::new(bundle, None).unwrap();
+            let mut page = waf_req(http_request(), "shop", "/");
+            page.msg = "http-response".into();
+            page.fields.insert("status".into(), Value::Uint(200));
+            page.fields.insert("content-type".into(), Value::Str("text/html".into()));
+            page.headers.insert("content-type".into(), vec!["text/html".into()]);
+            page.body = b"error in your SQL syntax".to_vec().into();
+            assert_eq!(agent.handle(&page).await.status, status, "{limit}");
+        }
+    }
+
     /// With the engine On, the same upload is refused. Nothing announced it.
     #[tokio::test]
     async fn detection_logs_a_body_that_is_too_long_to_check() {
