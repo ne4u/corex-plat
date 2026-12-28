@@ -402,7 +402,7 @@ export const waf = {
     get: (id: string) => api.get(`/waf/vpatches/${encodeURIComponent(id)}`),
     update: (id: string, data: { enabled?: boolean; mode?: 'block' | 'detect'; excluded_listener_ids?: number[] }) =>
       api.put(`/waf/vpatches/${encodeURIComponent(id)}`, data),
-    bulk: (data: { pack_ids?: string[]; severities?: string[]; only_new?: boolean; enabled?: boolean; mode?: 'block' | 'detect' }) =>
+    bulk: (data: { pack_ids?: string[]; severities?: string[]; only_new?: boolean; only_off?: boolean; enabled?: boolean; mode?: 'block' | 'detect' }) =>
       api.post('/waf/vpatches/bulk', data),
     seen: (packIds?: string[]) => api.post('/waf/vpatches/seen', packIds ? { pack_ids: packIds } : {}),
   },

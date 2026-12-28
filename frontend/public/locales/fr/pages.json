@@ -1481,6 +1481,7 @@
     "updateWaits": "Installé. La prise d'effet aura lieu à la prochaine application, car d'autres modifications n'ont pas encore été appliquées.",
     "updateFailed": "Les signatures n'ont pas pu être téléchargées.",
     "imported": "Politiques ajoutées : {{policies}}. Exceptions ajoutées : {{exceptions}}.",
+    "importedIdle": "Le fichier vient d’une version plus ancienne. Les limites et conditions qui n’y avaient aucun effet ont été omises, sinon elles supprimeraient maintenant une protection : {{names}}.",
     "notJson": "Ce fichier n'est pas un export JSON.",
     "modes": {
       "detect": "Détecter uniquement",

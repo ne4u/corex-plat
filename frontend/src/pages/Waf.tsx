@@ -139,7 +139,13 @@ export default function Waf() {
       }
       const { data: answer } = await wafRules.import(content)
       await changed()
-      addNotification({ type: 'success', title: t('common:actions.import'), message: t('pages:waf.imported', { policies: answer.rules, exceptions: answer.exceptions }) })
+      const added = t('pages:waf.imported', { policies: answer.rules, exceptions: answer.exceptions })
+      const idle: string[] = answer.left_out ?? []
+      addNotification({
+        type: idle.length ? 'warning' : 'success',
+        title: t('common:actions.import'),
+        message: idle.length ? `${added} ${t('pages:waf.importedIdle', { names: idle.join(', ') })}` : added,
+      })
     })
   }
 

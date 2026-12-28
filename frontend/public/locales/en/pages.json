@@ -2067,6 +2067,7 @@
     "updateWaits": "Installed. It takes effect with the next Apply, because there are other changes that are not applied yet.",
     "updateFailed": "The signatures could not be downloaded.",
     "imported": "Policies added: {{policies}}. Exceptions added: {{exceptions}}.",
+    "importedIdle": "The file is from an older version. Limits and conditions that did nothing there were left out, or they would end protection now: {{names}}.",
     "notJson": "This file is not a JSON export.",
     "modes": {
       "detect": "Detect only",

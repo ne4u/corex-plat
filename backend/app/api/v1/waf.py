@@ -1052,8 +1052,10 @@ def bulk_update_vpatches(
     if body.enabled is None and body.mode is None:
         raise HTTPException(status_code=400, detail="Nothing to change: set enabled and/or mode")
     packs = _select_vpatches(body.pack_ids, body.severities)
+    states = vpatch.load_states(db)
+    if body.only_off:
+        packs = [p for p in packs if not (states.get(p.id) and states[p.id].enabled)]
     if body.only_new:
-        states = vpatch.load_states(db)
         packs = [
             p for p in packs
             if states.get(p.id) is None or (states[p.id].seen_revision or 0) < p.revision

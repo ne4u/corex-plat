@@ -1481,6 +1481,7 @@
     "updateWaits": "Instalado. Surtirá efecto la próxima vez que se aplique la configuración, porque hay otros cambios sin aplicar.",
     "updateFailed": "No se pudieron descargar las firmas.",
     "imported": "Políticas añadidas: {{policies}}. Excepciones añadidas: {{exceptions}}.",
+    "importedIdle": "El archivo es de una versión anterior. Se omitieron los límites y condiciones que allí no hacían nada, porque ahora quitarían protección: {{names}}.",
     "notJson": "Este archivo no es una exportación JSON.",
     "modes": {
       "detect": "Solo detectar",

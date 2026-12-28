@@ -94,7 +94,7 @@ export default function VirtualPatchesTab({ data: site }: { data: Pick<WafData, 
           icon={ShieldCheck}
           disabled={busy || !data}
           onClick={() => window.confirm(t('pages:waf.vpatches.bulkConfirm')) && void run(t('pages:waf.vpatches.title'), async () => {
-            await waf.vpatches.bulk({ severities: ['critical'], enabled: true, mode: 'detect' })
+            await waf.vpatches.bulk({ severities: ['critical'], enabled: true, mode: 'detect', only_off: true })
             await changed()
           })}
         >

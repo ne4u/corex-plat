@@ -1481,6 +1481,7 @@
     "updateWaits": "已安装。由于还有其他未应用的更改，将在下次应用时生效。",
     "updateFailed": "无法下载签名。",
     "imported": "已添加策略：{{policies}}。已添加例外：{{exceptions}}。",
+    "importedIdle": "该文件来自旧版本。其中原本不起作用的限制和条件已被略去，否则它们现在会取消保护：{{names}}。",
     "notJson": "此文件不是 JSON 导出文件。",
     "modes": {
       "detect": "仅检测",

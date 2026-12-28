@@ -1481,6 +1481,7 @@
     "updateWaits": "Instalado. Terá efeito na próxima vez que a configuração for aplicada, porque há outras alterações ainda não aplicadas.",
     "updateFailed": "Não foi possível baixar as assinaturas.",
     "imported": "Políticas adicionadas: {{policies}}. Exceções adicionadas: {{exceptions}}.",
+    "importedIdle": "O arquivo é de uma versão anterior. Limites e condições que lá não faziam nada foram omitidos, pois agora removeriam proteção: {{names}}.",
     "notJson": "Este arquivo não é uma exportação JSON.",
     "modes": {
       "detect": "Somente detectar",

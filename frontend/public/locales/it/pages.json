@@ -1481,6 +1481,7 @@
     "updateWaits": "Installato. Avrà effetto alla prossima applicazione, perché ci sono altre modifiche non ancora applicate.",
     "updateFailed": "Impossibile scaricare le firme.",
     "imported": "Policy aggiunte: {{policies}}. Eccezioni aggiunte: {{exceptions}}.",
+    "importedIdle": "Il file proviene da una versione precedente. Limiti e condizioni che lì non avevano effetto sono stati omessi, altrimenti ora toglierebbero protezione: {{names}}.",
     "notJson": "Questo file non è un'esportazione JSON.",
     "modes": {
       "detect": "Solo rilevamento",

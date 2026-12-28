@@ -37,10 +37,11 @@ _CONTENT = ("zone", "variable", "matcher", "value")
 
 
 def keep_idle(saved: dict[str, Any]) -> list[str]:
-    """Convert the rows of ``saved`` unless it is marked. → What was changed."""
+    """Convert the rows of ``saved`` unless it is marked. → The names of
+    those that had done nothing."""
     if saved.get(MARK):
         return []
-    changed = []
+    changed: dict[str, str] = {}
     for rule in saved.get("waf_rules") or []:
         limits = [name for name in ("path_pattern", "content_types") if (rule.get(name) or "").strip()]
         if not limits:
@@ -51,16 +52,17 @@ def keep_idle(saved: dict[str, Any]) -> list[str]:
             "id": max((v["id"] for v in versions), default=0) + 1, "waf_rule_id": rule.get("id"),
             "version": VERSION, "snapshot": dict(rule), "created_at": utcnow().isoformat(),
         })
-        changed.append(f"{rule.get('name')}: " + ", ".join(str(rule[name]) for name in limits))
+        changed[str(rule.get("name"))] = ", ".join(str(rule[name]) for name in limits)
         rule.update(dict.fromkeys(limits))
     for ex in saved.get("waf_exceptions") or []:
         note = _made_idle(ex)
         if note:
             ex["description"] = "\n".join(filter(None, (ex.get("description"), f"{NOTE} {note}")))
-            changed.append(f"{ex.get('name')}: {note}")
+            changed[str(ex.get("name"))] = note
     if changed:
-        logger.warning("WAF settings that did nothing when they were saved were left out: %s", "; ".join(changed))
-    return changed
+        logger.warning("WAF settings that did nothing when they were saved were left out: %s",
+                       "; ".join(f"{name}: {what}" for name, what in changed.items()))
+    return list(changed)
 
 
 def _made_idle(ex: dict[str, Any]) -> str | None:

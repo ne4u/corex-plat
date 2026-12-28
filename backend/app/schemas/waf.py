@@ -298,6 +298,8 @@ class VpatchBulkRequest(BaseModel):
     pack_ids: list[str] | None = Field(default=None, max_length=500)
     severities: list[VpatchSeverity] | None = None
     only_new: bool = False
+    # Leave those that are on as they are: one that blocks goes on blocking.
+    only_off: bool = False
     enabled: bool | None = None
     mode: VpatchMode | None = None
 

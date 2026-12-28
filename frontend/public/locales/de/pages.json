@@ -1481,6 +1481,7 @@
     "updateWaits": "Installiert. Wirksam wird es erst mit dem nächsten Anwenden, weil es weitere noch nicht angewendete Änderungen gibt.",
     "updateFailed": "Die Signaturen konnten nicht heruntergeladen werden.",
     "imported": "Hinzugefügte Richtlinien: {{policies}}. Hinzugefügte Ausnahmen: {{exceptions}}.",
+    "importedIdle": "Die Datei stammt aus einer älteren Version. Grenzen und Bedingungen, die dort nichts bewirkten, wurden weggelassen, sonst würden sie jetzt Schutz aufheben: {{names}}.",
     "notJson": "Diese Datei ist kein JSON-Export.",
     "modes": {
       "detect": "Nur erkennen",

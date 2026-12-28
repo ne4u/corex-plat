@@ -193,9 +193,12 @@ describe('policies', () => {
     await userEvent.upload(input, new File(['{"rules": []}'], 'a.json', { type: 'application/json' }))
     await waitFor(() => expect(api.wafRules.import).toHaveBeenCalledWith({ rules: [] }))
     await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'Policies added: 2. Exceptions added: 1.' })))
+    api.wafRules.import.mockResolvedValueOnce({ data: { rules: 2, exceptions: 1, left_out: ['api', 'office'] } })
+    await userEvent.upload(input, new File(['{"rules": []}'], 'old.json', { type: 'application/json' }))
+    await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning', message: expect.stringMatching(/^Policies added: 2\..* did nothing .*: api, office\.$/) })))
     await userEvent.upload(input, new File(['nope'], 'b.json', { type: 'application/json' }))
     await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'error', message: 'This file is not a JSON export.' })))
-    expect(api.wafRules.import).toHaveBeenCalledTimes(1)
+    expect(api.wafRules.import).toHaveBeenCalledTimes(2)
   })
 
   it('opens the policy or listener that a link names', async () => {
@@ -733,7 +736,7 @@ describe('virtual patches', () => {
     expect(api.waf.vpatches.bulk).not.toHaveBeenCalled()
     ask.mockReturnValue(true)
     await click('Turn on all critical ones (detect only)')
-    expect(api.waf.vpatches.bulk).toHaveBeenCalledWith({ severities: ['critical'], enabled: true, mode: 'detect' })
+    expect(api.waf.vpatches.bulk).toHaveBeenCalledWith({ severities: ['critical'], enabled: true, mode: 'detect', only_off: true })
   })
 
   it('marks all as seen', async () => {

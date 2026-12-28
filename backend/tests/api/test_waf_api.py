@@ -251,7 +251,7 @@ def test_import_brings_the_exceptions_of_each_rule_along(client, db):
     data["rules"] = [r | {"name": f"{r['name']} 2"} for r in data["rules"]]
 
     res = client.post("/api/v1/waf/rules/import", json=data)
-    assert res.json() == {"status": "ok", "rules": 2, "exceptions": 2}
+    assert res.json() == {"status": "ok", "rules": 2, "exceptions": 2, "left_out": []}
     rules = {r["id"]: r["name"] for r in client.get("/api/v1/waf-rules").json()}
     assert list(rules.values()) == ["other", "shop", "other 2", "shop 2"]
     added = client.get("/api/v1/waf-exceptions").json()[-2:]
@@ -326,7 +326,7 @@ def test_deleting_a_waf_rule_takes_what_belongs_to_it(client, db):
 def test_what_was_saved_before_there_were_checks_can_come_back(client, db):
     """One old limit or exception made the whole import or version useless."""
     old = {"path_pattern": "^/api", "content_types": "json; charset"}
-    entries = {"rules": [{"id": 5, "name": "old", **old}, {"id": 6, "name": "new"}]}
+    entries = {"rules": [{"id": 5, "name": "old", **old}, {"id": 6, "name": "new"}], "waf_limits_work": True}
     entries["exceptions"] = [{"name": "e", "rule_id": "abc", "waf_rule_id": 5}, {"name": "f", "rule_id": "942100"}]
     assert client.post("/api/v1/waf/rules/import", json=entries).status_code == 200
     rule = client.get("/api/v1/waf-rules").json()[0]
