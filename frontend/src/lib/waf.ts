@@ -207,7 +207,8 @@ export function targetFields(targets: Target[]): Pick<WafException, 'zone' | 'va
   const zones = [...new Set(targets.map(({ zone }) => zone))]
   if (zones.length === 1) {
     // Without a name it is all of them, whatever names there are beside it.
-    const names = targets.some(({ name }) => !name) ? [] : targets.map(({ name }) => name)
+    // The WAF has the names of headers in lower case.
+    const names = targets.some(({ name }) => !name) ? [] : targets.map(({ name }) => (zones[0] === 'REQUEST_HEADERS_NAMES' ? name.toLowerCase() : name))
     return { zone: zones[0], variable: names.join(',') || null }
   }
   return { zone: null, variable: targets.map(({ zone, name }) => (name ? `${zone}:${name}` : zone)).join(',') || null }
@@ -352,7 +353,7 @@ export function outcomeOf(event: WafEvent): Outcome {
 }
 
 /** What the name of a field in an exception can be: the WAF reads some characters as something else. */
-export const canName = (name: string) => !name.includes('%{') && (/^\/.*\/$/.test(name) ? !/[\s,;"'#|]/.test(name) : !/[\s,;"'#|\\]/.test(name))
+export const canName = (name: string) => !name.includes('%{') && (/^\/.*\/$/.test(name) ? !/[\s\p{Cc},;"'#|]/u.test(name) : !/[\s\p{Cc},;"'#|\\]/u.test(name))
 /** Whether an exception can be for just the field of an event. */
 const namesOne = ({ zone, name }: Target) => (name ? canName(name) && (zone === 'XML' || !/^\/.*\/$/.test(name)) : !hasNames(zone))
 
@@ -376,8 +377,17 @@ export function exceptionFor(event: WafEvent, signature: EventSignature, policie
   }
 }
 
+/** Whether the WAF can compare a path, and as this one: it does not see white space at the end, for example. */
+export const canCompare = (path: string, operator: string | null) =>
+  !/\p{Cc}|\s$/u.test(path) && !(operator === 'equals' ? /%[\da-f]{2}/i.test(path) || climbs(path.replace(/%/g, '')) : climbs(path))
+
 /** Whether a path has "../" in it, in some form. Exceptions for a path are not for these. */
 const climbs = (path: string) => /[\\%]|(?:^|\/)\.\.(?:[/;?#\s]|$)/.test(path)
+
+/** 2001:DB8:0::1 is 2001:db8::1. */
+const address = (ip: string) => {
+  try { return ip.includes(':') ? new URL(`http://[${ip}]/`).hostname.slice(1, -1) : ip } catch { return ip }
+}
 
 /** Whether an exception is for the request of an event. Null if the event does not tell. */
 function isFor(ex: ExceptionFields, event: WafEvent, policies: WafPolicy[], listeners: WafListener[]): boolean | null {
@@ -390,9 +400,10 @@ function isFor(ex: ExceptionFields, event: WafEvent, policies: WafPolicy[], list
   const path = pathOf(event.uri)
   switch (whereOf(ex)) {
     case 'always': return true
-    case 'path': return !climbs(path) && (ex.condition_operator === 'equals' ? path === value : path.startsWith(value))
-    case 'address': return splitList(value).includes(event.client ?? '') || (value.includes('/') ? null : false)
-    case 'host': return event.host ? event.host === value : null
+    case 'path': return ex.condition_operator === 'equals' ? path === value && canCompare(path, 'equals') : !climbs(path) && path.startsWith(value)
+    case 'address': return splitList(value).map(address).includes(address(event.client ?? '')) || (value.includes('/') ? null : false)
+    // The event is without the port, which the WAF compares, too.
+    case 'host': return event.host ? event.host === value || (event.host === value.replace(/:\d+$/, '') ? null : false) : null
     default: return null
   }
 }
@@ -401,7 +412,7 @@ function isFor(ex: ExceptionFields, event: WafEvent, policies: WafPolicy[], list
 const includes = ({ zone, name }: Target, hit: Target, exact: boolean) => {
   if (zone !== hit.zone) return false
   const pattern = zone === 'XML' ? null : /^\/(.+)\/$/.exec(name)
-  if (!pattern) return !name || name === hit.name || ((!exact || zone.startsWith('REQUEST_HEADERS')) && name.toLowerCase() === hit.name.toLowerCase())
+  if (!pattern) return !name || name === hit.name || ((!exact || zone === 'REQUEST_HEADERS') && name.toLowerCase() === hit.name.toLowerCase())
   if (exact) return false
   try { return new RegExp(pattern[1], 'i').test(hit.name) } catch { return false }
 }
@@ -411,15 +422,19 @@ export function eventsCovered(ex: ExceptionFields, events: WafEvent[], options: 
   const { ids, tags, messages } = selectorsOf(ex)
   if (kindOf(ex) === 'change' || (kindOf(ex) === 'field' && ex.value) || messages.length) return null
   const targets = targetsOf(ex)
-  const all = selectedBy(ex) === 'all'
+  const all = ids.length + tags.length === 0
   let unknown = false
   const covered = events.filter((event) => {
     const matches = isFor(ex, event, policies, listeners)
     if (matches === null) unknown = true
     return matches && signaturesOf(event).some(({ rule_id: id, target: hit }) => {
-      if (!id || isVpatchRuleId(id) !== ids.some((one) => isVpatchRuleId(one.split('-')[0]))) return false
-      const tagged = options?.rules.find((rule) => rule.id === id)?.tags ?? []
-      if (!all && !ids.some((one) => overlaps(one, Number(id), Number(id))) && !tags.some((tag) => tagged.includes(tag))) return false
+      if (!id) return false
+      const chosen = () => {
+        if (isVpatchRuleId(id)) return false
+        const tagged = options?.rules.find((rule) => rule.id === id)?.tags ?? (/^9\d{5}$/.test(id) ? [CRS_TAG] : [])
+        return all || tags.some((tag) => tagged.includes(tag) || (tag === CRS_TAG && /^9\d{5}$/.test(id)))
+      }
+      if (!ids.some((one) => overlaps(one, Number(id), Number(id))) && !chosen()) return false
       return kindOf(ex) === 'off' || (!!hit && targets.some((target) => includes(target, targetOf(hit), whereOf(ex) !== 'always')))
     })
   })

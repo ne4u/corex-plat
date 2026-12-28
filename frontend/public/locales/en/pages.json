@@ -2477,6 +2477,7 @@
         "change": "Enter the new action.",
         "everything": "This would turn off the whole WAF. Choose signatures or requests, or set the policy to “Off”.",
         "path": "Enter a path that starts with /.",
+        "oddPath": "The WAF cannot compare this path, because of a special character in it, such as a line break, a “\\”, or a space at the end. Choose other requests, for example by the address of the visitor.",
         "value": "Enter which requests it is for.",
         "sure": "This exception is very wide. Make it narrower, or confirm below that attacks can get through."
       }

@@ -1396,3 +1396,16 @@ def test_exceptions_from_before_the_checks_say_what_is_wrong(client, db):
     fine, old = client.get("/api/v1/waf-exceptions").json()
     assert fine["problem"] is None
     assert "Choose them by ID" in old["problem"]
+
+
+@pytest.mark.parametrize("field", ["condition_operator", "matcher"])
+def test_an_unknown_comparison_is_refused(client, db, field):
+    """The WAF took it for "equals", and nobody was told."""
+    new = {"name": "e", "rule_id": "942100", "condition_variable": "REQUEST_FILENAME", "condition_value": "/a"}
+    res = client.post("/api/v1/waf-exceptions", json=new | {field: "endsWith"})
+    assert (res.status_code, "endsWith" in res.text) == (400, True)
+    # One that is there goes on as it was.
+    old = make_waf_exception(db, **new)
+    setattr(old, field, "endsWith")
+    db.commit()
+    assert client.get("/api/v1/waf-exceptions").json()[0]["problem"] is None

@@ -1891,6 +1891,7 @@
         "change": "Informe a nova ação.",
         "everything": "Isto desligaria o WAF inteiro. Escolha assinaturas ou solicitações, ou defina a política como “Desligado”.",
         "path": "Informe um caminho que comece com /.",
+        "oddPath": "O WAF não consegue comparar este caminho porque ele contém um caractere especial, como uma quebra de linha, uma “\\” ou um espaço no final. Escolha outras requisições, por exemplo pelo endereço do visitante.",
         "value": "Informe para quais solicitações ela vale.",
         "sure": "Esta exceção é muito ampla. Torne-a mais restrita ou confirme abaixo que ataques podem passar."
       }

@@ -210,9 +210,9 @@ class WafExceptionResponse(_WafExceptionFields):
     @property
     def problem(self) -> str | None:
         """Why one from before there were checks does nothing, or not what it says."""
-        from ..services.waf_directives import exception_problem
+        from ..services.waf_directives import saved_exception_problem
 
-        return exception_problem(self)
+        return saved_exception_problem(self)
 
 
 class WafExceptionReorder(BaseModel):

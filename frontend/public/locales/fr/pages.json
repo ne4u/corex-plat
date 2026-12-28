@@ -1891,6 +1891,7 @@
         "change": "Saisissez la nouvelle action.",
         "everything": "Cela désactiverait tout le WAF. Choisissez des signatures ou des requêtes, ou réglez la politique sur « Désactivé ».",
         "path": "Saisissez un chemin qui commence par /.",
+        "oddPath": "Le WAF ne peut pas comparer ce chemin, car il contient un caractère spécial, comme un saut de ligne, un « \\ » ou une espace à la fin. Choisissez d’autres requêtes, par exemple selon l’adresse du visiteur.",
         "value": "Indiquez pour quelles requêtes elle vaut.",
         "sure": "Cette exception est très large. Restreignez-la ou confirmez ci-dessous que des attaques peuvent passer."
       }

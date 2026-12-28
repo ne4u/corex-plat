@@ -484,6 +484,36 @@ describe('exceptions', () => {
     expect(await row('old uri')).toHaveTextContent('Signature 942100 is off. All signatures of the group Cross-site scripting are off.')
   })
 
+  it.each([
+    ['several addresses that were never one', { rule_id: '942100', condition_variable: 'REMOTE_ADDR', condition_operator: 'equals', condition_value: '10.0.0.1, 10.0.0.2' }],
+    ['no field, which is not all fields', { rule_id: '942100', action: 'allow' }],
+    ['a host that no browser sends', { rule_id: '942100', condition_variable: 'REQUEST_HEADERS:Host', condition_operator: 'equals', condition_value: 'Shop.Example' }],
+    ['a value that is compared with nothing', { rule_id: '942100', condition_value: '/a' }],
+  ])('does not switch on an old one that is only renamed: %s', async (_, fields) => {
+    const old = exception(5, 'old', fields)
+    setup({ path: '/waf?tab=exceptions', exceptions: [old] })
+    await click('Edit', await inRow('old'))
+    await userEvent.type(dialog().getByLabelText('Name'), ' one')
+    await save()
+    expect(api.wafExceptions.update).toHaveBeenCalledWith(5, { ...without(old, 'id', 'updated_at', 'problem'), name: 'old one' })
+  })
+
+  it('does not drop half of a condition, which would make it one for every request', async () => {
+    setup({ path: '/waf?tab=exceptions', exceptions: [exception(5, 'old', { rule_id: '942100', condition_variable: 'REMOTE_ADDR' })] })
+    await click('Edit', await inRow('old'))
+    await save()
+    expect(complaint()).toBe('Enter which requests it is for.')
+    expect(api.wafExceptions.update).not.toHaveBeenCalled()
+  })
+
+  it('does not make an exception for another path of one that ends with a space', async () => {
+    setup({ events: [{ ...EVENTS[0], uri: '/a%20?q=1' }], path: '/waf?tab=events' })
+    await userEvent.click(within((await screen.findAllByRole('row'))[1]).getAllByRole('button', { name: 'Make exception' })[0])
+    await save()
+    expect(complaint()).toMatch(/^The WAF cannot compare this path/)
+    expect(api.wafExceptions.create).not.toHaveBeenCalled()
+  })
+
   it('saves an old "comment" as what it has always done', async () => {
     const old = exception(5, 'old', { rule_id: '942100', rule_tag: 'attack-xss', action: 'comment' })
     setup({ path: '/waf?tab=exceptions', exceptions: [old] })

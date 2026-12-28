@@ -1891,6 +1891,7 @@
         "change": "Inserisca la nuova azione.",
         "everything": "Questo disattiverebbe l'intero WAF. Scelga firme o richieste, oppure imposti la policy su “Disattivato”.",
         "path": "Inserisca un percorso che inizia con /.",
+        "oddPath": "Il WAF non può confrontare questo percorso perché contiene un carattere speciale, come un a capo, una “\\” o uno spazio alla fine. Scegli altre richieste, ad esempio in base all’indirizzo del visitatore.",
         "value": "Indichi per quali richieste vale.",
         "sure": "Questa eccezione è molto ampia. La restringa oppure confermi qui sotto che possono passare attacchi."
       }

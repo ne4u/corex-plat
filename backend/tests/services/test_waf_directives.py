@@ -3,7 +3,7 @@ import re
 
 import pytest
 from app.models.models import WafException
-from app.services import waf_directives
+from app.services import vpatch, waf_directives
 from tests.factories import (
     make_backend,
     make_listener,
@@ -989,8 +989,8 @@ def test_exceptions_that_read_the_body_run_when_it_is_there():
     """Fields of a form are not known before, so the condition never matched."""
     when = {"condition_operator": "equals", "condition_value": "1"}
     assert _lines(rule_id="942100", condition_variable="ARGS:draft", **when) == [
-        'SecRule ARGS:draft "@streq 1" "id:990200,phase:1,pass,nolog,ctl:ruleRemoveById=942100"',
-        'SecRule ARGS:draft "@streq 1" "id:990201,phase:2,pass,nolog,ctl:ruleRemoveById=942100"',
+        'SecRule ARGS:draft "@streq 1" "id:4000000000,phase:1,pass,nolog,ctl:ruleRemoveById=942100"',
+        'SecRule ARGS:draft "@streq 1" "id:4000000001,phase:2,pass,nolog,ctl:ruleRemoveById=942100"',
     ]
     assert len(_lines(rule_id="942100", condition_variable="REQUEST_HEADERS:X-Draft", **when)) == 1
     matched = _lines(rule_id="942100", action="allow", zone="ARGS", variable="q", matcher="contains", value="x")
@@ -1002,7 +1002,7 @@ def test_exceptions_have_ids_of_their_own():
     many = WafException(id=1, name="many", rule_id=ids, condition_variable="ARGS", condition_value="1")
     after = WafException(id=2, name="after", rule_id="1", condition_variable="ARGS", condition_value="1")
     conditional, _ = waf_directives._exception_lines([many, after])
-    assert [line.split("id:")[1].split(",")[0] for line in conditional] == ["990300", "990301", "990400", "990401"]
+    assert [line.split("id:")[1].split(",")[0] for line in conditional] == ["4000000100", "4000000101", "4000000200", "4000000201"]
 
     names = ",".join(f"n{i}" for i in range(60))
     many = WafException(id=1, name="many", action="allow", rule_id="1", zone="ARGS", variable=names, value="x")
@@ -1154,3 +1154,91 @@ def test_exceptions_that_work(fields):
 )
 def test_exceptions_that_do_not_do_what_they_say(fields, problem):
     assert problem in waf_directives.exception_problem(WafException(name="ex", **fields))
+
+
+_PATH_IS = {"condition_variable": "REQUEST_FILENAME", "condition_operator": "equals"}
+
+
+@pytest.mark.parametrize(
+    ("fields", "problem"),
+    [
+        # Each was for two other fields, or for another path.
+        ({"action": "allow", "zone": "ARGS", "variable": "a\x85b"}, "special space"),
+        ({"action": "allow", "zone": "ARGS", "variable": "a\xa0b"}, "special space"),
+        ({"action": "allow", "zone": "ARGS", "variable": "a\x1fb"}, "control character"),
+        ({**_PATH_IS, "condition_value": "/a\nb"}, "line break"),
+        # Each did nothing, and nobody was told.
+        ({"condition_variable": "REMOTE_ADDR", "condition_value": "10.0.0.1, 10.0.0.2"}, "ipMatch"),
+        ({"condition_variable": "REMOTE_ADDR", "condition_value": "10.0.0.0/8"}, "ipMatch"),
+        ({"condition_variable": "REQUEST_METHOD", "condition_value": "put"}, "capital letters"),
+        ({"condition_variable": "REQUEST_HEADERS:Host", "condition_value": "Shop.Example"}, "lower case"),
+        ({"condition_variable": "REQUEST_URI", "condition_value": "/shop?q=1%27"}, "decoded address"),
+        (
+            {"action": "allow", "zone": "REQUEST_HEADERS_NAMES", "variable": "X-Tool", **_PATH_IS, "condition_value": "/a"},
+            "lower case",
+        ),
+        ({**_PATH_IS, "condition_value": "/100%25"}, "without “%”"),
+        ({**_PATH_IS, "condition_operator": "startsWith", "condition_value": "/100%"}, "without “%”"),
+    ],
+)
+def test_exceptions_that_would_do_nothing_or_something_else(fields, problem):
+    assert problem in waf_directives.exception_problem(WafException(name="ex", rule_id="942100", **fields))
+    assert not _lines(rule_id="942100", **fields)
+
+
+def test_old_exceptions_do_what_they_did():
+    """A part that never worked is no reason to take away the rest: what they let through was blocked again."""
+    when = {**_PATH_IS, "condition_operator": "startsWith", "condition_value": "/shop"}
+    by_message = {"rule_id": "942100", "rule_msg": "SQL Injection"}
+    assert _lines(**by_message, **when) == _lines(rule_id="942100", **when)
+    assert _lines(action="update", rule_tag="attack-sqli", update_action="pass", update_target="ARGS:q") == [
+        "SecRuleUpdateTargetByTag attack-sqli !ARGS:q"
+    ]
+    both = {"rule_id": "100,942100-942199", "update_action": "pass", "update_target": "ARGS:q"}
+    assert _lines(action="update", **both) == [
+        "SecRuleUpdateTargetById 100 !ARGS:q",
+        "SecRuleUpdateTargetById 942100-942199 !ARGS:q",
+        'SecRuleUpdateActionById 100 "pass"',
+    ]
+    # They are not shown as broken. A new one like that is refused.
+    for fields in ({**by_message, **when}, {"action": "update", **both}):
+        ex = WafException(name="ex", **fields)
+        assert waf_directives.saved_exception_problem(ex) is None
+        assert waf_directives.exception_problem(ex)
+
+
+@pytest.mark.parametrize(
+    ("fields", "off"),
+    [
+        ({"rule_tag": "OWASP_CRS", "variable": "Host"}, ["920280"]),
+        ({"rule_tag": "attack-protocol", "variable": "host,accept"}, ["920280", "920300"]),
+        ({"rule_tag": "OWASP_CRS", "variable": None}, ["920280", "920300", "920320", "920340", "920640"]),
+        ({"rule_tag": "OWASP_CRS", "variable": "/^user-/"}, ["920320"]),
+        ({"rule_id": "920320", "variable": "User-Agent"}, ["920320"]),
+        ({"rule_id": "920000-920999", "variable": "Content-Type"}, ["920340", "920640"]),
+        # These have nothing to do with a missing one.
+        ({"rule_tag": "attack-sqli", "variable": "Host"}, []),
+        ({"rule_id": "942100", "variable": "Host"}, []),
+        ({"rule_tag": "OWASP_CRS", "variable": "X-Tool"}, []),
+    ],
+)
+def test_a_header_that_is_left_out_is_not_missing(fields, off):
+    """The engine counts it as missing, which blocked every request."""
+    lines = _lines(action="allow", zone="REQUEST_HEADERS", **fields)
+    assert [line.removeprefix("SecRuleRemoveById ") for line in lines if "RemoveById" in line] == off
+    if "-" in (fields.get("rule_id") or "") or "/" in (fields["variable"] or ""):
+        return
+    (rule,) = _lines(action="allow", zone="REQUEST_HEADERS", **fields, condition_variable="REMOTE_ADDR", condition_value="10.0.0.1")
+    assert re.findall(r"ruleRemoveById=(\d+)", rule) == off
+
+
+def test_exceptions_have_ids_that_nobody_uses_for_signatures():
+    """From the 98th on, they were those of own signatures, and an exception for these turned others off."""
+    ex = WafException(id=98, name="ex", rule_id="942100", **_PATH_IS, condition_value="/a")
+    ((first, _), _) = waf_directives._exception_lines([ex])
+    assert "id:4000009800," in first
+    everything = WafException(id=1, name="all", **_PATH_IS, condition_value="/a")
+    ((_, off), _) = waf_directives._exception_lines([everything], patched=True)
+    ranges = [tuple(map(int, r)) for r in re.findall(r"ruleRemoveById=(\d+)-(\d+)", off)]
+    assert not any(a <= n <= b for a, b in ranges for n in (4_000_009_800, vpatch.RULE_ID_MIN, vpatch.RULE_ID_MAX))
+    assert all(any(a <= n <= b for a, b in ranges) for n in (1, 942100, 1_000_000, 9_850_000, 3_999_999_999))

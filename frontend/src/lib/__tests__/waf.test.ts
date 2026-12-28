@@ -1,6 +1,6 @@
 /// <reference types="vitest/globals" />
 import {
-  BLANK_EXCEPTION, canName, coverageOf, eventsCovered, exceptionFor, ExceptionFields, isPathStart, isTypeList, modeOf, onlyScores, outcomeOf, pathOf, problemsOf, readEvents, risksOf,
+  BLANK_EXCEPTION, canCompare, canName, coverageOf, eventsCovered, exceptionFor, ExceptionFields, isPathStart, isTypeList, modeOf, onlyScores, outcomeOf, pathOf, problemsOf, readEvents, risksOf,
   selectedBy, signaturesOf, takesScores, targetFields, targetsOf, WafData, WafEvent, WafListener, WafPolicy, whereOf, widthOf,
 } from '../waf'
 
@@ -173,6 +173,21 @@ describe('events', () => {
   it('knows names that the WAF would read as something else', () => {
     expect(['comment', 'item[2]', 'a.b-c', '/^utm_\\d/', '/*', 'über'].map(canName)).toEqual([true, true, true, true, true, true])
     expect(['a b', 'a,b', 'a;b', 'a"b', "a'b", 'a#b', 'a|b', 'a\\', '/^(a|b)/', '/a#/', '%{x}'].map(canName)).toEqual(Array(11).fill(false))
+    // The server took them for a space, and made two other names of each.
+    expect(['a\u0085b', 'a\u001fb', 'a\u00a0b', 'a\u0000b', '/a\u0085/'].map(canName)).toEqual(Array(5).fill(false))
+  })
+
+  it('knows paths that the WAF would take for another one, or for none', () => {
+    const can = (operator: string) => (path: string) => canCompare(path, operator)
+    expect(['/a b', '/über', '/a..b', '/100%'].map(can('equals'))).toEqual([true, true, true, true])
+    expect(['/a ', '/a\t', '/a\u00a0', '/a\nb', '/a\\b', '/a/../b', '/a%2fb', '/gr%F6sse'].map(can('equals'))).toEqual(Array(8).fill(false))
+    // What follows can be a code together with it.
+    expect(['/a', '/100%'].map(can('startsWith'))).toEqual([true, false])
+  })
+
+  it('has the names of headers in lower case, as the WAF does', () => {
+    expect(targetFields([{ zone: 'REQUEST_HEADERS_NAMES', name: 'X-Tool' }]).variable).toBe('x-tool')
+    expect(targetFields([{ zone: 'REQUEST_HEADERS', name: 'X-Tool' }]).variable).toBe('X-Tool')
   })
 
   it('reads the path as the WAF compares it', () => {
@@ -224,6 +239,8 @@ describe('the events that an exception takes away', () => {
     event('942100', 'ARGS:comment', '/shop/../admin'),
     event('9800000', 'REQUEST_HEADERS:x', '/shop'),
     event('942100', null, '/api', { listener_id: 2, client: '198.51.100.7' }),
+    event('100001', 'ARGS:comment', '/own', { client: '2001:db8::1', host: 'own.example' }),
+    event('920450', 'REQUEST_HEADERS_NAMES:x-tool', '/names'),
   ]
   const options = { rules: [{ id: '942100', msg: null, tags: ['attack-sqli'], hits: 1 }], tags: [], variables: [] }
   const covered = (fields: Partial<ExceptionFields>) => eventsCovered(exception(fields), EVENTS, options, policies, LISTENERS)?.map((one) => EVENTS.indexOf(one)) ?? null
@@ -235,6 +252,12 @@ describe('the events that an exception takes away', () => {
     ['a header at a path, spelled in another way', { action: 'allow', rule_id: '9800000', zone: 'REQUEST_HEADERS', variable: 'X', ...at('/shop') }, [4]],
     ['a pattern at a path, which the WAF does not use', { action: 'allow', rule_id: '942100', zone: 'ARGS', variable: '/^com/', ...at('/shop') }, []],
     ['any field', { action: 'allow', rule_id: '942100', zone: 'args' }, [0, 1, 3]],
+    ['a field for all of the CRS, so not of own signatures', { action: 'allow', rule_tag: 'OWASP_CRS', zone: 'ARGS', variable: 'comment' }, [0, 2, 3]],
+    ['a signature beside a virtual patch', { action: 'remove', rule_id: '942100,9800000' }, [0, 1, 3, 4, 5]],
+    ['a range with everything in it', { action: 'remove', rule_id: '1-9999999' }, [0, 1, 2, 3, 4, 5, 6, 7]],
+    ['the name of a header at a path, spelled in another way', { action: 'allow', rule_id: '920450', zone: 'REQUEST_HEADERS_NAMES', variable: 'X-Tool', ...at('/names') }, []],
+    ['an address, written in another way', { action: 'remove', rule_id: '100001', condition_variable: 'REMOTE_ADDR', condition_operator: 'ipMatch', condition_value: '2001:DB8:0::1' }, [6]],
+    ['a host with a port, which events do not have', { action: 'remove', rule_id: '100001', condition_variable: 'REQUEST_HEADERS:Host', condition_operator: 'equals', condition_value: 'own.example:8443' }, null],
     ['fields by a pattern', { action: 'allow', rule_id: '942100', zone: 'ARGS', variable: '/^oth/' }, [1]],
     ['a signature', { action: 'remove', rule_id: '942100' }, [0, 1, 3, 5]],
     ['a range', { action: 'remove', rule_id: '941000-941999' }, [2]],

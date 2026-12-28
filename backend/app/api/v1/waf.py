@@ -121,6 +121,10 @@ def _check_exception(db: Session, ex: WafException) -> None:
         problem = exception_problem(ex)
         if ex.waf_rule_id is not None and not db.get(WafRule, ex.waf_rule_id):
             problem = "The WAF policy of the exception does not exist"
+        # The WAF takes any other for "equals". So old ones stay as they are.
+        for operator in (ex.condition_operator, ex.matcher):
+            if operator and operator not in EXCEPTION_OPERATORS:
+                problem = f"There is no way to compare called “{operator}”"
     if problem:
         db.rollback()
         raise HTTPException(status_code=400, detail=problem)

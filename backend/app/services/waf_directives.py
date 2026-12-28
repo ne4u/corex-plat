@@ -2,6 +2,7 @@ import ipaddress
 import os
 import re
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -68,12 +69,19 @@ _CLIMBING_PATH = r"[\\%]|(?:^|/)\.\.(?:[/;?#\x00-\x20]|$)"
 _CLEAR_TYPE = r"\A\s*[\w.+-]+/[\w.+-]+\s*(?:;|\z)"
 
 
+# The rules that make the exceptions. Not where people number their own
+# signatures: an exception for those would turn off other exceptions.
+_EXCEPTION_ID_MIN = 4_000_000_000
+
+
 def _all_off(patched: bool) -> str:
     """The action that takes a request out of the WAF. Virtual patches stay on,
-    if the listener has any: they are for holes that are known to be there."""
+    if the listener has any: they are for holes that are known to be there. So
+    do the exceptions after this one, as they can be for virtual patches."""
     if not patched:
         return "ctl:ruleEngine=Off"
-    return f"ctl:ruleRemoveById=1-{vpatch.RULE_ID_MIN - 1},ctl:ruleRemoveById={vpatch.RULE_ID_MAX + 1}-{2**32 - 1}"
+    ranges = [(1, vpatch.RULE_ID_MIN - 1), (vpatch.RULE_ID_MAX + 1, _EXCEPTION_ID_MIN - 1)]
+    return ",".join(f"ctl:ruleRemoveById={first}-{last}" for first, last in ranges)
 
 
 def _chain(start: str, links: list[tuple[str, str]], then: str) -> list[str]:
@@ -143,7 +151,7 @@ def _body_type_lines(rules: list[WafRule]) -> list[str]:
 # (953100, 956100). Custom rules can add a type: the directive accumulates.
 _RESPONSE_BODY_TYPES = "text/plain text/html text/xml"
 
-_OP_MAP = {
+EXCEPTION_OPERATORS = {
     "equals": "@streq",
     "contains": "@contains",
     "regex": "@rx",
@@ -245,7 +253,7 @@ def _action_problem(text: str) -> str | None:
 
 def _seclang_op(op: str | None) -> str:
     """Map a matcher/condition operator name to a SecLang @operator."""
-    return _OP_MAP.get(_safe_token(op), "@streq")
+    return EXCEPTION_OPERATORS.get(_safe_token(op), "@streq")
 
 
 def _compare(op: str | None, value: str | None) -> str:
@@ -307,6 +315,40 @@ def _regex_problem(op: str, pattern: str) -> str | None:
     return validate_rust_compatible_regex(pattern)[0] if op == "regex" else None
 
 
+def _as_used(ex: Any) -> list[Any]:
+    """An exception as those that do what it does. Before there were checks, the
+    engine left out what it could not do, and the rest of the exception worked."""
+    names = (
+        "id name action rule_id rule_tag rule_msg zone variable matcher value update_action update_target"
+        " condition_variable condition_operator condition_value"
+    )
+    fields = {name: getattr(ex, name, None) for name in names.split()}
+    ids, others = _split_multi(ex.rule_id), bool(_split_multi(ex.rule_tag) or _split_msgs(ex.rule_msg))
+    action, condition = _safe_token(ex.action) or "remove", _safe_token(ex.condition_variable)
+    if (ids or _split_multi(ex.rule_tag)) and _split_msgs(ex.rule_msg):
+        if condition or (action == "allow" and _one_line(ex.value)):
+            return [SimpleNamespace(**fields | {"rule_msg": None})]
+    if action == "update" and not condition and _safe_token(ex.update_target):
+        if others or any("-" in i for i in ids):
+            # Only the field was left out. The action was for those with an ID.
+            field = {"action": "allow", "zone": ex.update_target, "variable": None, "value": None}
+            parts = [SimpleNamespace(**fields | field)]
+            if single := [i for i in ids if "-" not in i]:
+                changed = {"rule_id": ",".join(single), "rule_tag": None, "rule_msg": None, "update_target": None}
+                parts.append(SimpleNamespace(**fields | changed))
+            return parts
+    return [ex]
+
+
+def saved_exception_problem(ex: Any) -> str | None:
+    """Why one that is there does nothing, or not all that it says."""
+    return next((problem for part in _as_used(ex) if (problem := exception_problem(part))), None)
+
+
+# White space that is part of a name for the engine, but not for str.split().
+_ODD_SPACE = r"[^\S \t\r\n]|[\x00-\x08\x0e-\x1f\x7f]"
+
+
 def exception_problem(ex: Any) -> str | None:
     """Why an exception is not used: it would do nothing, do more than it says,
     or keep the agent from loading the config."""
@@ -318,6 +360,9 @@ def exception_problem(ex: Any) -> str | None:
     matched = action == "allow" and bool(_one_line(ex.value))
     ranges = any("-" in i for i in ids)
 
+    if any(re.search(_ODD_SPACE, text or "") for text in (ex.rule_id, ex.rule_tag, ex.zone, ex.variable)):
+        # It would be one for two other fields.
+        return "The name of a field cannot have a control character or a special space in it"
     if action not in ("remove", "allow", "comment", "update"):
         return f"“{action}” is nothing that an exception can do"
     for i in ids:
@@ -386,15 +431,71 @@ def exception_problem(ex: Any) -> str | None:
             return f"“{unknown.strip()}” is not an IP address or network"
         if problem := _regex_problem(op, text):
             return problem
-    path = value.partition("?")[0] if variables == ["REQUEST_URI"] else value
-    if (
-        variables in (["REQUEST_FILENAME"], ["REQUEST_URI"])
-        and operator in ("", "equals", "startsWith")
-        and (not path.startswith("/") or re.search(_CLIMBING_PATH, path))
+    exact = operator in ("", "equals")
+    if exact and variables == ["REMOTE_ADDR"] and not re.fullmatch(r"[0-9a-fA-F.:]+", value):
+        return "“equals” is for one IP address. Use “ipMatch” for several, or a network"
+    if exact and variables == ["REQUEST_METHOD"] and value != value.upper():
+        return "Write the method in capital letters"
+    if exact and [v.upper() for v in variables] == ["REQUEST_HEADERS:HOST"] and value != value.lower():
+        return "Write the host in lower case"
+    if (condition or matched) and any(
+        zone == "REQUEST_HEADERS_NAMES" and name != name.lower() for zone, _, name in (t.partition(":") for t in targets)
     ):
-        # It is compared with the decoded path, and climbing ones never match.
-        return "The path has to start with /, without “%”, “\\” and “..”. Write “/my page”, not “/my%20page”"
+        return "With a condition, the names of headers have to be in lower case"
+    if variables in (["REQUEST_FILENAME"], ["REQUEST_URI"]) and (exact or operator == "startsWith"):
+        path = value.partition("?")[0] if variables == ["REQUEST_URI"] else value
+        if "\n" in (ex.condition_value or "").strip().replace("\r", "\n"):
+            return "The path cannot have a line break in it"
+        # It is compared with the decoded path, and climbing ones never match. An
+        # exact one has nowhere to climb, so it can have a “%” that is no code.
+        if not path.startswith("/") or re.search(_climbing(variables, operator, value), path):
+            return "The path has to start with /, without “%”, “\\” and “..”. Write “/my page”, not “/my%20page”"
+        if "?" in value and re.search(r"%[0-9a-fA-F]{2}", value):
+            return "It is compared with the decoded address. Write “?q=a b”, not “?q=a%20b”"
     return None
+
+
+def _climbing(variables: list[str], operator: str, value: str) -> str:
+    if variables == ["REQUEST_FILENAME"] and operator in ("", "equals") and "%" in value:
+        return _CLIMBING_PATH.replace(r"[\\%]", r"\\|%[0-9a-fA-F]{2}", 1)
+    return _CLIMBING_PATH
+
+
+# Signatures that a header is missing. For the engine, one that is left out is.
+_MISSING_HEADER = {
+    920280: "host", 920300: "accept", 920320: "user-agent", 920340: "content-type", 920640: "content-type",
+}
+
+
+def _missing_too(selectors: list[tuple[str, str]], targets: list[str]) -> list[str]:
+    """The signatures that would match any request once their header is left out."""
+    zones = [t.lower().partition(":") for t in targets]
+    names = {name for zone, _, name in zones if zone == "request_headers"}
+
+    def chosen(number: int) -> bool:
+        for kind, value in selectors:
+            first, _, last = value.partition("-")
+            if kind == "Id" and int(first) <= number <= int(last or first):
+                return True
+            # Which signatures are in a group is not known here. Those for one kind
+            # of attack are not among them.
+            if kind != "Id" and (not value.startswith("attack-") or value == "attack-protocol"):
+                return True
+        return False
+
+    return [
+        str(number)
+        for number, name in _MISSING_HEADER.items()
+        if chosen(number) and any(n in ("", name) or (n[0] == n[-1] == "/" and _matches(n[1:-1], name)) for n in names)
+    ]
+
+
+def _matches(pattern: str, name: str) -> bool:
+    try:
+        return re.search(pattern, name, re.IGNORECASE) is not None
+    except re.error:
+        # Written for another engine. It may match.
+        return True
 
 
 def _exception_ctl_actions(action: str, rule_ids: list[str], rule_tags: list[str], targets: list[str]) -> list[str]:
@@ -406,7 +507,8 @@ def _exception_ctl_actions(action: str, rule_ids: list[str], rule_tags: list[str
     if action in ("remove", "comment"):
         return [f"ctl:ruleRemoveBy{k}={v}" for k, v in selectors]
     if action == "allow":
-        return [f"ctl:ruleRemoveTargetBy{k}={v};{t}" for k, v in selectors for t in targets]
+        missing = [f"ctl:ruleRemoveById={i}" for i in _missing_too(selectors, targets)]
+        return [f"ctl:ruleRemoveTargetBy{k}={v};{t}" for k, v in selectors for t in targets] + missing
     return []
 
 
@@ -438,7 +540,7 @@ def _exception_lines(exceptions: list[WafException], patched: bool = False) -> t
     unconditional: list[str] = []
     ex_id = 0
 
-    for ex in exceptions:
+    for ex in (part for ex in exceptions for part in _as_used(ex)):
         if exception_problem(ex):
             continue
         action = _safe_token(ex.action) or "remove"
@@ -459,7 +561,8 @@ def _exception_lines(exceptions: list[WafException], patched: bool = False) -> t
                 compare = _compare(ex.condition_operator, ex.condition_value)
                 links.append((f'{"|".join(variables)} "{compare}"', ""))
             if set(map(_variable_name, variables)) & _PATH_VARIABLES:
-                links.append((f'REQUEST_FILENAME "!@rx {_escape_pattern(_CLIMBING_PATH)}"', "t:none,t:urlDecodeUni"))
+                climbing = _climbing(variables, _safe_token(ex.condition_operator), _one_line(ex.condition_value))
+                links.append((f'REQUEST_FILENAME "!@rx {_escape_pattern(climbing)}"', "t:none,t:urlDecodeUni"))
             # Each pair is what the request has to match, and what is off then.
             cases: list[tuple[list[tuple[str, str]], list[str], list[str]]] = []
             if content:
@@ -476,7 +579,7 @@ def _exception_lines(exceptions: list[WafException], patched: bool = False) -> t
 
             # Each has room for 100 ids, but can need more. ex.id is None for
             # unsaved (preview) exceptions.
-            ex_id = max(ex_id, 990200 + (ex.id or 0) * 100)
+            ex_id = max(ex_id, _EXCEPTION_ID_MIN + (ex.id or 0) * 100)
             for matches, reads, ctls in cases:
                 reads_body = any(_variable_name(v) not in _HEADER_VARIABLES for v in reads)
                 for phase in (1, 2) if reads_body else (1,):
@@ -500,6 +603,8 @@ def _exception_lines(exceptions: list[WafException], patched: bool = False) -> t
             if action == "update":
                 unconditional.append(f'SecRuleUpdateActionById {selector} "{_safe_token(ex.update_action)}"')
             unconditional.extend(f"SecRuleUpdateTargetBy{kind} {selector} !{target}" for target in targets)
+        if action == "allow":
+            unconditional.extend(f"SecRuleRemoveById {i}" for i in _missing_too(selectors, targets))
 
     return conditional, unconditional
 

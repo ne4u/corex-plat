@@ -1891,6 +1891,7 @@
         "change": "Geben Sie die neue Aktion ein.",
         "everything": "Das würde die ganze WAF ausschalten. Wählen Sie Signaturen oder Anfragen aus oder stellen Sie die Richtlinie auf „Aus“.",
         "path": "Geben Sie einen Pfad ein, der mit / beginnt.",
+        "oddPath": "Die WAF kann diesen Pfad nicht vergleichen, weil er ein Sonderzeichen enthält, etwa einen Zeilenumbruch, ein „\\“ oder ein Leerzeichen am Ende. Wählen Sie andere Anfragen, zum Beispiel nach der Adresse des Besuchers.",
         "value": "Geben Sie an, für welche Anfragen sie gilt.",
         "sure": "Diese Ausnahme ist sehr weit. Machen Sie sie enger oder bestätigen Sie unten, dass Angriffe durchkommen können."
       }
