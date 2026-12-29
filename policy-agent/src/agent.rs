@@ -6,6 +6,7 @@
 //! The admin UI shows this order: frontend/src/components/CheckOrder.tsx.
 //! Skip actions of the security rules leave out later stages only.
 
+use std::fmt::Arguments;
 use std::future::Future;
 use std::net::IpAddr;
 use std::path::Path;
@@ -2374,20 +2375,16 @@ impl PolicyAgent {
             }
         };
         if let Some((rule, hit)) = matched {
-            let record = |module: &'static str, action: EvAction, detail: serde_json::Value| {
-                if rule.log {
-                    self.events.record(req, module, action, detail);
-                }
-            };
+            let record = |action: EvAction, msg: Arguments| self.record_rule(req, rule, action, msg);
             match hit {
                 RuleHit::Block(status, name) => {
-                    record("rules", EvAction::Deny(status), json!({"msg": name}));
+                    record(EvAction::Deny(status), format_args!("{name}"));
                     let mut v = Verdict::deny(status as i32, &format!("policy: rule {name}"));
                     v.vars.push(("rule".into(), name.into()));
                     return attach_risk(v);
                 }
                 RuleHit::Redirect(url, code) => {
-                    record("rules", EvAction::Redirect, json!({"msg": url.clone()}));
+                    record(EvAction::Redirect, format_args!("rule '{}' redirect to {url}", rule.name));
                     return attach_risk(Verdict {
                         action: "redirect".into(),
                         status: Some(code as i32),
@@ -2396,11 +2393,7 @@ impl PolicyAgent {
                     });
                 }
                 RuleHit::CustomResponse(status, ct, body) => {
-                    record(
-                        "rules",
-                        EvAction::Deny(status),
-                        json!({"msg": "custom response"}),
-                    );
+                    record(EvAction::Deny(status), format_args!("rule '{}' custom response", rule.name));
                     return attach_risk(Verdict {
                         action: "deny".into(),
                         status: Some(status as i32),
@@ -2431,13 +2424,13 @@ impl PolicyAgent {
                         // the rate limits and get past the WAF.
                         Challenge::Solved => {}
                         Challenge::Verdict(v) => {
-                            record("rules", EvAction::Challenge, json!({"msg": "challenge"}));
+                            record(EvAction::Challenge, format_args!("rule '{}' challenge", rule.name));
                             return attach_risk(*v);
                         }
                     }
                 }
                 RuleHit::Allow => {
-                    record("rules", EvAction::Allow, json!({"msg": "allow"}));
+                    record(EvAction::Allow, format_args!("rule '{}' allow", rule.name));
                     past_waf();
                     let mut v = Verdict::allow();
                     apply_claim_headers(&mut v, &claim_headers, &strip_headers);
@@ -2449,7 +2442,7 @@ impl PolicyAgent {
                     all,
                 } => {
                     if all {
-                        record("rules", EvAction::Allow, json!({"msg": "skip_all"}));
+                        record(EvAction::Allow, format_args!("rule '{}' skip_all", rule.name));
                         past_waf();
                         let mut v = Verdict::allow();
                         apply_claim_headers(&mut v, &claim_headers, &strip_headers);
@@ -2890,6 +2883,14 @@ impl PolicyAgent {
         None
     }
 
+    /// What a rule did with a request or response. `msg` has to name the rule:
+    /// nothing else in the event does.
+    fn record_rule(&self, req: &Request, rule: &SecurityRuleCfg, action: EvAction, msg: Arguments) {
+        if rule.log {
+            self.events.record(req, "rules", action, json!({"msg": msg.to_string()}));
+        }
+    }
+
     /// The match of a rule that does nothing else. It is what the rule is for,
     /// so its "Log Action" switch does not turn it off.
     fn record_logged_rule(&self, req: &Request, rule: &SecurityRuleCfg) {
@@ -3142,18 +3143,14 @@ impl PolicyAgent {
         let matched = RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx, &mut logged);
         if let Some((rule, hit)) = matched {
             *no_log |= rule.no_log;
-            let record = |action: EvAction, detail: serde_json::Value| {
-                if rule.log {
-                    self.events.record(req, "rules", action, detail);
-                }
-            };
+            let record = |action: EvAction, msg: Arguments| self.record_rule(req, rule, action, msg);
             match hit {
                 RuleHit::Block(status, name) => {
-                    record(EvAction::Deny(status), json!({"msg": name}));
+                    record(EvAction::Deny(status), format_args!("{name}"));
                     return Verdict::deny(status as i32, &format!("policy: rule {name}"));
                 }
                 RuleHit::Redirect(url, code) => {
-                    record(EvAction::Redirect, json!({"msg": url.clone()}));
+                    record(EvAction::Redirect, format_args!("rule '{}' redirect to {url}", rule.name));
                     return Verdict {
                         action: "redirect".into(),
                         status: Some(code as i32),
@@ -3162,7 +3159,7 @@ impl PolicyAgent {
                     };
                 }
                 RuleHit::CustomResponse(status, ct, body) => {
-                    record(EvAction::Deny(status), json!({"msg": "custom response"}));
+                    record(EvAction::Deny(status), format_args!("rule '{}' custom response", rule.name));
                     return Verdict {
                         action: "deny".into(),
                         status: Some(status as i32),
@@ -6471,6 +6468,50 @@ mod tests {
         let events = events_of("rules", &path, 2).await;
         let said: Vec<_> = events.iter().map(|e| (&e["action"], &e["detail"]["msg"])).collect();
         assert_eq!(said, [(&json!("pass"), &json!("rule 'watch' matched (log)")), (&json!("deny"), &json!("stop"))]);
+    }
+
+    /// Of two rules that challenge, the events did not say which one it was.
+    #[tokio::test]
+    async fn the_event_of_a_rule_names_it() {
+        let any = json!({"type": "literal", "value": true});
+        let answered = json!({"type": "compare", "field": "http.response.status_code", "op": "=", "value": 200});
+        let to_page = "rule 'r 1' redirect to /moved";
+        let cases = [
+            ("block", &any, "deny", "r 1"),
+            ("redirect", &any, "redirect", to_page),
+            ("custom_response", &any, "deny", "rule 'r 1' custom response"),
+            ("challenge", &any, "challenge", "rule 'r 1' challenge"),
+            ("allow", &any, "pass", "rule 'r 1' allow"),
+            ("skip_all", &any, "pass", "rule 'r 1' skip_all"),
+            ("block", &answered, "deny", "r 1"),
+            ("redirect", &answered, "redirect", to_page),
+            ("custom_response", &answered, "deny", "rule 'r 1' custom response"),
+        ];
+        for (action, ast, result, msg) in cases {
+            for log in [true, false] {
+                let path = events_path();
+                let params = match action {
+                    "redirect" => json!({"url": "/moved"}),
+                    _ => json!({}),
+                };
+                let agent = ruled_agent(Some(valkey_with_a_solved_challenge().await), &path, json!({"security_rules": [
+                    {"id": 1, "name": "r 1", "enabled": true, "action": action, "log": log, "status": 451,
+                     "action_params": params, "expression_ast": ast},
+                    // Always recorded, so there is an event to wait for.
+                    {"id": 2, "name": "last", "enabled": true, "action": "log", "priority": -1, "expression_ast": ast},
+                ]}));
+                let (request, response) = exchange("a", "1-1", "/", "fine");
+                agent.handle(if ast == &any { &request } else { &response }).await;
+                let events = events_of("rules", &path, 1 + usize::from(log)).await;
+                let said: Vec<_> = events
+                    .iter()
+                    .map(|e| (e["action"].as_str().unwrap(), e["msg"].as_str().unwrap()))
+                    .collect();
+                let mut want = vec![("pass", "rule 'last' matched (log)")];
+                want.extend(log.then_some((result, msg)));
+                assert_eq!(said, want, "{action}, log {log}, {ast}");
+            }
+        }
     }
 
     /// "Suppress Request Log" was lost if the rule did not end the checks.
