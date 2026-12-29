@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "corex-manager.labels" . | nindent 4 }}
 spec:
-  serviceName: {{ .Release.Name }}-corex
+  serviceName: {{ .Release.Name }}-corex-headless
   replicas: {{ .Values.corexPod.replicas }}
   selector:
     matchLabels:
@@ -22,18 +22,44 @@ spec:
         {{- end }}
     spec:
       shareProcessNamespace: {{ .Values.corexPod.shareProcessNamespace }}
+      serviceAccountName: {{ include "corex-manager.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      # Kubernetes would set VALKEY_PORT=tcp://<address>:6379 for the service
+      # "valkey", and the api reads that variable as its own setting.
+      enableServiceLinks: false
+      {{- with .Values.corexPod.angie.sysctls }}
       securityContext:
         sysctls:
-          {{- range $sysctl := .Values.corexPod.angie.sysctls }}
+          {{- range $sysctl := . }}
           - name: {{ $sysctl | splitList "=" | first }}
             value: {{ $sysctl | splitList "=" | last | quote }}
           {{- end }}
+      {{- end }}
 
       volumes:
+        # What automountServiceAccountToken would give to every container.
+        - name: api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3607
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
         - name: angie-data
           {{- if .Values.angieData.persistence.enabled }}
           persistentVolumeClaim:
             claimName: angie-data
+          {{- else if gt (int .Values.corexPod.replicas) 1 }}
+          {{- fail "corexPod.replicas > 1 needs angieData.persistence.enabled: each pod can apply a config, and the WAF rules it refers to must be there for all of them" }}
           {{- else }}
           emptyDir: {}
           {{- end }}
@@ -72,9 +98,11 @@ spec:
             - name: https
               containerPort: 443
               protocol: TCP
+            {{- if .Values.ha.enabled }}
             - name: remote-node
-              containerPort: 9100
+              containerPort: {{ .Values.ha.peerPort }}
               protocol: TCP
+            {{- end }}
             - name: angie-stats
               containerPort: 8404
               protocol: TCP
@@ -85,6 +113,10 @@ spec:
           env:
             - name: POLICY_AGENT_SOCKET
               value: "unix:/run/xngin/policy.sock"
+            # Who reaches the receiver can replace the config: only other pods
+            # of an HA setup have to.
+            - name: REMOTE_NODE_API_LISTEN
+              value: "{{ if .Values.ha.enabled }}0.0.0.0{{ else }}127.0.0.1{{ end }}:{{ include "corex-manager.receiverPort" . }}"
             {{- if .Values.ha.enabled }}
             - name: HA_ENABLED
               value: "true"
@@ -155,6 +187,10 @@ spec:
             {{- if .Values.ha.enabled }}
             - name: HA_ENABLED
               value: "true"
+            {{- if not (hasKey .Values.env "HAPROXY_INSTANCES") }}
+            - name: HAPROXY_INSTANCES
+              value: {{ include "corex-manager.instances" . | quote }}
+            {{- end }}
             - name: HAPROXY_PEER_PORT
               value: {{ .Values.ha.peerPort | quote }}
             {{- if .Values.ha.sentinel.enabled }}
@@ -177,6 +213,9 @@ spec:
               mountPath: /app/certs
             - name: xngin-run
               mountPath: /run/xngin
+            - name: api-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
           resources:
             {{- toYaml .Values.corexPod.api.resources | nindent 12 }}
 

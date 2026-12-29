@@ -11,6 +11,9 @@ metadata:
   {{- end }}
 spec:
   type: {{ .Values.corexService.type }}
+  {{- with .Values.corexService.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ . }}
+  {{- end }}
   {{- if and (eq .Values.corexService.type "NodePort") .Values.corexService.nodePort }}
   ports:
     - name: http

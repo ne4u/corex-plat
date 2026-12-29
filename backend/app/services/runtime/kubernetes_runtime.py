@@ -17,6 +17,7 @@ Container names within the Pod are configured via:
 from __future__ import annotations
 
 import logging
+import shlex
 import time
 
 from ..config import get_settings
@@ -79,11 +80,11 @@ class KubernetesRuntime(RuntimeBackend):
         """Return True if the K8s client is initialized and pod info is available."""
         return self._api is not None and bool(self._pod_name)
 
-    def _exec_in_container(self, container: str, command: list[str], timeout: int = 30) -> tuple[int, str]:
-        """Exec a command in a container of this Pod and return (exit_code, output).
+    def _exec(self, container: str, command: list[str], timeout: int = 30) -> tuple[int, str]:
+        """Run a command in a container of this Pod: (exit code, output).
 
-        Uses the Kubernetes stream API. The exit code is extracted from the
-        response if available; otherwise inferred from stderr content.
+        The exit code is -1 if the command could not be run or did not end in
+        time. A shell runs it, because the policy-agent image has no other `kill`.
         """
         if not self._ready():
             return -1, f"Kubernetes runtime not ready: {self._init_error or 'pod name not set'}"
@@ -94,73 +95,24 @@ class KubernetesRuntime(RuntimeBackend):
                 self._pod_name,
                 self._namespace,
                 container=container,
-                command=command,
+                command=["sh", "-c", shlex.join(command)],
                 stderr=True,
                 stdin=False,
                 stdout=True,
                 tty=False,
                 _preload_content=False,
             )
-            # Read all output
-            output_bytes = b""
-            stderr_bytes = b""
             try:
-                output_bytes = resp.read_stdout(timeout=timeout) or b""
-                stderr_bytes = resp.read_stderr(timeout=timeout) or b""
-            except Exception:
-                pass
-            resp.close()
-
-            combined = ""
-            if output_bytes:
-                if isinstance(output_bytes, bytes):
-                    combined += output_bytes.decode("utf-8", errors="replace")
-                else:
-                    combined += output_bytes
-            if stderr_bytes:
-                if isinstance(stderr_bytes, bytes):
-                    combined += stderr_bytes.decode("utf-8", errors="replace")
-                else:
-                    combined += stderr_bytes
-
-            # The Kubernetes exec API doesn't always return an exit code
-            # directly via the stream. We use the channel status to determine
-            # success. If we can't determine it, treat non-empty stderr as
-            # a potential error but still return 0 (the command ran).
-            # For angie -t, a non-zero exit produces error text in stdout.
-            return 0, combined.strip()
+                # The output comes in pieces, and the exit code after the last.
+                resp.run_forever(timeout=timeout)
+                if resp.is_open():
+                    return -1, f"no result after {timeout} s"
+                code = resp.returncode  # before read_all, which drops it
+                return code, resp.read_all().strip()
+            finally:
+                resp.close()
         except Exception as exc:
             return -1, f"Kubernetes exec failed: {exc}"
-
-    def _exec_with_exit_code(self, container: str, command: list[str], timeout: int = 30) -> tuple[int, str]:
-        """Exec a command and capture the real exit code.
-
-        Wraps the command in ``sh -c '...; echo EXIT_CODE:$?'`` so we can
-        parse the exit code from the output stream.
-        """
-        if not self._ready():
-            return -1, f"Kubernetes runtime not ready: {self._init_error or 'pod name not set'}"
-
-        cmd_str = " ".join(command)
-        wrapped = ["sh", "-c", f"{cmd_str}; echo EXIT_CODE:$?"]
-        ec, output = self._exec_in_container(container, wrapped, timeout=timeout)
-        if ec != 0:
-            return ec, output
-
-        # Parse the EXIT_CODE:N line from the end of the output
-        lines = output.rstrip().split("\n")
-        real_ec = 0
-        if lines:
-            last = lines[-1].strip()
-            if last.startswith("EXIT_CODE:"):
-                try:
-                    real_ec = int(last.split(":", 1)[1])
-                except (ValueError, IndexError):
-                    pass
-                # Remove the EXIT_CODE line from the output
-                output = "\n".join(lines[:-1]).strip()
-
-        return real_ec, output
 
     # ------------------------------------------------------------------
     # Data plane (Angie) operations
@@ -170,7 +122,7 @@ class KubernetesRuntime(RuntimeBackend):
         """Run ``angie -t -c <config_path>`` in the Angie container."""
         if not self._ready():
             return False, f"angie container check failed: {self._init_error or 'Kubernetes runtime not ready'}"
-        ec, output = self._exec_with_exit_code(
+        ec, output = self._exec(
             self._angie_container,
             ["angie", "-t", "-c", config_path],
             timeout=30,
@@ -183,13 +135,13 @@ class KubernetesRuntime(RuntimeBackend):
         """Run *command* in the Angie container."""
         if not self._ready():
             return -1, self._init_error or "Kubernetes runtime not ready"
-        return self._exec_with_exit_code(self._angie_container, command, timeout=timeout)
+        return self._exec(self._angie_container, command, timeout=timeout)
 
     def reload_dataplane(self) -> bool:
         """SIGHUP PID 1 in the angie container — graceful master reload."""
         if not self._ready():
             return False
-        ec, output = self._exec_with_exit_code(
+        ec, output = self._exec(
             self._angie_container,
             ["kill", "-HUP", "1"],
             timeout=15,
@@ -204,7 +156,7 @@ class KubernetesRuntime(RuntimeBackend):
         """Run ``angie -V`` in the Angie container."""
         if not self._ready():
             return None
-        ec, output = self._exec_in_container(
+        ec, output = self._exec(
             self._angie_container,
             ["angie", "-V"],
             timeout=15,
@@ -250,21 +202,20 @@ class KubernetesRuntime(RuntimeBackend):
     def restart_agent(self) -> bool:
         """Restart the policy-agent container within the Pod.
 
-        Kubernetes cannot restart a single container in a pod without rolling
-        the whole pod. With ``shareProcessNamespace: true``, we send SIGTERM
-        to PID 1 in the agent container, which causes the container to exit
-        and restart (the pod stays up). If that fails, we fall back to
-        deleting the pod (which causes a brief restart of all containers).
+        The Kubernetes API cannot restart a single container. So we send
+        SIGTERM to PID 1 in the agent container, which exits, and Kubernetes
+        starts it again (the pod stays up). That needs
+        ``shareProcessNamespace: false``, or PID 1 is the pod's pause process.
+        If it fails, we fall back to deleting the pod (which causes a brief
+        restart of all containers).
         """
         if not self._ready():
             return False
 
-        # Strategy 1: kill PID 1 in the agent container (requires
-        # shareProcessNamespace: true). The K8s exec API runs in the
-        # container's namespace, so we use `kill -TERM 1` which targets
-        # the container's init process.
+        # Strategy 1: kill PID 1 in the agent container. The K8s exec API runs
+        # in the container's namespace, where that is the agent.
         try:
-            ec, output = self._exec_with_exit_code(
+            ec, output = self._exec(
                 self._agent_container,
                 ["kill", "-TERM", "1"],
                 timeout=10,
@@ -276,7 +227,7 @@ class KubernetesRuntime(RuntimeBackend):
         except Exception as exc:
             logger.warning("kill -TERM 1 in agent container failed: %s", exc)
 
-        # Strategy 2: delete the pod so it gets recreated by the Deployment.
+        # Strategy 2: delete the pod so it gets recreated by the StatefulSet.
         # This restarts all containers in the pod (including Angie) — a
         # brief interruption. Used only as a fallback.
         try:
@@ -286,7 +237,7 @@ class KubernetesRuntime(RuntimeBackend):
                 namespace=self._namespace,
                 body=k8s_client.V1DeleteOptions(),
             )
-            logger.info("Pod deleted for restart; Deployment will recreate it")
+            logger.info("Pod deleted for restart; the StatefulSet will recreate it")
             return True
         except Exception as exc:
             logger.error("Failed to delete pod for agent restart: %s", exc)
@@ -304,7 +255,7 @@ class KubernetesRuntime(RuntimeBackend):
         # kill accepts -HUP / -USR1 (or -s SIGNAL); keep portable short form.
         flag = {"SIGHUP": "-HUP", "SIGUSR1": "-USR1"}.get(signal, f"-{signal}")
         try:
-            ec, output = self._exec_with_exit_code(
+            ec, output = self._exec(
                 self._agent_container,
                 ["kill", flag, "1"],
                 timeout=10,
@@ -341,13 +292,13 @@ class KubernetesRuntime(RuntimeBackend):
     def restart_vector(self) -> bool:
         """Restart the vector sidecar within the Pod.
 
-        Mirrors restart_agent: SIGTERM to PID 1 in the vector container
-        (requires shareProcessNamespace), with pod deletion as fallback.
+        Mirrors restart_agent: SIGTERM to PID 1 in the vector container, with
+        pod deletion as fallback.
         """
         if not self._ready():
             return False
         try:
-            ec, output = self._exec_with_exit_code(
+            ec, output = self._exec(
                 self._vector_container,
                 ["kill", "-TERM", "1"],
                 timeout=10,
@@ -375,7 +326,7 @@ class KubernetesRuntime(RuntimeBackend):
         """Exec a command inside the vector sidecar."""
         if not self._ready():
             return False, f"vector container not available: {self._init_error or 'Kubernetes runtime not ready'}"
-        ec, output = self._exec_with_exit_code(
+        ec, output = self._exec(
             self._vector_container,
             list(command),
             timeout=timeout,
@@ -466,7 +417,7 @@ class KubernetesRuntime(RuntimeBackend):
         if not self._ready():
             return False, f"Kubernetes runtime not ready: {self._init_error or 'pod name not set'}"
         try:
-            ec, output = self._exec_with_exit_code(container, ["kill", "-TERM", "1"], timeout=10)
+            ec, output = self._exec(container, ["kill", "-TERM", "1"], timeout=10)
             if ec == 0:
                 logger.info("%s container signaled to restart (SIGTERM to PID 1)", service)
                 return True, ""

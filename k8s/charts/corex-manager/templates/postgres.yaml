@@ -30,7 +30,7 @@ spec:
             - name: POSTGRES_USER
               value: {{ .Values.postgres.user | quote }}
             - name: POSTGRES_PASSWORD
-              value: {{ .Values.postgres.password | quote }}
+              value: {{ required "postgres.password is required" .Values.postgres.password | quote }}
           ports:
             - name: postgres
               containerPort: 5432

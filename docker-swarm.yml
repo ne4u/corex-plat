@@ -16,8 +16,12 @@
 #     ban, and Page-Protect state replicate through Valkey in HA mode
 #   - Valkey: primary + replica + 3 Sentinels for quorum failover
 #   - Config pushes go through the per-node receiver API (:9100) —
-#     HAPROXY_INSTANCES lists each replica's receiver URL; the runtime's
-#     docker.sock path is bypassed under SWARM_MODE
+#     tasks.angie resolves to every replica; the runtime's docker.sock path
+#     is bypassed under SWARM_MODE
+#
+# Restarts are not limited (no max_attempts), like `unless-stopped` in
+# docker-compose.yml. Swarm would count over the whole life of a service, and
+# has no depends_on: on the first start the api fails until postgres is up.
 #
 # Single-instance mode (HA_ENABLED=false):
 #   - angie / policy-agent / valkey: 1 replica each, no Sentinel
@@ -31,7 +35,8 @@
 # HA-specific (set when HA_ENABLED=true):
 #   HA_ENABLED=true
 #   SWARM_MODE=true
-#   HAPROXY_INSTANCES=angie=http://tasks.corex_angie:9100,...
+#   HAPROXY_INSTANCES=angie=http://tasks.angie:9100   (the default; the api
+#     finds every replica behind this name)
 #   VALKEY_SENTINEL_ENABLED=true
 #   VALKEY_SENTINEL_HOSTS=valkey-sentinel:26379
 #   VALKEY_SENTINEL_SERVICE=mymaster
@@ -67,11 +72,12 @@ services:
       - POLICY_AGENT_EVENTS_PATH=/app/data/policy-agent-events.jsonl
       # XNAP over TCP — swarm tasks don't share a filesystem for the unix
       # socket. The service name resolves to the agent VIP; the keepalive
-      # pool spreads connections across agent replicas.
-      - POLICY_AGENT_SOCKET=${POLICY_AGENT_SOCKET:-tcp:policy-agent:9000}
+      # pool spreads connections across agent replicas. Not from .env, which has
+      # the unix socket of the other installations.
+      - POLICY_AGENT_SOCKET=tcp:policy-agent:9000
       - POLICY_AGENT_DEBUG_URL=${POLICY_AGENT_DEBUG_URL:-http://policy-agent:9200}
       - CERT_DIR=/app/certs
-      - REMOTE_NODE_API_URL=${REMOTE_NODE_API_URL:-http://angie:9100}
+      - REMOTE_NODE_API_URL=${REMOTE_NODE_API_URL:-http://tasks.angie:9100}
       - REMOTE_NODE_API_ENABLED=${REMOTE_NODE_API_ENABLED:-true}
       - REMOTE_NODE_API_USER=${REMOTE_NODE_API_USER:-admin}
       - REMOTE_NODE_API_PASSWORD=${REMOTE_NODE_API_PASSWORD:-}
@@ -91,7 +97,7 @@ services:
       - POLICY_STATE_SHARED=${POLICY_STATE_SHARED:-auto}
       - HA_ENABLED=${HA_ENABLED:-false}
       - SWARM_MODE=true
-      - HAPROXY_INSTANCES=${HAPROXY_INSTANCES:-angie=http://angie:9100}
+      - HAPROXY_INSTANCES=${HAPROXY_INSTANCES:-angie=http://tasks.angie:9100}
       - VALKEY_SENTINEL_ENABLED=${VALKEY_SENTINEL_ENABLED:-false}
       - VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}
       - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
@@ -119,16 +125,18 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
   # -------------------------------------------------------------------------
   # angie — dataplane (2 replicas in HA mode, 1 in single mode)
   #
-  # Swarm's ingress mesh provides the VIP and load balancing. dnsrr
-  # endpoint mode gives each task its own DNS entry so the api can
-  # enumerate replicas (tasks.<stack>-angie) for per-node config pushes.
+  # Swarm's ingress mesh provides the VIP and load balancing. That needs the
+  # default endpoint mode: Docker refuses `endpoint_mode: dnsrr` on a service
+  # that publishes ports this way. The api finds the replicas for its config
+  # pushes under tasks.angie, which works in both modes. The mesh also replaces
+  # the visitor's address with one of its own: see "Visitor addresses in
+  # Swarm" in deploy.md.
   #
   # Do not set a fixed `hostname:` here: the policy agents tell the requests
   # of the replicas apart by it (default: the container's ID).
@@ -173,14 +181,12 @@ services:
         max-file: "3"
     deploy:
       replicas: ${SWARM_ANGIE_REPLICAS:-1}
-      endpoint_mode: dnsrr
       update_config:
         parallelism: 1
         order: start-first
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -205,15 +211,15 @@ services:
       - POLICY_AGENT_DEBUG_LISTEN=tcp:0.0.0.0:9200
       - RUST_LOG=${RUST_LOG:-info}
     deploy:
+      # Not `endpoint_mode: dnsrr`: Angie looks the name up only when it loads
+      # its config, and would ask the old address after a restart of an agent.
       replicas: ${SWARM_AGENT_REPLICAS:-1}
-      endpoint_mode: dnsrr
       update_config:
         parallelism: 1
         order: start-first
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -224,15 +230,19 @@ services:
   vector:
     image: ${VECTOR_IMAGE:-timberio/vector:0.64.0-alpine}
     user: "0:0"
-    # The timberio/vector image sets ENTRYPOINT ["vector"], so we clear it
-    # here to run our wait-loop shell script as the main process.
-    entrypoint: []
     volumes:
       - ${DATA_DIR:-./data}/angie:/app/data:ro
       - vector-data:/vector-data
     # Wait for the API to generate vector.toml on first boot, then run with
     # --watch-config so config Applies reload the pipeline without a restart.
-    command: sh -c 'for i in $$(seq 1 120); do [ -f /app/data/vector/vector.toml ] && break; sleep 1; done; exec vector --config /app/data/vector/vector.toml --watch-config'
+    # As the entrypoint, because the image has one that is not a shell, and
+    # `docker stack deploy` ignores an empty `entrypoint: []`.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for i in $$(seq 1 120); do [ -f /app/data/vector/vector.toml ] && break; sleep 1; done
+        exec vector --config /app/data/vector/vector.toml --watch-config
     deploy:
       replicas: 1
       update_config:
@@ -241,7 +251,6 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -274,7 +283,6 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -332,7 +340,6 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -395,7 +402,6 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -411,7 +417,16 @@ services:
       - -c
       - |
         S=$${VALKEY_SENTINEL_SERVICE:-mymaster}
-        sed "s/mymaster/$$S/g" /etc/valkey/sentinel.conf > /tmp/sentinel.conf
+        # The settings of valkey/sentinel.conf. A mount of that file would keep
+        # all Sentinels on the manager, the only node that has it.
+        printf '%s\n' \
+          'port 26379' \
+          'sentinel resolve-hostnames yes' \
+          'sentinel announce-hostnames yes' \
+          "sentinel monitor $$S valkey 6379 1" \
+          "sentinel down-after-milliseconds $$S 5000" \
+          "sentinel failover-timeout $$S 30000" \
+          "sentinel parallel-syncs $$S 1" > /tmp/sentinel.conf
         if [ -n "$$VALKEY_PASSWORD" ]; then
           EP=$$(printf '%s' "$$VALKEY_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
           printf 'sentinel auth-pass %s "%s"\n' "$$S" "$$EP" >> /tmp/sentinel.conf
@@ -420,9 +435,6 @@ services:
     environment:
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
       - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
-    volumes:
-      - ./valkey/sentinel.conf:/etc/valkey/sentinel.conf:ro
-      - ${DATA_DIR:-./data}/valkey-sentinel:/data
     deploy:
       replicas: ${SWARM_SENTINEL_REPLICAS:-0}
       update_config:
@@ -431,7 +443,6 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -444,7 +455,10 @@ services:
       - "3001:3000"
     environment:
       - ADMIN_KEY=${CAP_ADMIN_KEY:-}
-      - VALKEY_URL=${CAP_VALKEY_URL:-redis://${VALKEY_PASSWORD:+:${VALKEY_PASSWORD}@}valkey:6379}
+      # Cap takes REDIS_URL if VALKEY_URL is empty. One value for both would need
+      # a variable inside another, which `docker stack deploy` does not expand.
+      - VALKEY_URL=${CAP_VALKEY_URL:-}
+      - REDIS_URL=redis://:${VALKEY_PASSWORD:-}@valkey:6379
       # Set by the installers in HA mode; Cap then asks Sentinel for the primary.
       - VALKEY_SENTINELS=${CAP_VALKEY_SENTINELS:-}
       - VALKEY_SENTINEL_MASTER=${VALKEY_SENTINEL_SERVICE:-mymaster}
@@ -457,7 +471,6 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -477,7 +490,6 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -513,7 +525,6 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 
@@ -549,7 +560,6 @@ services:
         failure_action: rollback
       restart_policy:
         condition: any
-        max_attempts: 3
     networks:
       - corex-net
 

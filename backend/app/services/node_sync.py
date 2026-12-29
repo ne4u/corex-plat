@@ -6,6 +6,9 @@ folder get them through their receiver (angie/receiver.py): right after an
 Apply, and from a background job that compares checksums. The job also catches
 up a node that was down, and sends files that change without an Apply.
 
+On Kubernetes all pods share the folder, and each has an API that can apply.
+There is nothing to send then, but the Angie of the other pods has to reload.
+
 Certificates are not sent: they include private keys, and the receiver usually
 has no TLS. Nodes need CERT_DIR on shared storage.
 """
@@ -15,7 +18,6 @@ import json
 import logging
 import os
 import re
-import socket
 import threading
 import time
 import uuid
@@ -24,7 +26,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 from sqlalchemy.orm import Session
@@ -60,6 +62,7 @@ _thread: threading.Thread | None = None
 _rejected: dict[str, tuple[str, float, dict[str, Any]]] = {}
 _reported: dict[str, str | None] = {}
 _not_sent: set[Path] = set()  # logged already
+_loaded: dict[str, str] = {}  # the config with which a pod last reloaded
 
 _hashes: dict[str, tuple[tuple[int, int, int], str]] = {}
 
@@ -74,25 +77,6 @@ def _swarm() -> bool:
 
 def active(db: Session) -> bool:
     return dataplane._enabled() and (_swarm() or ha_service.is_ha_enabled(db))
-
-
-def _replicas(inst: ha_service.HaproxyInstance) -> list[ha_service.HaproxyInstance]:
-    """The nodes behind a configured one: in Swarm a name can stand for all
-    replicas."""
-    url = urlsplit(inst.url)
-    addresses: set[str] = set()
-    if _swarm() and url.scheme == "http" and url.hostname:
-        try:
-            found = socket.getaddrinfo(url.hostname, url.port or 80, socket.AF_INET, socket.SOCK_STREAM)
-            addresses = {str(info[4][0]) for info in found}
-        except OSError:
-            pass  # the request says what is wrong
-    if len(addresses) < 2:
-        return [inst]
-    return [
-        ha_service.HaproxyInstance(f"{inst.name} ({ip})", f"http://{ip}:{url.port or 80}", inst.user, inst.password)
-        for ip in sorted(addresses)
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -233,12 +217,27 @@ def _send_config(node: ha_service.HaproxyInstance, state: dict[str, Any], retry:
     return reloaded
 
 
+def _reload_pod(node: ha_service.HaproxyInstance, reload: bool) -> None:
+    """Reload a pod that uses our folder, if the config changed. Without
+    Kubernetes, such a node is our own Angie, which the Apply has reloaded."""
+    pod, config = settings.COREX_POD_NAME, Path(settings.ANGIE_CONFIG_PATH)
+    if not pod or _swarm() or not config.exists():
+        return
+    digest = _sha256(config)
+    if reload or (node.name != pod and _loaded.get(node.name) != digest):
+        result = dataplane.reload_remote(node.url, node.user, node.password)
+        if result.get("status") == "error":
+            raise NodeError(result["message"])
+        _loaded[node.name] = digest
+
+
 def _sync_node(node: ha_service.HaproxyInstance, *, in_apply: bool, reload: bool) -> None:
     from .angie import apply_locked
 
     with _client(node) as client:
         state = _node_state(client)
         if state.get("shared"):
+            _reload_pod(node, reload)
             return
         sent, extra = _send_files(client, state["files"])
         # Files that an Apply is still trying out may go back.
@@ -285,7 +284,7 @@ def sync_nodes(db: Session, *, in_apply: bool = False, skip: Collection[str] = (
     if not active(db):
         return {}
     nodes = [node for inst in ha_service.get_haproxy_instances(db) if inst.name not in skip
-             for node in _replicas(inst)]
+             for node in ha_service.replicas(inst)]
     # From before the nodes reload: a later request is for the next time.
     wanted = get_setting(db, RELOAD_WANTED)
     done = json.loads(get_setting(db, RELOAD_DONE) or "{}")
@@ -310,7 +309,7 @@ def send_files(db: Session) -> dict[str, str]:
 
     if not active(db):
         return {}
-    failed = {inst.name: _each(_replicas(inst), work) for inst in ha_service.get_haproxy_instances(db)}
+    failed = {inst.name: _each(ha_service.replicas(inst), work) for inst in ha_service.get_haproxy_instances(db)}
     return {name: "; ".join(errors.values()) for name, errors in failed.items() if errors}
 
 

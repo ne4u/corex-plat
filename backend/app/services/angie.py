@@ -166,6 +166,12 @@ def _nginx_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _nameservers() -> list[str]:
+    """The DNS servers of this container."""
+    found = re.findall(r"^nameserver\s+([^\s%]+)", _read_file("/etc/resolv.conf"), re.MULTILINE)
+    return [f"[{address}]" if ":" in address else address for address in found]
+
+
 def _resolver_directive() -> str:
     """Resolver directive for runtime upstream DNS + ACME lookups.
 
@@ -173,9 +179,10 @@ def _resolver_directive() -> str:
     resolver section name is unused — Angie resolvers are not named),
     but its address carries over directly. Whitespace/comma-separated
     entries are valid nginx resolver arguments; strip characters that
-    could terminate or inject a directive.
+    could terminate or inject a directive. If it is empty, Angie asks the
+    servers of this container: on Kubernetes both are in the same pod.
     """
-    raw = str(settings.HAPROXY_RESOLVER_NAMESERVER or "127.0.0.11:53")
+    raw = str(settings.HAPROXY_RESOLVER_NAMESERVER or " ".join(_nameservers()) or "127.0.0.11:53")
     servers = []
     for part in raw.replace(",", " ").split():
         token = _safe_token(part)
@@ -5486,6 +5493,8 @@ def write_config(
             for name, res in written["nodes"].items():
                 if res.get("status") == "error":
                     logger.warning("config push to %s failed: %s", name, res.get("message"))
+                    # Its bundle stays too: the two belong together.
+                    failed = failed | {name: res.get("message") or "refused the config"}
             for name, res in ha_service.push_bundle_to_all_instances(db, bundle_text, failed).items():
                 if res.get("status") == "error":
                     logger.warning("bundle push to %s failed: %s", name, res.get("message"))
@@ -5628,6 +5637,10 @@ def _stage_and_check(config_text: str, check) -> tuple[bool, str]:
 
 
 def validate_config_text(config_text: str) -> tuple[bool, str]:
+    if getattr(settings, "SWARM_MODE", False):
+        # There is no Angie to ask from here. Every node runs `angie -t` itself
+        # before it takes a config, and keeps the old one if that fails.
+        return True, ""
     return _stage_and_check(config_text, _angie_check_docker)
 
 

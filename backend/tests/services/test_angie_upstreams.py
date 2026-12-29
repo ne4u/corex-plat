@@ -778,3 +778,14 @@ def test_stream_server_without_a_health_check_is_not_marked_down(db, monkeypatch
     db.flush()
 
     assert " down" not in _server_line(angie.generate_stream_section(db), "10.0.0.9")
+
+
+@pytest.mark.parametrize("resolv_conf, expected", [
+    ("search corex.svc.cluster.local\nnameserver 10.43.0.10\noptions ndots:5\n", "10.43.0.10"),
+    ("nameserver 10.0.0.2\nnameserver fd00::a\n", "10.0.0.2 [fd00::a]"),
+    ("", "127.0.0.11:53"),
+])
+def test_without_a_setting_angie_asks_the_dns_servers_of_the_container(monkeypatch, resolv_conf, expected):
+    monkeypatch.setattr(angie.settings, "HAPROXY_RESOLVER_NAMESERVER", "")
+    monkeypatch.setattr(angie, "_read_file", lambda path: resolv_conf if path == "/etc/resolv.conf" else "")
+    assert angie._resolver_directive() == f"resolver  {expected} valid=30s ipv6=off;"

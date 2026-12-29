@@ -253,7 +253,7 @@ jobs:
         run: |
           bash -n install.sh
           bash -n scripts/test-install.sh
-          shellcheck install.sh scripts/test-install.sh
+          shellcheck install.sh scripts/test-install.sh scripts/test-helm-chart.sh
 
       - name: Run structural installer tests
         run: scripts/test-install.sh
@@ -298,6 +298,13 @@ jobs:
         run: |
           docker compose -f docker-swarm.yml config --quiet
           docker compose -f docker-swarm.yml -f docker-swarm.xdp.yml config --quiet
+          # Swarm has a parser of its own, which knows less than Compose.
+          set -a && . ./.env && set +a
+          docker stack config -c docker-swarm.yml >/dev/null
+          docker stack config -c docker-swarm.yml -c docker-swarm.xdp.yml >/dev/null
+
+      - name: Validate Helm chart
+        run: scripts/test-helm-chart.sh
 
       # The installer pins these when pulling prebuilt images; prove the
       # interpolation resolves with them set, not just with the defaults.

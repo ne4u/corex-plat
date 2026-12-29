@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
+from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy.orm import Session
 
@@ -169,6 +172,29 @@ def get_haproxy_instances(db: Session | None = None) -> list[HaproxyInstance]:
             )
         ]
     return instances
+
+
+def replicas(inst: HaproxyInstance) -> list[HaproxyInstance]:
+    """The nodes behind a configured one: in Swarm a name can stand for all
+    replicas. The name of a service itself stands for one address that leads to
+    any of them, so it is looked up as tasks.<service>."""
+    url = urlsplit(inst.url)
+    addresses: set[str] = set()
+    if getattr(settings, "SWARM_MODE", False) and url.scheme == "http" and url.hostname:
+        names = [url.hostname] if "." in url.hostname else [f"tasks.{url.hostname}", url.hostname]
+        for name in names:
+            try:
+                found = socket.getaddrinfo(name, url.port or 80, socket.AF_INET, socket.SOCK_STREAM)
+            except OSError:
+                continue  # the request says what is wrong
+            addresses = {str(info[4][0]) for info in found}
+            break
+    if len(addresses) < 2:
+        return [inst]
+    return [
+        HaproxyInstance(f"{inst.name} ({ip})", f"http://{ip}:{url.port or 80}", inst.user, inst.password)
+        for ip in sorted(addresses)
+    ]
 
 
 def is_ha_enabled(db: Session | None = None) -> bool:
@@ -332,24 +358,28 @@ def push_config_to_all_instances(
     Instances in ``failed`` (name → error) did not get the files the config
     refers to: they keep their old config, and the result has the error.
     """
-    instances = get_haproxy_instances(db)
-    results: dict[str, dict[str, Any]] = {}
+    return _on_every_node(db, failed, lambda **node: dataplane.push_config(config_text, **node))
 
-    for inst in instances:
+
+def _on_every_node(
+    db: Session | None,
+    failed: dict[str, str] | None,
+    request: Callable[..., dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """The answers by node name. Nodes in ``failed`` (name → error) are not asked."""
+    results: dict[str, dict[str, Any]] = {}
+    for inst in get_haproxy_instances(db):
         if failed and inst.name in failed:
             results[inst.name] = {"status": "error", "message": failed[inst.name]}
             continue
-        try:
-            result = dataplane.push_config(
-                config_text,
-                base_url=inst.url,
-                user=inst.user,
-                password=inst.password,
-            )
-            results[inst.name] = result
-        except Exception as e:
-            results[inst.name] = {"status": "error", "message": str(e)}
-
+        for node in replicas(inst):
+            if failed and node.name in failed:
+                results[node.name] = {"status": "error", "message": failed[node.name]}
+                continue
+            try:
+                results[node.name] = request(base_url=node.url, user=node.user, password=node.password)
+            except Exception as e:
+                results[node.name] = {"status": "error", "message": str(e)}
     return results
 
 
@@ -360,39 +390,13 @@ def push_bundle_to_all_instances(
 ) -> dict[str, dict[str, Any]]:
     """Push the policy-agent bundle to every instance's receiver, but not to
     those in ``failed`` (name → error)."""
-    instances = get_haproxy_instances(db)
-    results: dict[str, dict[str, Any]] = {}
-    for inst in instances:
-        if failed and inst.name in failed:
-            results[inst.name] = {"status": "error", "message": failed[inst.name]}
-            continue
-        try:
-            results[inst.name] = dataplane.push_bundle(
-                bundle_text,
-                base_url=inst.url,
-                user=inst.user,
-                password=inst.password,
-            )
-        except Exception as e:
-            results[inst.name] = {"status": "error", "message": str(e)}
-    return results
+    return _on_every_node(db, failed, lambda **node: dataplane.push_bundle(bundle_text, **node))
 
 
 def reload_all_instances(db: Session | None) -> dict[str, dict[str, Any]]:
     """POST /reload to every instance's receiver (swarm path — the
     runtime can't SIGHUP containers on other nodes)."""
-    instances = get_haproxy_instances(db)
-    results: dict[str, dict[str, Any]] = {}
-    for inst in instances:
-        try:
-            results[inst.name] = dataplane.reload_remote(
-                base_url=inst.url,
-                user=inst.user,
-                password=inst.password,
-            )
-        except Exception as e:
-            results[inst.name] = {"status": "error", "message": str(e)}
-    return results
+    return _on_every_node(db, None, dataplane.reload_remote)
 
 
 # ---------------------------------------------------------------------------
