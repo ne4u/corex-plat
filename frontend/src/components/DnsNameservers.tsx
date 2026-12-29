@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, CheckCircle, Clock, Copy, RefreshCw } from 'lucide-react'
+import { AlertTriangle, CheckCircle, Clock, Copy, Pencil, RefreshCw } from 'lucide-react'
+import { isDomainName, parseNames } from '../lib/dns'
 import { dns, getErrorDetail } from '../services/api'
 import { IconButton } from './ui'
 
@@ -46,7 +47,7 @@ function Warning({ children }: { children: React.ReactNode }) {
   )
 }
 
-/** Whether the domain points at this zone, and switching it at the registrar. Needs a `key` per account and zone. */
+/** Whether the domain points at this zone, and changing its name servers at the registrar. Needs a `key` per account and zone. */
 export default function DnsNameservers({ accountId, zone, empty }: Props) {
   const { t } = useTranslation(['pages', 'common'])
   const [status, setStatus] = useState<NameserverStatus | null>(null)
@@ -56,6 +57,9 @@ export default function DnsNameservers({ accountId, zone, empty }: Props) {
   // What the registrar accepted last. Some of them still report the old servers for a while.
   const [accepted, setAccepted] = useState<string[] | null>(null)
   const [copied, setCopied] = useState(false)
+  // The text of the form, or null while it is closed.
+  const [draft, setDraft] = useState<string | null>(null)
+  const draftId = useId()
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -100,12 +104,24 @@ export default function DnsNameservers({ accountId, zone, empty }: Props) {
     try {
       await dns.updateNameservers(registrar.account_id, domain, nameservers)
       setAccepted(nameservers)
+      setDraft(null)
       await load()
     } catch (err) {
       setError(getErrorDetail(err, t('pages:dns.nameservers.failedToChange')))
     } finally {
       setChanging(false)
     }
+  }
+
+  const save = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!registrar || draft === null) return
+    const names = parseNames(draft)
+    const invalid = names.find((name) => !isDomainName(name))
+    if (invalid) return setError(t('pages:dns.nameservers.invalidName', { name: invalid }))
+    if (names.length < 2 || names.length > 13) return setError(t('pages:dns.nameservers.wrongCount'))
+    if (sameServers(names, registrar.nameservers)) return setError(t('pages:dns.nameservers.unchanged', { registrar: registrar.provider }))
+    void change(names)
   }
 
   const copy = async () => {
@@ -125,6 +141,9 @@ export default function DnsNameservers({ accountId, zone, empty }: Props) {
           ? t('pages:dns.nameservers.unknownZone', { domain })
           : t('pages:dns.nameservers.notLive', { domain })
   const offerSwitch = expected.length > 0 && !inPlace && !waiting
+  const editing = draft !== null && !!registrar
+  // Where the old servers are those of the zone, the switch above already leads back.
+  const offerBack = !!previous && !waiting && !(offerSwitch && sameServers(previous, expected))
 
   return (
     <section aria-label={t('pages:dns.nameservers.title')} className="space-y-3 rounded-lg border border-border bg-background/40 p-4">
@@ -147,34 +166,71 @@ export default function DnsNameservers({ accountId, zone, empty }: Props) {
       )}
 
       {offerSwitch && empty && <Warning>{t('pages:dns.nameservers.emptyZone')}</Warning>}
-      {offerSwitch && status.dnssec && <Warning>{t('pages:dns.nameservers.dnssec')}</Warning>}
-      {offerSwitch && status.dnssec === null && <Warning>{t('pages:dns.nameservers.dnssecUnknown')}</Warning>}
+      {(offerSwitch || editing) && status.dnssec && <Warning>{t('pages:dns.nameservers.dnssec')}</Warning>}
+      {(offerSwitch || editing) && status.dnssec === null && <Warning>{t('pages:dns.nameservers.dnssecUnknown')}</Warning>}
       {offerSwitch && !registrar && (
         <p className="text-sm text-muted-foreground">{t('pages:dns.nameservers.byHand', { registrars: supported.join(', ') })}</p>
       )}
       {!registrar && status.errors.map((item) => (
         <p key={item.account} className="text-sm text-muted-foreground">{t('pages:dns.nameservers.accountFailed', item)}</p>
       ))}
-      {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+      {editing && (
+        <form className="max-w-xl space-y-2" onSubmit={save} noValidate>
+          <label className="label" htmlFor={draftId}>{t('pages:dns.nameservers.new', { registrar: registrar.provider })}</label>
+          <textarea
+            id={draftId}
+            className="input font-mono text-xs"
+            rows={4}
+            value={draft}
+            onChange={(e) => { setDraft(e.target.value); setError('') }}
+            autoFocus
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            aria-invalid={!!error}
+            aria-describedby={`${draftId}-help`}
+            disabled={changing}
+          />
+          <p id={`${draftId}-help`} className="text-xs text-muted-foreground">{t('pages:dns.nameservers.newHelp')}</p>
+          {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className="btn-primary disabled:cursor-not-allowed disabled:opacity-50" disabled={changing}>
+              {changing ? t('pages:dns.nameservers.saving') : t('pages:dns.nameservers.save', { registrar: registrar.provider })}
+            </button>
+            <button type="button" className="btn-secondary" disabled={changing} onClick={() => { setDraft(null); setError('') }}>{t('common:actions.cancel')}</button>
+          </div>
+        </form>
+      )}
+      {accepted && !waiting && !inPlace && !editing && (
+        <p role="status" className="text-sm text-muted-foreground">{t('pages:dns.nameservers.saved', { registrar: registrar?.provider })}</p>
+      )}
+      {error && !editing && <p role="alert" className="text-sm text-red-400">{error}</p>}
 
-      <div className="flex flex-wrap gap-2 empty:hidden">
-        {offerSwitch && registrar && (
-          <button type="button" className="btn-primary disabled:cursor-not-allowed disabled:opacity-50" disabled={changing} onClick={() => change(expected)}>
-            {changing ? t('pages:dns.nameservers.changing') : t('pages:dns.nameservers.use', { registrar: registrar.provider })}
-          </button>
-        )}
-        {/* Browsers have no clipboard on plain HTTP. */}
-        {offerSwitch && navigator.clipboard && (
-          <button type="button" className="btn-secondary gap-1" onClick={copy}>
-            <Copy size={16} /> {copied ? t('pages:dns.nameservers.copied') : t('pages:dns.nameservers.copy')}
-          </button>
-        )}
-        {(inPlace || expected.length === 0) && !waiting && previous && (
-          <button type="button" className="btn-secondary disabled:cursor-not-allowed disabled:opacity-50" disabled={changing} onClick={() => change(previous)}>
-            {changing ? t('pages:dns.nameservers.changing') : t('pages:dns.nameservers.switchBack')}
-          </button>
-        )}
-      </div>
+      {!editing && (
+        <div className="flex flex-wrap gap-2 empty:hidden">
+          {offerSwitch && registrar && (
+            <button type="button" className="btn-primary disabled:cursor-not-allowed disabled:opacity-50" disabled={changing} onClick={() => change(expected)}>
+              {changing ? t('pages:dns.nameservers.changing') : t('pages:dns.nameservers.use', { registrar: registrar.provider })}
+            </button>
+          )}
+          {/* Browsers have no clipboard on plain HTTP. */}
+          {offerSwitch && navigator.clipboard && (
+            <button type="button" className="btn-secondary gap-1" onClick={copy}>
+              <Copy size={16} /> {copied ? t('pages:dns.nameservers.copied') : t('pages:dns.nameservers.copy')}
+            </button>
+          )}
+          {registrar && !waiting && (
+            <button type="button" className="btn-secondary gap-1 disabled:cursor-not-allowed disabled:opacity-50" disabled={changing} onClick={() => { setDraft(registrar.nameservers.join('\n')); setError('') }}>
+              <Pencil size={16} /> {t('pages:dns.nameservers.edit')}
+            </button>
+          )}
+          {offerBack && (
+            <button type="button" className="btn-secondary disabled:cursor-not-allowed disabled:opacity-50" disabled={changing} onClick={() => change(previous)}>
+              {changing ? t('pages:dns.nameservers.changing') : t('pages:dns.nameservers.switchBack')}
+            </button>
+          )}
+        </div>
+      )}
     </section>
   )
 }
