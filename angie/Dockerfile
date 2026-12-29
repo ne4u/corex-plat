@@ -24,7 +24,7 @@
 ARG ANGIE_VERSION=1.12.6
 ARG AWSLC_TAG=v1.58.0
 # Same commit as policy-agent/vendor/xngin-rs (see UPSTREAM.md there).
-ARG XNGIN_REF=6490d14ff22872f0b90574897dda9bfe7dfa9a03
+ARG XNGIN_REF=9e6cd11d76b33d99219458b73eb241a9562cc373
 # The directives that backend/app/services/angie.py writes depend on this one.
 ARG RECODE_REF=672ceb76d2124df4cece8d83da336f3d458fa378
 

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::proto_tests::{len_entry, reserved_entry};
 use crate::server::read_request;
 use crate::text::TextBuf;
 use crate::*;
@@ -123,6 +124,18 @@ fn a_request_is_what_the_payload_says() {
         for _ in 0..dice.roll(12) {
             let (name, value) = (name(&mut dice), value(&mut dice, 0));
             enc_kv(&mut payload, &name, &value);
+            // entries of a reserved type, which are left out, around it and
+            // around the entries of a list
+            match dice.roll(8) {
+                0 => payload.extend(reserved_entry(name.as_bytes())),
+                1 => {
+                    let mut list = reserved_entry(b"host");
+                    enc_kv(&mut list, &name, &value);
+                    list.extend(reserved_entry(b""));
+                    payload.extend(len_entry(b"headers", 0x0b, &list));
+                }
+                _ => {}
+            }
         }
         // some are broken: cut short, or with a byte changed
         if round % 4 == 0 {

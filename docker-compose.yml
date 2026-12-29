@@ -95,7 +95,7 @@ services:
       args:
         ANGIE_VERSION: ${ANGIE_VERSION:-1.12.6}
         AWSLC_TAG: ${AWSLC_TAG:-v1.58.0}
-        XNGIN_REF: ${XNGIN_REF:-6490d14ff22872f0b90574897dda9bfe7dfa9a03}
+        XNGIN_REF: ${XNGIN_REF:-9e6cd11d76b33d99219458b73eb241a9562cc373}
     ports:
       - "80:80"
       - "443:443"
@@ -162,7 +162,7 @@ services:
       context: .
       dockerfile: policy-agent/Dockerfile
       args:
-        XNGIN_REF: ${XNGIN_REF:-6490d14ff22872f0b90574897dda9bfe7dfa9a03}
+        XNGIN_REF: ${XNGIN_REF:-9e6cd11d76b33d99219458b73eb241a9562cc373}
     user: "0:0"
     volumes:
       - ${DATA_DIR:-./data}/angie:/app/data

@@ -4,9 +4,9 @@ Vendored from [`ne4u/nginx-xngin`](https://github.com/ne4u/nginx-xngin) `agents/
 
 | Field | Value |
 |---|---|
-| Commit | `6490d14ff22872f0b90574897dda9bfe7dfa9a03` |
-| Date | 2026-12-23 |
-| Subject | Merge pull request #211 from ne4u/akauffman/notify-encoder |
+| Commit | `9e6cd11d76b33d99219458b73eb241a9562cc373` |
+| Date | 2026-12-28 |
+| Subject | Merge pull request #217 from hsw/pr/sdk-reserved-types |
 
 ## coreX local patch
 
@@ -34,6 +34,9 @@ Changes for throughput:
 - `NotifyKvs` in `proto.rs` reads a NOTIFY for the server: it checks the whole
   payload first, as `parse_notify` does, then cuts it into `Text`s.
   `server.rs` boxes the `Request` it makes (`read_request`).
+  Upstream does not have this decoder, so a merge does not touch it: a change
+  to how `Reader` walks a KV list has to be made in `read_text` and `cut_kv`
+  too. `text_tests.rs` compares the two decoders.
 - `Verdict::encode` writes a verdict straight into the connection's batch
   (`Put`, `Count`, `put_*` in `proto.rs`), with no copy of its values. The
   bytes are the same as before.
