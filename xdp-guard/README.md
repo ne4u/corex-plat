@@ -94,7 +94,9 @@ time is dropped here until that block ends:
 
 Limits can also count what the WAF and security rules stop. The block starts with
 the request that is one too many: a client that sends nothing but attacks never
-gets a request as far as the check of the limits.
+gets a request as far as the check of the limits. Requests that the WAF answers
+with a challenge or a redirect count too, but the block then waits for the next
+request that gets through: who can solve the challenge has to get to see it.
 
 `tarpit` goes on to hold and answer requests where the kernel does not drop them:
 while the IP / CIDR mode is not *enforce* or the maps are out of reach, on ports

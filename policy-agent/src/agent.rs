@@ -2618,16 +2618,21 @@ impl PolicyAgent {
             };
             if v.action != "allow" {
                 v = self.waf_denied(rt, req, v).await;
-                let stopped = v.action != "allow";
-                // Not for who solved the challenge: the limit would refuse
-                // what the challenge just let through.
-                if stopped {
+                if v.action == "deny" {
                     return attach_risk(self.count_stopped(
                         req, rt, listener, Hit::Waf, armor_data.as_ref(), &rate_who, v,
                     ));
                 }
-                if *rt.waf.on_match(req) == OnMatch::Log {
+                // A challenge or a redirect counts, but starts no block: who
+                // can still solve the challenge has to get to see it.
+                let stopped = v.action != "allow";
+                // Not for who solved the challenge: the limit would refuse
+                // what the challenge just let through.
+                if stopped || *rt.waf.on_match(req) == OnMatch::Log {
                     self.count_hit(req, rt, listener, Hit::Waf, None, armor_data.as_ref(), &rate_who);
+                }
+                if stopped {
+                    return attach_risk(v);
                 }
             }
             // WAF allowed — but a rate limit on hits may still deny.
@@ -2699,9 +2704,10 @@ impl PolicyAgent {
     }
 
     /// Feed the rate limits on hits and the per-profile WafRule rate with a
-    /// request that the WAF or a security rule stops with the status `stopped`,
-    /// or that the WAF lets through with its `log` action. Who gets over a limit
-    /// with a stopped request is blocked right away: it may never send one that
+    /// request that the WAF or a security rule refuses with the status
+    /// `stopped`, or with None if the WAF answers it with a challenge or a
+    /// redirect, or lets it through with its `log` action. Who gets over a limit
+    /// with a refused request is blocked right away: it may never send one that
     /// gets as far as the check of these limits. True if the kernel drops the
     /// client.
     #[allow(clippy::too_many_arguments)]
@@ -7147,6 +7153,37 @@ mod tests {
                 } else {
                     assert!(agent.bans.active_edge_ips().is_empty(), "{what}");
                 }
+            }
+        }
+    }
+
+    /// Who the WAF challenges may be a person that can solve it: that takes
+    /// getting the page, however many hits there were.
+    #[tokio::test]
+    async fn a_challenge_or_redirect_of_the_waf_counts_but_starts_no_block() {
+        for waf_action in ["challenge", "redirect"] {
+            for (action, refused) in [("tarpit", NO_ANSWER), ("block", 403)] {
+                let what = format!("{waf_action} {action}");
+                let (agent, _mem) = agent_on_maps(serde_json::from_value(json!({
+                    "captcha": {"challenge_path": "/captcha"},
+                    "waf_default_profile": "on",
+                    "waf_profiles": {"on": {
+                        "action": waf_action, "redirect_url": "https://example.test/stopped",
+                        "directives": "SecRuleEngine On\nSecRule ARGS \"@contains evil\" \"id:1,phase:1,deny,status:406\"",
+                        "rate_limit": {"events": 1, "window_secs": 60, "duration_secs": 300, "key": "src", "action": "block"},
+                    }},
+                    "rate_limits": [{"id": 2, "name": "hits", "enabled": true, "limit_type": "waf_or_security_rule",
+                        "action": action, "rate_key": "src", "events": 2, "window_secs": 60, "duration_secs": 300}],
+                    "xdp": {"enabled": true, "mode": "enforce", "mirror_ip_bans": true, "mirror_rate_bans": true},
+                })).unwrap());
+                for _ in 0..5 {
+                    let v = agent.handle(&hit("/?q=evil")).await;
+                    assert_eq!((v.action.as_str(), v.location.is_some()), ("redirect", true), "{what}");
+                }
+                assert!(agent.bans.active_edge_ips().is_empty() && !agent.bans.any_key(), "{what}: too early");
+                // They counted all the same.
+                assert_eq!(agent.handle(&hit("/")).await.status, Some(refused), "{what}");
+                assert!(agent.bans.any_key(), "{what}");
             }
         }
     }
