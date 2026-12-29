@@ -57,15 +57,23 @@ def _get_last_applied_at(db: Session) -> datetime | None:
 
 
 def _applying_snapshot(event: AuditEvent, snapshots: list[ConfigSnapshot]) -> ConfigSnapshot | None:
-    """The first of the snapshots (oldest first) that was made after the event.
+    """The first of the snapshots (oldest first) that was not made before the event.
 
     None if there is none. Also None before the oldest one if others were
     deleted: one of those may have been the first.
+
+    The app keeps them all now, so only an older database can miss some. IDs
+    count from 1, so a higher one at the start is taken as a sign of that. It
+    can be wrong, as a failed insert uses up an ID, too. Then the event is shown
+    as applied earlier, without a number, but never with that of another apply.
     """
     position = bisect_left(snapshots, event.created_at, key=lambda snap: snap.created_at)
-    if position == len(snapshots) or (position == 0 and snapshots[0].id > 1):
+    if position == len(snapshots):
         return None
-    return snapshots[position]
+    found = snapshots[position]
+    if position == 0 and found.id > 1 and event.created_at < found.created_at:
+        return None
+    return found
 
 
 def _is_change(event: AuditEvent) -> bool:

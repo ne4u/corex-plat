@@ -70,6 +70,20 @@ it('says why one cannot be switched on', async () => {
   await waitFor(() => expect(notify).toHaveBeenCalledWith({ type: 'error', title: 'archive', message: 'the reason' }))
 })
 
+it.each([
+  // The server refuses the first one, too, but takes the second one.
+  [{ bucket: 'logs' }, '“Region” is missing.'],
+  [{ ...ARCHIVE.options, secret_access_key: undefined }, '“Secret access key” is missing.'],
+])('does not switch on one that is not complete: %o', async (options, message) => {
+  await setup([{ ...ARCHIVE, options }, { ...SEARCH, options: {} }])
+  await userEvent.click(inRow('archive').getByRole('switch'))
+  expect(notify).toHaveBeenCalledWith({ type: 'error', title: 'archive', message })
+  expect(api.vector.updateSink).not.toHaveBeenCalled()
+  // Switching off always works.
+  await userEvent.click(inRow('search').getByRole('switch'))
+  expect(api.vector.updateSink).toHaveBeenCalledWith(1, expect.objectContaining({ enabled: false }))
+})
+
 it('asks before it deletes one', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
   await setup()

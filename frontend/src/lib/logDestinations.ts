@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next'
+
 /** What the forwarding of logs is called in Vector: a source, and a sink for it. */
 export const LOG_SOURCES = ['corex', 'waf', 'mcp'] as const
 export type LogSource = (typeof LOG_SOURCES)[number]
@@ -208,6 +210,10 @@ export function problemOf(type: string, options: Options, enabled: boolean): Des
   }
   return null
 }
+
+/** The problem in words. */
+export const problemWords = (t: TFunction, { kind, field }: DestinationProblem) =>
+  t(`pages:logs.forwarding.problems.${kind}`, { field: t(`pages:logs.options.${field.label ?? field.key}`) })
 
 /** Names become names in the configuration of Vector, where these characters are all the same. */
 const component = ({ name, source }: { name: string; source: string }) => `${name.trim().replace(/[^A-Za-z0-9_]/g, '_')}_${source}`

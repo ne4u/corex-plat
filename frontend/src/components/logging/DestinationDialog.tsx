@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Stethoscope } from 'lucide-react'
 import {
-  Destination, DestinationData, DESTINATIONS, fieldsFor, isOn, isRequired, LOG_SOURCES, LogSource, nameTaken, OptionField, Options, otherOptions, problemOf, savedOptions, SECRET_MASK, startOptions,
+  Destination, DestinationData, DESTINATIONS, fieldsFor, isOn, isRequired, LOG_SOURCES, LogSource, nameTaken, OptionField, Options, otherOptions, problemOf, problemWords, savedOptions, SECRET_MASK, startOptions,
 } from '../../lib/logDestinations'
 import { getErrorDetail, vector } from '../../services/api'
 import FormDialog from '../FormDialog'
@@ -43,7 +43,7 @@ export default function DestinationDialog({ destination, others, onSave, onClose
   /** What is wrong, in words. */
   const problem = (on: boolean) => {
     const found = problemOf(type, options, on)
-    return found && t(`pages:logs.forwarding.problems.${found.kind}`, { field: labelOf(found.field) })
+    return found && problemWords(t, found)
   }
   const read = (): DestinationData | string => {
     if (!name.trim()) return t('pages:logs.forwarding.problems.missing', { field: t('common:table.name') })

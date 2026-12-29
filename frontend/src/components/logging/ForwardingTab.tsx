@@ -1,11 +1,12 @@
 import { Fragment, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, Copy, FileCode, Pencil, Plus, RefreshCw, Stethoscope, Trash2 } from 'lucide-react'
+import { useNotifications } from '../../contexts/NotificationContext'
 import useAction from '../../hooks/useAction'
 import useConfirmedDelete from '../../hooks/useConfirmedDelete'
 import useLoad from '../../hooks/useLoad'
 import { notifyConfigChanged } from '../../lib/configStatus'
-import { Destination, DestinationData, destinationName, placeOf } from '../../lib/logDestinations'
+import { Destination, DestinationData, destinationName, placeOf, problemOf, problemWords, startOptions } from '../../lib/logDestinations'
 import { cn } from '../../lib/utils'
 import { getErrorDetail, vector } from '../../services/api'
 import { LoadState } from '../apiArmor/shared'
@@ -24,6 +25,7 @@ export default function ForwardingTab() {
   const { t } = useTranslation(['pages', 'common'])
   const { data, error, reload } = useLoad(load)
   const { busy, run } = useAction()
+  const { addNotification } = useNotifications()
   const confirmDelete = useConfirmedDelete()
   const [dialog, setDialog] = useState<{ destination?: Destination } | null>(null)
   const [config, setConfig] = useState<string | null>(null)
@@ -53,10 +55,15 @@ export default function ForwardingTab() {
     else await vector.createSink({ ...fields })
     await changed()
   }
-  const toggle = ({ id, ...fields }: Destination, enabled: boolean) => void run(fields.name, async () => {
-    await vector.updateSink(id, { ...fields, enabled })
-    await changed()
-  })
+  const toggle = ({ id, ...fields }: Destination, enabled: boolean) => {
+    // One that is off can be incomplete, and the server does not notice all that is missing.
+    const problem = enabled && problemOf(fields.type, startOptions({ ...fields }), true)
+    if (problem) return addNotification({ type: 'error', title: fields.name, message: problemWords(t, problem) })
+    void run(fields.name, async () => {
+      await vector.updateSink(id, { ...fields, enabled })
+      await changed()
+    })
+  }
   const restart = () => {
     if (!window.confirm(t('pages:logs.forwarding.confirmRestart'))) return
     void run(t('pages:logs.forwarding.restart'), async () => {

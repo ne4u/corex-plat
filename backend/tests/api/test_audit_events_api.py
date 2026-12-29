@@ -301,22 +301,29 @@ def test_nothing_is_applied_before_the_first_apply(client, db):
 
 
 def test_events_before_a_deleted_snapshot_are_not_put_under_a_later_one(client, db):
+    import csv
+    import io
     from datetime import timedelta
 
     from app.models.base import utcnow
     from app.models.tasks import ConfigSnapshot
 
     now = utcnow()
-    old, new = _event(db, created_at=now - timedelta(hours=5)), _event(db, created_at=now - timedelta(hours=2))
+    old, same, new = (_event(db, created_at=now - timedelta(hours=hours)) for hours in (5, 3, 2))
     for number, hours in {7: 3, 8: 1}.items():
         db.add(ConfigSnapshot(id=number, snapshot_path=f"/tmp/{number}.json", created_at=now - timedelta(hours=hours)))
     _applied(db, now - timedelta(hours=1))
 
     events = {e["id"]: e for e in client.get("/api/v1/audit-events").json()}
     assert events[new]["snapshot_id"] == 8
+    # All that are gone are older than 7, so none of them can be the first after an event of that moment.
+    assert events[same]["snapshot_id"] == 7
     # Snapshots 1 to 6 are gone. One of them may have been the first after it.
     assert events[old]["snapshot_id"] is None
     assert events[old]["state"] == "applied"
+
+    rows = csv.DictReader(io.StringIO(client.get("/api/v1/audit-events/export").text))
+    assert {int(row["id"]): row["snapshot_id"] for row in rows} == {old: "", same: "7", new: "8"}
 
 
 def test_export_uses_the_same_filters_as_the_list(client, db):
