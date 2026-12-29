@@ -4,12 +4,15 @@
 //! - Monitors security events (guardrail_blocked, dlp_blocked, policy_denied,
 //!   auth_failed, rate_limited).
 //! - Triggers alerts when count exceeds threshold within a sliding window.
-//! - Alert delivery: webhook (MCP_ALERT_WEBHOOK_URL) + log (always).
+//! - Thresholds and webhook come from the config bundle, and from the
+//!   environment (`MCP_ALERT_*`) for what is not set there.
+//! - Alert delivery: webhook + log (always).
 //! - Cooldown prevents alert storms.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use corex_core::config::AlertsConfig;
 use parking_lot::Mutex;
 
 const ALERT_WINDOW: f64 = 60.0;
@@ -18,12 +21,14 @@ const ALERT_COOLDOWN: f64 = 300.0;
 #[derive(Clone)]
 pub struct Alerter {
     inner: Arc<Mutex<AlertInner>>,
-    webhook_url: Option<String>,
+    /// Of the environment.
+    defaults: Arc<AlertsConfig>,
     webhook_timeout: u64,
     client: reqwest::Client,
 }
 
 struct AlertInner {
+    webhook_url: Option<String>,
     thresholds: HashMap<String, usize>,
     counters: HashMap<String, Vec<f64>>,
     last_alert: HashMap<String, f64>,
@@ -92,16 +97,45 @@ impl Alerter {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1),
         );
+        Self::with_defaults(
+            AlertsConfig {
+                webhook_url,
+                thresholds,
+            },
+            webhook_timeout,
+        )
+    }
+
+    fn with_defaults(defaults: AlertsConfig, webhook_timeout: u64) -> Self {
         Self {
             inner: Arc::new(Mutex::new(AlertInner {
-                thresholds,
+                webhook_url: defaults.webhook_url.clone(),
+                thresholds: defaults.thresholds.clone(),
                 counters: HashMap::new(),
                 last_alert: HashMap::new(),
             })),
-            webhook_url,
+            defaults: Arc::new(defaults),
             webhook_timeout,
-            client: reqwest::Client::new(),
+            // The address was checked when it was saved, and one that it leads to was not.
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default(),
         }
+    }
+
+    /// Take over the settings of a config bundle. Counts and cooldowns stay.
+    pub fn configure(&self, alerts: &AlertsConfig) {
+        let mut thresholds = self.defaults.thresholds.clone();
+        for (event_type, threshold) in &alerts.thresholds {
+            if let Some(known) = thresholds.get_mut(event_type) {
+                *known = *threshold;
+            }
+        }
+        let set = alerts.webhook_url.clone().filter(|url| !url.is_empty());
+        let mut inner = self.inner.lock();
+        inner.thresholds = thresholds;
+        inner.webhook_url = set.or_else(|| self.defaults.webhook_url.clone());
     }
 
     /// Record a security event and check if alert threshold is exceeded.
@@ -121,8 +155,9 @@ impl Alerter {
             let last = *inner.last_alert.get(event_type).unwrap_or(&0.0);
             if now - last > ALERT_COOLDOWN {
                 inner.last_alert.insert(event_type.to_string(), now);
+                let webhook_url = inner.webhook_url.clone();
                 drop(inner);
-                self.send_alert(event_type, count, threshold);
+                self.send_alert(webhook_url, event_type, count, threshold);
             }
         }
     }
@@ -156,13 +191,19 @@ impl Alerter {
             .collect()
     }
 
-    fn send_alert(&self, event_type: &str, count: usize, threshold: usize) {
+    fn send_alert(
+        &self,
+        webhook_url: Option<String>,
+        event_type: &str,
+        count: usize,
+        threshold: usize,
+    ) {
         let message = format!(
             "MCP Gateway Alert: {event_type} threshold exceeded — \
              {count} events in {ALERT_WINDOW}s (threshold: {threshold})"
         );
         tracing::warn!("{message}");
-        if let Some(url) = &self.webhook_url {
+        if let Some(url) = webhook_url {
             let payload = serde_json::json!({
                 "text": message,
                 "event_type": event_type,
@@ -171,15 +212,19 @@ impl Alerter {
                 "window_seconds": ALERT_WINDOW,
                 "timestamp": now_secs(),
             });
-            let url = url.clone();
             let client = self.client.clone();
             let timeout = self.webhook_timeout;
             tokio::spawn(async move {
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(timeout),
-                    client.post(&url).json(&payload).send(),
-                )
-                .await;
+                let sent = client
+                    .post(&url)
+                    .timeout(std::time::Duration::from_secs(timeout))
+                    .json(&payload)
+                    .send()
+                    .await
+                    .and_then(|answer| answer.error_for_status());
+                if let Err(e) = sent {
+                    tracing::warn!("Alert was not delivered: {}", e.without_url());
+                }
             });
         }
     }
@@ -205,20 +250,13 @@ mod tests {
 
     #[test]
     fn records_and_checks_threshold() {
-        let alerter = Alerter {
-            inner: Arc::new(Mutex::new(AlertInner {
-                thresholds: {
-                    let mut m = HashMap::new();
-                    m.insert("test".into(), 3usize);
-                    m
-                },
-                counters: HashMap::new(),
-                last_alert: HashMap::new(),
-            })),
-            webhook_url: None,
-            webhook_timeout: 5,
-            client: reqwest::Client::new(),
-        };
+        let alerter = Alerter::with_defaults(
+            AlertsConfig {
+                webhook_url: None,
+                thresholds: HashMap::from([("test".into(), 3)]),
+            },
+            5,
+        );
         alerter.record_event("test");
         alerter.record_event("test");
         // Not yet at threshold (3).
@@ -229,6 +267,42 @@ mod tests {
         alerter.record_event("test");
         // Threshold reached — last_alert should be set.
         assert!(alerter.inner.lock().last_alert.contains_key("test"));
+    }
+
+    #[test]
+    fn a_bundle_overrides_the_environment_and_gives_it_back() {
+        let env = "https://env.example/hook";
+        let alerter = Alerter::with_defaults(
+            AlertsConfig {
+                webhook_url: Some(env.into()),
+                thresholds: HashMap::from([("auth_failed".into(), 10), ("dlp_blocked".into(), 10)]),
+            },
+            5,
+        );
+        let now = |alerter: &Alerter| {
+            let inner = alerter.inner.lock();
+            let of = |kind: &str| inner.thresholds.get(kind).copied();
+            (
+                inner.webhook_url.clone().unwrap(),
+                of("auth_failed"),
+                of("dlp_blocked"),
+                of("made_up"),
+            )
+        };
+        alerter.record_event("auth_failed");
+        alerter.configure(&AlertsConfig {
+            webhook_url: Some("https://page.example/hook".into()),
+            thresholds: HashMap::from([("dlp_blocked".into(), 0), ("made_up".into(), 1)]),
+        });
+        let page = "https://page.example/hook".to_string();
+        assert_eq!(now(&alerter), (page, Some(10), Some(0), None));
+        // 0 is for no alert, and what was counted before still counts.
+        alerter.record_event("dlp_blocked");
+        assert!(!alerter.inner.lock().counters.contains_key("dlp_blocked"));
+        assert_eq!(alerter.inner.lock().counters["auth_failed"].len(), 1);
+
+        alerter.configure(&AlertsConfig::default());
+        assert_eq!(now(&alerter), (env.to_string(), Some(10), Some(10), None));
     }
 
     #[test]

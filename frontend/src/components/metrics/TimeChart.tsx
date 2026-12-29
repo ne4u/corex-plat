@@ -51,12 +51,12 @@ function ChartTooltip({ active, payload, label, format }: {
   label?: string | number
   format: (value: number) => string
 }) {
-  const { t } = useTranslation('pages')
+  const { t, i18n } = useTranslation('pages')
   const { formatDateTimeCompact } = useDateTime()
   if (!active || !payload?.length) return null
   const { rows, hidden } = tooltipRows(payload)
   return (
-    <div className="max-w-xs rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-lg">
+    <div dir={i18n.dir()} className="max-w-xs rounded-lg border border-border bg-card px-3 py-2 text-xs shadow-lg">
       <p className="mb-1 text-muted-foreground">{formatDateTimeCompact(String(label))}</p>
       <ul className="space-y-0.5">
         {rows.map((row) => (
@@ -162,8 +162,10 @@ export default function TimeChart({ title, hint, points, series, format = plain,
         <h3 className="text-sm font-semibold text-secondary-foreground">{title}</h3>
         {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
       </div>
+      {/* Recharts puts the labels of an axis on its wrong side in a page from right to left. */}
       <div
         ref={chartRef}
+        dir="ltr"
         className={cn('[&_.recharts-surface:focus:not(:focus-visible)]:outline-none', onSelect && '[&_.recharts-surface]:cursor-crosshair')}
         onMouseDown={(e) => {
           const time = onSelect && e.button === 0 ? timeAt(e.clientX) : undefined

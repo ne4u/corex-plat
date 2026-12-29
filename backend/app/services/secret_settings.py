@@ -31,6 +31,7 @@ INSTANCE_SECRET_SETTING_KEYS: frozenset[str] = frozenset(
         # with the key of this instance
         "page_protect_alert_webhook_secret",
         "page_protect_alert_webhook_url",
+        "mcp_alert_webhook_url",
     }
 )
 

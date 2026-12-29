@@ -1,210 +1,271 @@
-import { useEffect, useState, useCallback } from 'react'
+import { FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Settings as SettingsIcon, RefreshCw } from 'lucide-react'
-import { settings, mcp } from '../../services/api'
-import { Badge } from '../ui'
+import axios from 'axios'
 import { useDateTime } from '../../contexts/DateTimeContext'
+import { useNotifications } from '../../contexts/NotificationContext'
+import useAction from '../../hooks/useAction'
+import useLoad from '../../hooks/useLoad'
+import { notifyConfigChanged } from '../../lib/configStatus'
+import { splitList, Team } from '../../lib/mcp'
+import { getErrorDetail, mcp, settings } from '../../services/api'
+import { LoadState, SaveBar } from '../apiArmor/shared'
+import { Field, Fields, NumberField, Section, TextField } from '../pageProtect/formFields'
+import { TabHeader } from '../pageProtect/layout'
+import TestButton from '../TestButton'
+import { Button } from '../ui'
 
-interface Team { id: number; name: string; slug: string }
+/** The values if nothing is stored. */
+const DEFAULTS = {
+  mcp_allowed_origins: '',
+  mcp_jwt_issuer: '',
+  mcp_jwt_audience: '',
+  mcp_jwt_jwks_url: '',
+  mcp_default_rpm: '600',
+  mcp_per_ip_limit: '0',
+  mcp_concurrent_limit: '0',
+  mcp_team_rpm_overrides: '',
+}
+type Key = keyof typeof DEFAULTS
+type Values = Record<Key, string>
+interface Alerts { webhook_host: string | null; thresholds: Record<string, number>; defaults: Record<string, number> }
+interface Data { values: Values; teams: Team[]; alerts: Alerts; config: { last_generated: string | null; bundle_size: number | null } }
+
+/** Empty if nothing is stored. */
+const stored = (key: string): Promise<string> => settings.get(key).then(({ data }) => data.value ?? '', (err) => {
+  if (axios.isAxiosError(err) && err.response?.status === 404) return ''
+  throw err
+})
+
+/** As the limits were stored before there was one setting for all teams. They count until that one is saved. */
+const olderLimits = async (teams: Team[]): Promise<string> => {
+  const limits = await Promise.all(teams.map(async ({ id }) => [id, await stored(`mcp_team_rpm_${id}`)] as const))
+  return JSON.stringify(Object.fromEntries(limits.filter(([, limit]) => /^\d+$/.test(limit)).map(([id, limit]) => [id, Number(limit)])))
+}
+
+const load = async (): Promise<Data> => {
+  const [teams, alerts, config, ...values] = await Promise.all([
+    mcp.teams.list(), mcp.alerts.getConfig(), mcp.config.status(),
+    ...Object.entries(DEFAULTS).map(async ([key, preset]) => [key, await stored(key) || preset]),
+  ])
+  const read = Object.fromEntries(values as [string, string][]) as Values
+  if (!read.mcp_team_rpm_overrides) read.mcp_team_rpm_overrides = await olderLimits(teams.data)
+  return { teams: teams.data, alerts: alerts.data, config: config.data, values: read }
+}
+
+const limitsOf = (json: string): Record<string, number> => {
+  try {
+    return JSON.parse(json) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** Without a number, the default counts. */
+function OwnNumber({ label, value, preset, onChange }: { label: string; value?: number; preset: number; onChange: (value?: number) => void }) {
+  return (
+    <Field label={label}>
+      {(id) => (
+        <input
+          id={id}
+          type="number"
+          min={0}
+          className="input"
+          placeholder={String(preset)}
+          value={value ?? ''}
+          onChange={(e) => onChange(e.target.value === '' ? undefined : Math.max(0, Math.round(Number(e.target.value))))}
+        />
+      )}
+    </Field>
+  )
+}
+
+/** The same values with one of them set, or taken out. */
+const withValue = (values: Record<string, number>, key: string, value?: number) => {
+  const next = { ...values }
+  if (value === undefined) delete next[key]
+  else next[key] = value
+  return next
+}
+const same = (a: Record<string, number>, b: Record<string, number>) => {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  return [...keys].every((key) => a[key] === b[key])
+}
 
 export default function McpSettingsTab() {
   const { t } = useTranslation(['pages', 'common'])
   const { formatDateTime } = useDateTime()
-  const [allowedOrigins, setAllowedOrigins] = useState('')
-  const [jwtIssuer, setJwtIssuer] = useState('')
-  const [jwtAudience, setJwtAudience] = useState('')
-  const [jwtJwksUrl, setJwtJwksUrl] = useState('')
-  const [logPayloads, setLogPayloads] = useState(false)
-  const [defaultRpm, setDefaultRpm] = useState(600)
-  const [perIpLimit, setPerIpLimit] = useState(0)
-  const [concurrentLimit, setConcurrentLimit] = useState(0)
-  const [teams, setTeams] = useState<Team[]>([])
-  const [teamRpmOverrides, setTeamRpmOverrides] = useState<Record<number, number>>({})
+  const { addNotification } = useNotifications()
+  const { data, error: loadError, reload } = useLoad(load)
+  const { busy, run } = useAction()
+  // Only what was changed here, so that nothing is lost when the rest is loaded again.
+  const [edits, setEdits] = useState<Partial<Values>>({})
+  const [originText, setOriginText] = useState<string | null>(null)
+  const [thresholdEdits, setThresholds] = useState<Record<string, number> | null>(null)
+  // Null as long as it stays the way it is.
+  const [webhook, setWebhook] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
 
-  const [configStatus, setConfigStatus] = useState<{ last_generated: string | null; bundle_size: number | null } | null>(null)
-  const [regenerating, setRegenerating] = useState(false)
-  const [regenMessage, setRegenMessage] = useState('')
+  const text = (key: string, values: Record<string, unknown> = {}) => t(`pages:mcpGateway.settings.${key}`, values)
+  if (!data) return <LoadState loaded={false} error={loadError} onRetry={() => void reload()} />
 
-  const fetchSettings = useCallback(async () => {
-    try {
-      const [teamsResp] = await Promise.all([mcp.teams.list()])
-      setTeams(teamsResp.data)
+  const values = { ...data.values, ...edits }
+  const set = (key: Key, value: string) => setEdits((prev) => ({ ...prev, [key]: value }))
+  const thresholds = thresholdEdits ?? data.alerts.thresholds
+  const limits = limitsOf(values.mcp_team_rpm_overrides)
+  const editsWebhook = !data.alerts.webhook_host || webhook !== null
 
-      const keys = ['mcp_allowed_origins', 'mcp_jwt_issuer', 'mcp_jwt_audience', 'mcp_jwt_jwks_url', 'mcp_log_payloads', 'mcp_default_rpm', 'mcp_per_ip_limit', 'mcp_concurrent_limit', 'mcp_team_rpm_overrides']
-      const results = await Promise.all(keys.map(k => settings.get(k).catch(() => ({ data: { value: '' } }))))
-      setAllowedOrigins(results[0].data.value || '')
-      setJwtIssuer(results[1].data.value || '')
-      setJwtAudience(results[2].data.value || '')
-      setJwtJwksUrl(results[3].data.value || '')
-      setLogPayloads((results[4].data.value || 'false').toLowerCase() === 'true')
-      setDefaultRpm(Number(results[5].data.value) || 600)
-      setPerIpLimit(Number(results[6].data.value) || 0)
-      setConcurrentLimit(Number(results[7].data.value) || 0)
-      try {
-        const overrides = JSON.parse(results[8].data.value || '{}')
-        setTeamRpmOverrides(overrides)
-      } catch { setTeamRpmOverrides({}) }
-    } catch { /* ignore */ }
-  }, [])
+  const changes = (Object.entries(edits) as [Key, string][]).filter(([key, value]) => (
+    key === 'mcp_team_rpm_overrides' ? !same(limitsOf(value), limitsOf(data.values[key])) : value !== data.values[key]
+  ))
+  const thresholdsChanged = !same(thresholds, data.alerts.thresholds)
+  const webhookChanged = !!webhook?.trim()
+  const changed = changes.length > 0 || thresholdsChanged || webhookChanged
 
-  const fetchConfigStatus = useCallback(async () => {
-    try {
-      const resp = await mcp.config.status()
-      setConfigStatus(resp.data)
-    } catch { setConfigStatus(null) }
-  }, [])
-
-  useEffect(() => {
-    fetchSettings()
-    fetchConfigStatus()
-  }, [fetchSettings, fetchConfigStatus])
-
-  const saveSettings = async () => {
-    setSaving(true)
-    setMessage('')
-    try {
-      await Promise.all([
-        settings.update('mcp_allowed_origins', { value: allowedOrigins }),
-        settings.update('mcp_jwt_issuer', { value: jwtIssuer }),
-        settings.update('mcp_jwt_audience', { value: jwtAudience }),
-        settings.update('mcp_jwt_jwks_url', { value: jwtJwksUrl }),
-        settings.update('mcp_log_payloads', { value: String(logPayloads) }),
-        settings.update('mcp_default_rpm', { value: String(defaultRpm) }),
-        settings.update('mcp_per_ip_limit', { value: String(perIpLimit) }),
-        settings.update('mcp_concurrent_limit', { value: String(concurrentLimit) }),
-        settings.update('mcp_team_rpm_overrides', { value: JSON.stringify(teamRpmOverrides) }),
-      ])
-      setMessage(t('pages:mcpGateway.settings.settingsSaved'))
-    } catch (err: any) {
-      setMessage(err?.response?.data?.detail || t('pages:mcpGateway.settings.saveSettingsFailed'))
-    } finally { setSaving(false) }
+  const discard = () => {
+    setEdits({})
+    setOriginText(null)
+    setThresholds(null)
+    setWebhook(null)
+    setError('')
   }
 
-  const regenerate = async () => {
-    setRegenerating(true)
-    setRegenMessage('')
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    const wrong = values.mcp_allowed_origins.split(',').filter(Boolean).find((one) => !/^https?:\/\/[^/\s]+$/i.test(one))
+    if (wrong) return setError(text('errors.origin', { origin: wrong }))
+    setSaving(true)
+    setError('')
     try {
-      await mcp.config.regenerate()
-      setRegenMessage(t('pages:mcpGateway.settings.regenerated'))
-      fetchConfigStatus()
-    } catch (err: any) {
-      setRegenMessage(err?.response?.data?.detail || t('pages:mcpGateway.settings.regenerateFailed'))
-    } finally { setRegenerating(false) }
+      // First, as only this one can be refused.
+      if (thresholdsChanged || webhookChanged) await mcp.alerts.updateConfig({ ...(thresholdsChanged && { thresholds }), ...(webhookChanged && { webhook_url: webhook!.trim() }) })
+      for (const [key, value] of changes) await settings.update(key, { value })
+      await reload()
+      discard()
+      addNotification({ type: 'success', title: text('title'), message: text('saved') })
+      void notifyConfigChanged()
+    } catch (err) {
+      setError(getErrorDetail(err, t('common:errors.saveFailed')))
+      // Some of it may be stored.
+      await reload()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const removeWebhook = () => {
+    if (!window.confirm(text('confirmRemoveWebhook'))) return
+    void run(text('alerts'), async () => {
+      await mcp.alerts.updateConfig({ webhook_url: '' })
+      setWebhook(null)
+      await reload()
+      void notifyConfigChanged()
+    }, text('saved'))
   }
 
   return (
-    <div className="space-y-6">
-      {/* General Settings */}
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><SettingsIcon className="h-5 w-5 text-primary" /> {t('pages:mcpGateway.settings.generalTitle')}</h2>
-
-        <div>
-          <label className="label">{t('pages:mcpGateway.settings.allowedOrigins')}</label>
-          <input className="input w-full" value={allowedOrigins} onChange={e => setAllowedOrigins(e.target.value)} placeholder="https://claude.ai,https://cursor.sh" />
-          <p className="text-xs text-muted-foreground mt-1">{t('pages:mcpGateway.settings.allowedOriginsHelp')}</p>
-        </div>
-
-        <div className="border-t border-border pt-4">
-          <h3 className="text-sm font-semibold mb-2">{t('pages:mcpGateway.settings.jwtConfig')}</h3>
-          <div className="space-y-3">
-            <div>
-              <label className="label">{t('pages:mcpGateway.settings.jwtIssuer')}</label>
-              <input className="input w-full" value={jwtIssuer} onChange={e => setJwtIssuer(e.target.value)} placeholder="https://auth.example.com" />
-            </div>
-            <div>
-              <label className="label">{t('pages:mcpGateway.settings.jwtAudience')}</label>
-              <input className="input w-full" value={jwtAudience} onChange={e => setJwtAudience(e.target.value)} placeholder="mcp-gateway" />
-            </div>
-            <div>
-              <label className="label">{t('pages:mcpGateway.settings.jwksUrl')}</label>
-              <input className="input w-full" value={jwtJwksUrl} onChange={e => setJwtJwksUrl(e.target.value)} placeholder="https://auth.example.com/.well-known/jwks.json" />
-            </div>
-          </div>
-        </div>
-
-        <div className="border-t border-border pt-4">
-          <h3 className="text-sm font-semibold mb-2">{t('pages:mcpGateway.settings.rateLimiting')}</h3>
-          <div className="grid grid-cols-3 gap-4">
-            <div>
-              <label className="label">{t('pages:mcpGateway.settings.defaultRpm')}</label>
-              <input type="number" min={0} className="input w-full" value={defaultRpm} onChange={e => setDefaultRpm(Number(e.target.value))} />
-              <p className="text-xs text-muted-foreground mt-1">{t('pages:mcpGateway.settings.defaultRpmHelp')}</p>
-            </div>
-            <div>
-              <label className="label">{t('pages:mcpGateway.settings.perIpLimit')}</label>
-              <input type="number" min={0} className="input w-full" value={perIpLimit} onChange={e => setPerIpLimit(Number(e.target.value))} />
-              <p className="text-xs text-muted-foreground mt-1">{t('pages:mcpGateway.settings.perIpLimitHelp')}</p>
-            </div>
-            <div>
-              <label className="label">{t('pages:mcpGateway.settings.concurrentLimit')}</label>
-              <input type="number" min={0} className="input w-full" value={concurrentLimit} onChange={e => setConcurrentLimit(Number(e.target.value))} />
-              <p className="text-xs text-muted-foreground mt-1">{t('pages:mcpGateway.settings.concurrentLimitHelp')}</p>
-            </div>
-          </div>
-          {teams.length > 0 && (
-            <div className="mt-3">
-              <label className="label">{t('pages:mcpGateway.settings.teamRpmOverrides')}</label>
-              <div className="space-y-1">
-                {teams.map(tm => (
-                  <div key={tm.id} className="flex items-center gap-3">
-                    <span className="text-sm w-32 truncate">{tm.name}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      className="input w-24"
-                      value={teamRpmOverrides[tm.id] ?? ''}
-                      placeholder={String(defaultRpm)}
-                      onChange={e => {
-                        const val = e.target.value ? Number(e.target.value) : undefined
-                        setTeamRpmOverrides(prev => {
-                          const next = { ...prev }
-                          if (val === undefined) delete next[tm.id]
-                          else next[tm.id] = val
-                          return next
-                        })
-                      }}
-                    />
-                    <span className="text-xs text-muted-foreground">{t('pages:mcpGateway.settings.rpm')}</span>
-                  </div>
+    <div className="space-y-4">
+      <TabHeader title={text('title')} />
+      {loadError && <LoadState loaded error={loadError} onRetry={() => void reload()} />}
+      <form className="space-y-4" onSubmit={(e) => void save(e)}>
+        <Section title={text('limits')} help={text('limitsHelp')}>
+          <NumberField label={text('defaultRpm')} help={text('defaultRpmHelp')} min={0} value={Number(values.mcp_default_rpm)} onChange={(n) => set('mcp_default_rpm', String(n))} />
+          <Fields>
+            <NumberField label={text('perIpLimit')} help={text('perIpLimitHelp')} min={0} value={Number(values.mcp_per_ip_limit)} onChange={(n) => set('mcp_per_ip_limit', String(n))} />
+            <NumberField label={text('concurrentLimit')} help={text('concurrentLimitHelp')} min={0} value={Number(values.mcp_concurrent_limit)} onChange={(n) => set('mcp_concurrent_limit', String(n))} />
+          </Fields>
+          {data.teams.length > 0 && (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">{text('teamLimits')}</legend>
+              <p className="text-xs text-muted-foreground">{text('teamLimitsHelp')}</p>
+              <Fields>
+                {data.teams.map((team) => (
+                  <OwnNumber
+                    key={team.id}
+                    label={team.name}
+                    preset={Number(values.mcp_default_rpm)}
+                    value={limits[team.id]}
+                    onChange={(value) => set('mcp_team_rpm_overrides', JSON.stringify(withValue(limits, String(team.id), value)))}
+                  />
                 ))}
-              </div>
+              </Fields>
+            </fieldset>
+          )}
+        </Section>
+
+        <Section title={text('alerts')} help={text('alertsHelp')}>
+          {editsWebhook ? (
+            <div>
+              <Field label={text('webhook')} help={text('webhookHelp')}>
+                {(id) => <input id={id} className="input font-mono" dir="ltr" autoComplete="off" spellCheck={false} placeholder="https://hooks.example.com/…" value={webhook ?? ''} onChange={(e) => setWebhook(e.target.value)} />}
+              </Field>
+              {data.alerts.webhook_host && <button type="button" className="mt-1 text-xs text-primary hover:underline" onClick={() => setWebhook(null)}>{t('common:actions.cancel')}</button>}
             </div>
-          )}
-        </div>
-
-        <div className="border-t border-border pt-4">
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={logPayloads} onChange={e => setLogPayloads(e.target.checked)} />
-            <span className="text-sm">{t('pages:mcpGateway.settings.logPayloads')}</span>
-          </label>
-        </div>
-
-        {message && <p className={`text-sm ${message.includes('saved') ? 'text-green-400' : 'text-red-400'}`}>{message}</p>}
-        <button className="btn-primary" onClick={saveSettings} disabled={saving}>{saving ? t('common:actions.saving') : t('pages:mcpGateway.settings.saveSettings')}</button>
-      </div>
-
-      {/* Config Bundle Status */}
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><RefreshCw className="h-5 w-5 text-primary" /> {t('pages:mcpGateway.settings.configBundle')}</h2>
-        <div className="flex items-center gap-4 text-sm">
-          {configStatus?.last_generated ? (
-            <>
-              <Badge variant="success" size="sm">{t('pages:mcpGateway.settings.generated')}</Badge>
-              <span className="text-muted-foreground">{t('pages:mcpGateway.settings.lastGenerated')} {formatDateTime(configStatus.last_generated)}</span>
-              {configStatus.bundle_size != null && <span className="text-muted-foreground">({(configStatus.bundle_size / 1024).toFixed(1)} KB)</span>}
-            </>
           ) : (
-            <Badge variant="warning" size="sm">{t('common:status.unknown')}</Badge>
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              <span className="font-medium">{text('webhookSaved', { host: data.alerts.webhook_host })}</span>
+              <button type="button" className="text-xs text-primary hover:underline" onClick={() => setWebhook('')}>{text('replace')}</button>
+              <button type="button" className="text-xs text-red-400 hover:underline" disabled={busy} onClick={removeWebhook}>{t('common:actions.remove')}</button>
+            </p>
           )}
-        </div>
-        <button className="btn-secondary" onClick={regenerate} disabled={regenerating}>
-          {regenerating ? <RefreshCw className="w-4 h-4 inline me-1 animate-spin" /> : <RefreshCw className="w-4 h-4 inline me-1" />}
-          {t('pages:mcpGateway.settings.regenerate')}
-        </button>
-        {regenMessage && <p className={`text-sm ${regenMessage.includes('regenerated') ? 'text-green-400' : 'text-red-400'}`}>{regenMessage}</p>}
-      </div>
+          {(webhookChanged || data.alerts.webhook_host) && (
+            <TestButton
+              label={text('testAlert')}
+              test={async () => {
+                await mcp.alerts.test(webhook?.trim() || undefined)
+                return { ok: true, text: text('testSent') }
+              }}
+            />
+          )}
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">{text('thresholds')}</legend>
+            <p className="text-xs text-muted-foreground">{text('thresholdsHelp')}</p>
+            <Fields>
+              {Object.entries(data.alerts.defaults).map(([kind, preset]) => (
+                <OwnNumber key={kind} label={t(`pages:mcpGateway.alertTypes.${kind}`)} preset={preset} value={thresholds[kind]} onChange={(value) => setThresholds(withValue(thresholds, kind, value))} />
+              ))}
+            </Fields>
+          </fieldset>
+        </Section>
+
+        <Section title={text('provider')} help={text('providerHelp')}>
+          <TextField label={t('pages:mcpGateway.identities.issuer')} help={text('issuerHelp')} value={values.mcp_jwt_issuer} onChange={(value) => set('mcp_jwt_issuer', value.trim())} />
+          <TextField label={t('pages:mcpGateway.identities.audience')} help={text('audienceHelp')} value={values.mcp_jwt_audience} onChange={(value) => set('mcp_jwt_audience', value.trim())} />
+          <TextField label={t('pages:mcpGateway.identities.jwksUrl')} help={text('jwksUrlHelp')} value={values.mcp_jwt_jwks_url} onChange={(value) => set('mcp_jwt_jwks_url', value.trim())} />
+        </Section>
+
+        <Section title={text('browsers')} help={text('browsersHelp')}>
+          <Field label={text('origins')} help={text('originsHelp')}>
+            {(id) => (
+              <textarea
+                id={id}
+                className="input font-mono text-sm"
+                dir="ltr"
+                rows={3}
+                spellCheck={false}
+                placeholder={'https://claude.ai\nhttps://app.example.com'}
+                value={originText ?? data.values.mcp_allowed_origins.split(',').join('\n')}
+                onChange={(e) => { setOriginText(e.target.value); set('mcp_allowed_origins', splitList(e.target.value).map((one) => one.replace(/\/+$/, '')).join(',')) }}
+              />
+            )}
+          </Field>
+        </Section>
+        <SaveBar changed={changed} saving={saving} error={error} onDiscard={discard} />
+      </form>
+
+      <Section title={text('config')} help={text('configHelp')}>
+        <p className="text-sm">
+          {data.config.last_generated ? text('configWritten', { at: formatDateTime(data.config.last_generated), size: ((data.config.bundle_size ?? 0) / 1024).toFixed(1) }) : text('configMissing')}
+        </p>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy}
+          onClick={() => void run(text('config'), async () => { await mcp.config.regenerate(); await reload(); void notifyConfigChanged() }, text('configDone'))}
+        >
+          {text('configWrite')}
+        </Button>
+      </Section>
     </div>
   )
 }

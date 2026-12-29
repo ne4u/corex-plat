@@ -181,6 +181,7 @@ async fn main() {
     };
     if let Some(c) = state.config() {
         state.wba.warm(&c.identities);
+        state.alerter.configure(&c.alerts);
     }
 
     let shutdown = Arc::new(tokio::sync::Notify::new());
@@ -358,6 +359,7 @@ async fn reload_config(path: &str, secrets_key: &str, state: &GatewayState) {
     state.upstream.clear_clients();
     let config = Arc::new(config);
     *state.config.write() = Some(config.clone());
+    state.alerter.configure(&config.alerts);
     state.reloads.accepted(sha256);
     state.wba.warm(&config.identities);
     state.stdio.reconcile(&config.servers).await;

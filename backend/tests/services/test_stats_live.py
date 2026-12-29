@@ -139,6 +139,12 @@ def test_a_reserved_zone_is_no_alert(monkeypatch):
     assert not any(i["target"] == "recode_webp" for i in live["alerts"]["items"])
 
 
+def test_a_reserved_zone_is_not_memory_in_use(monkeypatch):
+    slabs = {"app": {"pages": {"used": 512, "free": 0}}, "recode_webp": {"pages": {"used": 16288, "free": 0}}}
+    _live(monkeypatch, _tree(slabs=slabs))
+    assert stats.get_process_info()["PoolUsed_MB"] == "2.0"
+
+
 def test_dropped_connections_alert_only_when_rising(monkeypatch):
     first = _live(monkeypatch, _tree(connections={"accepted": 1, "dropped": 5, "active": 1, "idle": 0}))
     assert not any(i["kind"] == "connections_dropped" for i in first["alerts"]["items"])

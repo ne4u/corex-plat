@@ -28,6 +28,10 @@ settings = get_settings()
 
 _ANGIE_PAGE_SIZE = 4096  # nginx slab page size used for slabs memory math
 
+# nginx-recode takes all pages of its zone at the start and manages them itself.
+# So this zone is always full, which says nothing about the images in it.
+RESERVED_ZONES = {"recode_webp"}
+
 
 def _fetch_status(path: str = "") -> dict[str, Any]:
     """GET a branch of the Angie status tree. Returns {} on failure."""
@@ -235,8 +239,9 @@ def get_process_info() -> dict[str, Any]:
     # Shared-zone memory usage (pages used × page size) → MB. Roughly the
     # PoolUsed_MB equivalent: the slab allocator footprint, not process RSS.
     shm_used_pages = 0
-    for zone in (root.get("slabs") or {}).values():
-        shm_used_pages += _to_int((zone.get("pages") or {}).get("used"))
+    for name, zone in (root.get("slabs") or {}).items():
+        if name not in RESERVED_ZONES:
+            shm_used_pages += _to_int((zone.get("pages") or {}).get("used"))
 
     angie_info = root.get("angie", {}) or {}
     return {
@@ -373,10 +378,6 @@ def get_bytes_saved() -> dict[int, dict[str, int]]:
 # the Metrics → Status tab. The HAProxy-shaped rows above stay untouched for
 # their existing consumers (MCP, /haproxy-stats, snapshot sampling).
 # ---------------------------------------------------------------------------
-
-# nginx-recode takes all pages of its zone at the start and manages them itself.
-# So this zone is always full, which says nothing about the images in it.
-RESERVED_ZONES = {"recode_webp"}
 
 LIVE_SLAB_WARN_PCT = 80
 LIVE_SLAB_CRIT_PCT = 95

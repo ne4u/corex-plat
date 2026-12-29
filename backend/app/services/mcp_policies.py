@@ -5,6 +5,7 @@ import datetime
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -29,6 +30,7 @@ from shared.expression_core import (
 from ..core.config import get_settings
 from ..core.valkey_client import _get_client
 from ..models.mcp import McpIdentity, McpServer, McpServerReplica, Team
+from ..models.security import NetworkList
 from .mcp_valkey_keys import catalog_keys
 
 logger = logging.getLogger(__name__)
@@ -177,9 +179,10 @@ async def _fetch_catalog_async(server: McpServer, db: Session) -> tuple[dict[str
                     },
                 },
             )
-            if isinstance(body, dict) and "error" in body:
-                return None, f"MCP server initialize failed (HTTP {status}): {body['error']}"
-            return None, f"MCP server initialize failed (HTTP {status}): {body}"
+            reason = body.get("error", body) if isinstance(body, dict) else body
+            if isinstance(reason, dict):
+                reason = reason.get("message") or reason
+            return None, f"MCP server initialize failed (HTTP {status}): {reason}"
         catalog = await fetch_catalog(server_dict, upstream_sid)
         if not catalog:
             return None, "MCP server returned no catalog"
@@ -189,8 +192,8 @@ async def _fetch_catalog_async(server: McpServer, db: Session) -> tuple[dict[str
         return None, str(e)
 
 
-def refresh_server_catalog(server: McpServer, db: Session) -> dict[str, Any] | None:
-    """Refresh and store the catalog for a single server (synchronous wrapper)."""
+def fetch_server_catalog(server: McpServer, db: Session) -> tuple[dict[str, Any] | None, str]:
+    """Ask a server what it offers, without storing anything (synchronous wrapper). Returns (catalog, error)."""
     try:
         catalog, error = asyncio.run(_fetch_catalog_async(server, db))
     except RuntimeError:
@@ -200,13 +203,19 @@ def refresh_server_catalog(server: McpServer, db: Session) -> dict[str, Any] | N
     except Exception as e:
         logger.error("Unexpected error refreshing catalog for %s: %s", server.name, e)
         catalog, error = None, str(e)
+    return catalog, error or "Failed to fetch server catalog"
+
+
+def refresh_server_catalog(server: McpServer, db: Session) -> dict[str, Any] | None:
+    """Refresh and store the catalog for a single server (synchronous wrapper)."""
+    catalog, error = fetch_server_catalog(server, db)
 
     now = datetime.datetime.now(datetime.UTC)
     server.last_seen_at = now
     if not catalog:
         _clear_server_catalog(server.id)
         server.health_status = "unhealthy"
-        server.last_error = error or "Failed to fetch server catalog"
+        server.last_error = error
         db.commit()
         return None
 
@@ -396,6 +405,12 @@ def build_policy_builder_metadata(db: Session, team_ids: list[int]) -> dict[str,
         "resources": sorted(set(r for r in resources if r)),
         "prompts": sorted(set(p for p in prompts if p)),
         "identities": identities,
-        "identity_kinds": ["pat", "jwt"],
+        "identity_kinds": ["pat", "jwt", "wba"],
         "teams": teams,
+        # An expression can only name lists without spaces and the like: `$network:name`.
+        "network_lists": [
+            name
+            for (name,) in db.query(NetworkList.name).order_by(NetworkList.name)
+            if re.fullmatch(r"[A-Za-z0-9_.-]+", name)
+        ],
     }

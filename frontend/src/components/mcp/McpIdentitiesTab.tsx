@@ -1,469 +1,171 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, Trash2, Pencil, KeyRound, Copy, Check, ChevronDown, ChevronRight, Ban, RefreshCw } from 'lucide-react'
-import { getErrorDetail, mcp } from '../../services/api'
-import Modal from '../Modal'
-import { IconButton, Badge } from '../ui'
+import { Ban, KeyRound, MonitorSmartphone, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useDateTime } from '../../contexts/DateTimeContext'
+import useAction from '../../hooks/useAction'
+import useConfirmedDelete from '../../hooks/useConfirmedDelete'
+import useLoad from '../../hooks/useLoad'
+import { isExpired, McpIdentity, Team, teamName } from '../../lib/mcp'
+import { cn } from '../../lib/utils'
+import { getErrorDetail, mcp } from '../../services/api'
+import { LoadState } from '../apiArmor/shared'
+import { Dot, EmptyRow, SecondLine, TabHeader, TableCard, Th } from '../pageProtect/layout'
+import { Badge, Button, Menu, Switch } from '../ui'
+import IdentityDialog, { IdentityFields } from './IdentityDialog'
+import { Auth0Dialog, SessionsDialog, TokenDialog } from './IdentityDialogs'
+import { NoTeam } from './shared'
 
-interface McpIdentity {
-  id: number
-  team_id: number
-  name: string
-  description: string | null
-  subject: string | null
-  kind: string
-  pat_prefix: string | null
-  jwt_issuer: string | null
-  jwt_audience: string | null
-  jwt_jwks_url: string | null
-  wba_signature_agent: string | null
-  wba_key_thumbprints: string[]
-  wba_jwks: Record<string, unknown> | null
-  scopes: string[]
-  max_delegation_depth: number
-  enabled: boolean
-  expires_at: string | null
-  idp_source: string
-  idp_external_id: string | null
-  idp_user_info: Record<string, unknown> | null
-  created_at: string
-  last_used_at: string | null
+const load = async (): Promise<{ identities: McpIdentity[]; teams: Team[] }> => {
+  const [identities, teams] = await Promise.all([mcp.identities.list(), mcp.teams.list()])
+  return { identities: identities.data, teams: teams.data }
 }
 
-interface Team { id: number; name: string; slug: string }
+type Open = { kind: 'form' | 'sessions'; identity?: McpIdentity } | { kind: 'auth0' } | { kind: 'token'; name: string; token: string }
 
-const emptyForm = {
-  team_id: 0, name: '', description: '', subject: '', kind: 'pat',
-  jwt_issuer: '', jwt_audience: '', jwt_jwks_url: '', enabled: true, expires_at: '',
-  wba_signature_agent: '', wba_key_thumbprints: '', wba_jwks: '', scopes: '', max_delegation_depth: 0,
-}
-
-const splitList = (v: string) => v.split(/[\s,]+/).map(x => x.trim()).filter(Boolean)
-
+/** Who may use the gateway. Also part of the page for agent governance. */
 export default function McpIdentitiesTab() {
   const { t } = useTranslation(['pages', 'common'])
   const { formatDateTime } = useDateTime()
-  const [identities, setIdentities] = useState<McpIdentity[]>([])
-  const [teams, setTeams] = useState<Team[]>([])
-  const [loading, setLoading] = useState(true)
-  const [modalOpen, setModalOpen] = useState(false)
-  const [editing, setEditing] = useState<McpIdentity | null>(null)
-  const [form, setForm] = useState(emptyForm)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const [patResult, setPatResult] = useState<{ identity_id: number; pat: string; prefix: string } | null>(null)
-  const [copied, setCopied] = useState(false)
-  const [expandedId, setExpandedId] = useState<number | null>(null)
-  const [sessions, setSessions] = useState<Record<number, any[]>>({})
-  const [revoking, setRevoking] = useState(false)
+  const { data, error, reload } = useLoad(load)
+  const confirmDelete = useConfirmedDelete()
+  const { busy, run } = useAction()
+  const [open, setOpen] = useState<Open | null>(null)
   const [revokeError, setRevokeError] = useState('')
-  const [syncOpen, setSyncOpen] = useState(false)
-  const [syncForm, setSyncForm] = useState({ team_id: teams[0]?.id || 0, dry_run: false, require_verified_email: true })
-  const [syncing, setSyncing] = useState(false)
-  const [syncResult, setSyncResult] = useState<{ created: number; updated: number; skipped: number; total_users: number } | null>(null)
 
-  const fetch = useCallback(async () => {
-    try {
-      const [idResp, teamResp] = await Promise.all([mcp.identities.list(), mcp.teams.list()])
-      setIdentities(idResp.data)
-      setTeams(teamResp.data)
-      if (teamResp.data.length > 0 && form.team_id === 0) {
-        setForm(f => ({ ...f, team_id: teamResp.data[0].id }))
-      }
-    } catch { setIdentities([]) }
-    finally { setLoading(false) }
-  }, [form.team_id])
+  const text = (key: string, values: Record<string, unknown> = {}) => t(`pages:mcpGateway.identities.${key}`, values)
+  const identities = data?.identities ?? []
+  const teams = data?.teams ?? []
+  const close = () => setOpen(null)
+  // The new token can be there before the form is closed, and must stay.
+  const closeForm = () => setOpen((now) => (now?.kind === 'form' ? null : now))
 
-  useEffect(() => { fetch() }, [fetch])
-
-  const openCreate = () => {
-    setEditing(null)
-    setForm({ ...emptyForm, team_id: teams[0]?.id || 0 })
-    setError('')
-    setModalOpen(true)
+  const newToken = async (id: number, name: string) => {
+    const { data: issued } = await mcp.identities.issuePat(id)
+    setOpen({ kind: 'token', name, token: issued.pat })
+    await reload()
   }
 
-  const openEdit = (i: McpIdentity) => {
-    setEditing(i)
-    setForm({
-      team_id: i.team_id, name: i.name, description: i.description || '',
-      subject: i.subject || '', kind: i.kind,
-      jwt_issuer: i.jwt_issuer || '', jwt_audience: i.jwt_audience || '',
-      jwt_jwks_url: i.jwt_jwks_url || '', enabled: i.enabled,
-      expires_at: i.expires_at ? i.expires_at.slice(0, 19) : '',
-      wba_signature_agent: i.wba_signature_agent || '',
-      wba_key_thumbprints: (i.wba_key_thumbprints || []).join('\n'),
-      wba_jwks: i.wba_jwks ? JSON.stringify(i.wba_jwks, null, 2) : '',
-      scopes: (i.scopes || []).join(' '),
-      max_delegation_depth: i.max_delegation_depth || 0,
-    })
-    setError('')
-    setModalOpen(true)
-  }
-
-  const save = async () => {
-    setSaving(true)
-    setError('')
-    try {
-      const data: Record<string, unknown> = { ...form }
-      if (!data.description) data.description = null
-      if (!data.subject) data.subject = null
-      if (!data.jwt_issuer) data.jwt_issuer = null
-      if (!data.jwt_audience) data.jwt_audience = null
-      if (!data.jwt_jwks_url) data.jwt_jwks_url = null
-      if (!data.expires_at) data.expires_at = null
-      data.scopes = splitList(form.scopes)
-      if (form.kind === 'wba') {
-        data.wba_signature_agent = form.wba_signature_agent || null
-        data.wba_key_thumbprints = splitList(form.wba_key_thumbprints)
-        if (form.wba_jwks.trim()) {
-          try {
-            data.wba_jwks = JSON.parse(form.wba_jwks)
-          } catch {
-            setError(t('pages:agentGovernance.identities.wbaJwksInvalid'))
-            setSaving(false)
-            return
-          }
-        } else {
-          data.wba_jwks = null
-        }
-      } else {
-        delete data.wba_signature_agent
-        delete data.wba_key_thumbprints
-        delete data.wba_jwks
-      }
-      if (editing) {
-        await mcp.identities.update(editing.id, data)
-      } else {
-        await mcp.identities.create(data)
-      }
-      setModalOpen(false)
-      fetch()
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || t('pages:mcpGateway.identities.saveFailed'))
-    } finally { setSaving(false) }
-  }
-
-  const del = async (id: number) => {
-    if (!confirm(t('pages:mcpGateway.identities.deleteConfirm'))) return
-    try { await mcp.identities.delete(id); fetch() } catch { /* ignore */ }
-  }
-
-  const issuePat = async (id: number) => {
-    try {
-      const resp = await mcp.identities.issuePat(id)
-      setPatResult(resp.data)
-      setCopied(false)
-    } catch { /* ignore */ }
-  }
-
-  const copyPat = () => {
-    if (patResult) {
-      navigator.clipboard.writeText(patResult.pat)
-      setCopied(true)
+  const save = async (identity: McpIdentity | undefined, fields: IdentityFields) => {
+    if (identity) await mcp.identities.update(identity.id, fields)
+    else {
+      const { data: created } = await mcp.identities.create({ ...fields, enabled: true })
+      // Without a token, it could not do anything. If that fails, the identity is there and the menu has it, too.
+      if (fields.kind === 'pat') void run(fields.name, () => newToken(created.id, fields.name))
     }
+    await reload()
   }
 
-  const toggleExpand = async (identityId: number) => {
-    if (expandedId === identityId) {
-      setExpandedId(null)
-    } else {
-      setExpandedId(identityId)
-      if (!sessions[identityId]) {
-        try {
-          const resp = await mcp.sessions.list({ identity_id: identityId })
-          setSessions(prev => ({ ...prev, [identityId]: resp.data.sessions || resp.data }))
-        } catch { setSessions(prev => ({ ...prev, [identityId]: [] })) }
-      }
-    }
-  }
-
-  const revokeSession = async (sessionId: string, identityId: number) => {
-    setRevoking(true)
-    try {
-      await mcp.sessions.revoke(sessionId)
-      const resp = await mcp.sessions.list({ identity_id: identityId })
-      setSessions(prev => ({ ...prev, [identityId]: resp.data.sessions || resp.data }))
-    } catch { /* ignore */ }
-    finally { setRevoking(false) }
-  }
-
-  const revokeIdentity = async (identityId: number) => {
-    if (!confirm(t('pages:mcpGateway.identities.revokeIdentityConfirm'))) return
-    setRevoking(true)
+  const revoke = async ({ id, name }: McpIdentity) => {
+    if (!window.confirm(text('confirmRevoke', { name }))) return
     setRevokeError('')
     try {
-      await mcp.sessions.revokeIdentity(identityId)
-      setSessions(prev => ({ ...prev, [identityId]: [] }))
+      await mcp.sessions.revokeIdentity(id)
     } catch (err) {
-      setRevokeError(getErrorDetail(err, t('pages:mcpGateway.identities.revokeFailed')))
+      setRevokeError(`${name}: ${getErrorDetail(err, t('common:errors.requestFailed'))}`)
     }
-    finally { setRevoking(false) }
+    await reload()
   }
 
-  const openSync = () => {
-    setSyncForm({ team_id: teams[0]?.id || 0, dry_run: false, require_verified_email: true })
-    setSyncResult(null)
-    setSyncOpen(true)
+  const signsInWith = (identity: McpIdentity) => {
+    if (identity.kind === 'pat') return identity.pat_prefix ? <span dir="ltr" className="font-mono">{identity.pat_prefix}…</span> : text('noToken')
+    if (identity.kind === 'jwt') return <span dir="ltr">{identity.subject}</span>
+    return identity.wba_signature_agent || t('pages:agentGovernance.identities.wbaKeys', { count: identity.wba_key_thumbprints.length })
   }
-
-  const doSync = async () => {
-    setSyncing(true)
-    try {
-      const resp = await mcp.auth0.sync({
-        team_id: syncForm.team_id,
-        dry_run: syncForm.dry_run,
-        require_verified_email: syncForm.require_verified_email,
-      })
-      setSyncResult(resp.data)
-      if (!syncForm.dry_run) fetch()
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || t('pages:mcpGateway.identities.syncAuth0Failed'))
-    } finally { setSyncing(false) }
-  }
-
-  if (loading) return <p className="text-sm text-muted-foreground">{t('common:actions.loading')}</p>
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center">
-        <p className="text-sm text-muted-foreground">{t('pages:mcpGateway.identities.count', { count: identities.length })}</p>
-        <div className="flex items-center gap-2">
-          <button className="btn-secondary text-sm" onClick={openSync}>
-            <RefreshCw className="w-4 h-4 inline me-1" /> {t('pages:mcpGateway.identities.syncFromAuth0')}
-          </button>
-          <button className="btn-primary text-sm" onClick={openCreate}>
-            <Plus className="w-4 h-4 inline me-1" /> {t('pages:mcpGateway.identities.addIdentity')}
-          </button>
-        </div>
-      </div>
+      <TabHeader title={text('title')} count={identities.length ? String(identities.length) : undefined} description={text('description')}>
+        <Button variant="secondary" icon={RefreshCw} disabled={!teams.length} onClick={() => setOpen({ kind: 'auth0' })}>{text('auth0.open')}</Button>
+        <Button icon={Plus} disabled={!teams.length} onClick={() => setOpen({ kind: 'form' })}>{text('add')}</Button>
+      </TabHeader>
+      <LoadState loaded={!!data} error={error} onRetry={() => void reload()} />
+      {revokeError && <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-400">{revokeError}</p>}
+      {data && !teams.length && <NoTeam />}
 
-      {revokeError && <p role="alert" className="text-sm text-red-400">{revokeError}</p>}
-
-      {identities.length === 0 ? (
-        <div className="rounded-lg border border-border bg-card p-8 text-center">
-          <KeyRound className="h-8 w-8 mx-auto mb-2 text-muted-foreground" />
-          <p className="text-sm text-muted-foreground">{t('pages:mcpGateway.identities.noIdentities')}</p>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {identities.map(i => (
-            <div key={i.id} className="rounded-lg border border-border bg-card">
-              <div className="p-3 flex items-center justify-between">
-                <div className="flex items-center gap-2 flex-1 min-w-0">
-                  <button onClick={() => toggleExpand(i.id)} className="text-muted-foreground hover:text-foreground">
-                    {expandedId === i.id ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                  </button>
-                  <div className="flex-1 min-w-0">
-                    <div className="font-medium flex items-center gap-2">
-                      {i.name}
-                      <Badge variant={i.enabled ? 'success' : 'default'} size="sm">{i.enabled ? t('pages:mcpGateway.identities.enabled') : t('pages:mcpGateway.identities.disabled')}</Badge>
-                      <Badge variant="info" size="sm">{i.kind.toUpperCase()}</Badge>
-                      {i.idp_source !== 'manual' && <Badge variant="warning" size="sm">{i.idp_source}</Badge>}
-                      {i.max_delegation_depth > 0 && <Badge variant="default" size="sm">{t('pages:agentGovernance.identities.delegates', { depth: i.max_delegation_depth })}</Badge>}
-                    </div>
-                    {(i.scopes || []).length > 0 && (
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {i.scopes.map(sc => <code key={sc} className="text-[11px] rounded bg-muted px-1.5 py-0.5">{sc}</code>)}
+      {data && (
+        <TableCard className="min-w-[56rem]">
+          <thead className="border-b border-border text-muted-foreground">
+            <tr>
+              <Th className="ps-4 text-start">{t('common:table.name')}</Th>
+              <Th className="text-start">{text('signIn')}</Th>
+              <Th className="w-44 text-start">{text('lastUsed')}</Th>
+              <Th className="w-44 text-start">{text('expires')}</Th>
+              <Th className="w-20 text-start">{t('common:table.enabled')}</Th>
+              <Th className="w-12"><span className="sr-only">{t('common:table.actions')}</span></Th>
+            </tr>
+          </thead>
+          <tbody>
+            {identities.length === 0 && <EmptyRow colSpan={6}>{text('empty')}</EmptyRow>}
+            {identities.map((identity) => {
+              const { id, name, kind } = identity
+              const dim = cn('py-3 pe-4 align-top', !identity.enabled && 'opacity-60')
+              return (
+                <tr key={id} className="border-b border-border last:border-0">
+                  <td className={cn(dim, 'ps-4')}>
+                    <div className="font-medium [overflow-wrap:anywhere]">{name}</div>
+                    <SecondLine>
+                      {teamName(teams, identity.team_id)}
+                      {identity.idp_source !== 'manual' && <><Dot />{identity.idp_source === 'auth0' ? 'Auth0' : identity.idp_source}</>}
+                      {identity.max_delegation_depth > 0 && <><Dot />{t('pages:agentGovernance.identities.delegates', { depth: identity.max_delegation_depth })}</>}
+                    </SecondLine>
+                    {identity.scopes.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {identity.scopes.map((scope) => <code key={scope} className="rounded bg-muted px-1.5 py-0.5 text-xs">{scope}</code>)}
                       </div>
                     )}
-                    <div className="text-xs text-muted-foreground">
-                      {i.kind === 'pat' && i.pat_prefix
-                        ? t('pages:mcpGateway.identities.patPrefix', { prefix: i.pat_prefix })
-                        : i.kind === 'wba'
-                          ? i.wba_signature_agent || t('pages:agentGovernance.identities.wbaKeys', { count: (i.wba_key_thumbprints || []).length })
-                          : i.subject || t('pages:mcpGateway.identities.noSubject')}
-                      {i.last_used_at && ` · ${t('pages:mcpGateway.identities.lastUsed', { date: formatDateTime(i.last_used_at) })}`}
-                      {i.expires_at && ` · ${t('pages:mcpGateway.identities.expires', { date: formatDateTime(i.expires_at) })}`}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1">
-                  {i.kind === 'pat' && (
-                    <button className="btn-secondary text-xs" onClick={() => issuePat(i.id)}>{t('pages:mcpGateway.identities.issuePat')}</button>
-                  )}
-                  <IconButton icon={Ban} aria-label={t('pages:mcpGateway.identities.tooltips.revokeAllTokens')} onClick={() => revokeIdentity(i.id)} />
-                  <IconButton icon={Pencil} aria-label={t('pages:mcpGateway.identities.tooltips.editIdentity')} onClick={() => openEdit(i)} />
-                  <IconButton icon={Trash2} variant="danger" aria-label={t('pages:mcpGateway.identities.tooltips.deleteIdentity')} onClick={() => del(i.id)} />
-                </div>
-              </div>
-              {expandedId === i.id && (
-                <div className="border-t border-border p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium">{t('pages:mcpGateway.identities.activeSessions')}</span>
-                    {(sessions[i.id] || []).length > 0 && (
-                      <button className="btn-secondary text-xs" onClick={() => revokeIdentity(i.id)} disabled={revoking}>
-                        <Ban className="w-3 h-3 inline me-1" /> {t('pages:mcpGateway.identities.revokeAll')}
-                      </button>
-                    )}
-                  </div>
-                  {(sessions[i.id] || []).length === 0 ? (
-                    <p className="text-xs text-muted-foreground">{t('pages:mcpGateway.identities.noActiveSessions')}</p>
-                  ) : (
-                    <div className="space-y-1">
-                      {(sessions[i.id] || []).map((s: any) => (
-                        <div key={s.session_id || s.id} className="flex items-center justify-between text-sm rounded border border-border px-2 py-1">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <code className="text-xs truncate">{s.session_id || s.id}</code>
-                            <span className="text-xs text-muted-foreground">{t('pages:mcpGateway.identities.sessionCreated', { date: formatDateTime(s.created_at) })}</span>
-                          </div>
-                          <IconButton icon={Trash2} variant="danger" aria-label={t('pages:mcpGateway.identities.tooltips.revokeSession')} onClick={() => revokeSession(s.session_id || s.id, i.id)} />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+                  </td>
+                  <td className={dim}>
+                    {text(`kinds.${kind}`)}
+                    <SecondLine className="whitespace-normal [overflow-wrap:anywhere]">{signsInWith(identity)}</SecondLine>
+                  </td>
+                  <td className={cn(dim, 'text-muted-foreground')}>{identity.last_used_at ? formatDateTime(identity.last_used_at) : t('common:time.never')}</td>
+                  <td className={cn(dim, 'text-muted-foreground')}>
+                    {identity.expires_at ? formatDateTime(identity.expires_at) : t('common:time.never')}
+                    {isExpired(identity) && <div className="mt-1"><Badge size="sm" variant="error">{text('expired')}</Badge></div>}
+                  </td>
+                  <td className="py-3 pe-4 align-top">
+                    <Switch
+                      aria-label={t('pages:businessLogic.toggleLabel', { name })}
+                      checked={identity.enabled}
+                      disabled={busy}
+                      onChange={(enabled) => void run(name, async () => {
+                        await mcp.identities.update(id, { enabled })
+                        await reload()
+                      })}
+                    />
+                  </td>
+                  <td className="py-3 pe-4 align-top">
+                    <Menu
+                      aria-label={`${t('common:table.actions')}: ${name}`}
+                      items={[
+                        ...(kind === 'pat' ? [{
+                          label: text(identity.pat_prefix ? 'token.renew' : 'token.create'), icon: KeyRound, disabled: busy,
+                          onSelect: () => {
+                            if (identity.pat_prefix && !window.confirm(text('token.confirmRenew', { name }))) return
+                            void run(name, () => newToken(id, name))
+                          },
+                        }] : []),
+                        { label: text('sessions.open'), icon: MonitorSmartphone, onSelect: () => setOpen({ kind: 'sessions', identity }) },
+                        { label: t('common:actions.edit'), icon: Pencil, onSelect: () => setOpen({ kind: 'form', identity }) },
+                        { label: text('revoke'), icon: Ban, danger: true, separated: true, onSelect: () => void revoke(identity) },
+                        {
+                          label: t('common:actions.delete'), icon: Trash2, danger: true,
+                          onSelect: () => void confirmDelete(text('confirmDelete', { name }), () => mcp.identities.delete(id), reload),
+                        },
+                      ]}
+                    />
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </TableCard>
       )}
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? t('pages:mcpGateway.identities.editIdentity') : t('pages:mcpGateway.identities.addIdentity')}>
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="label">{t('pages:mcpGateway.identities.modal.team')}</label>
-              <select className="input w-full" value={form.team_id} onChange={e => setForm({ ...form, team_id: Number(e.target.value) })}>
-                {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="label">{t('pages:mcpGateway.identities.modal.name')}</label>
-              <input className="input w-full" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder={t('pages:mcpGateway.identities.modal.namePlaceholder')} />
-            </div>
-          </div>
-          <div>
-            <label className="label">{t('pages:mcpGateway.identities.modal.description')}</label>
-            <input className="input w-full" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} />
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="label">{t('pages:mcpGateway.identities.modal.kind')}</label>
-              <select className="input w-full" value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>
-                <option value="pat">PAT</option>
-                <option value="jwt">JWT</option>
-                <option value="wba">{t('pages:agentGovernance.identities.kindWba')}</option>
-              </select>
-            </div>
-            <div>
-              <label className="label">{t('pages:mcpGateway.identities.modal.subject')}</label>
-              <input className="input w-full" value={form.subject} onChange={e => setForm({ ...form, subject: e.target.value })} placeholder={t('pages:mcpGateway.identities.modal.subjectPlaceholder')} />
-            </div>
-          </div>
-          {form.kind === 'wba' && (
-            <div className="grid grid-cols-1 gap-4">
-              <div>
-                <label className="label">{t('pages:agentGovernance.identities.wbaSignatureAgent')}</label>
-                <input className="input w-full" value={form.wba_signature_agent} onChange={e => setForm({ ...form, wba_signature_agent: e.target.value })} placeholder="https://agent.example.com" />
-                <p className="text-xs text-muted-foreground mt-1">{t('pages:agentGovernance.identities.wbaSignatureAgentHelp')}</p>
-              </div>
-              <div>
-                <label className="label">{t('pages:agentGovernance.identities.wbaThumbprints')}</label>
-                <textarea className="input w-full font-mono text-xs" rows={3} value={form.wba_key_thumbprints} onChange={e => setForm({ ...form, wba_key_thumbprints: e.target.value })} />
-                <p className="text-xs text-muted-foreground mt-1">{t('pages:agentGovernance.identities.wbaThumbprintsHelp')}</p>
-              </div>
-              <div>
-                <label className="label">{t('pages:agentGovernance.identities.wbaJwks')}</label>
-                <textarea className="input w-full font-mono text-xs" rows={4} value={form.wba_jwks} onChange={e => setForm({ ...form, wba_jwks: e.target.value })} placeholder='{"keys": [{"kty": "OKP", "crv": "Ed25519", "x": "..."}]}' />
-                <p className="text-xs text-muted-foreground mt-1">{t('pages:agentGovernance.identities.wbaJwksHelp')}</p>
-              </div>
-            </div>
-          )}
-          <div className="grid grid-cols-[1fr,auto] gap-4">
-            <div>
-              <label className="label">{t('pages:agentGovernance.identities.scopes')}</label>
-              <input className="input w-full font-mono text-xs" value={form.scopes} onChange={e => setForm({ ...form, scopes: e.target.value })} placeholder="orders:read jira:write" />
-              <p className="text-xs text-muted-foreground mt-1">{t('pages:agentGovernance.identities.scopesHelp')}</p>
-            </div>
-            <div>
-              <label className="label">{t('pages:agentGovernance.identities.maxDelegationDepth')}</label>
-              <input className="input w-24" type="number" min={0} max={8} value={form.max_delegation_depth} onChange={e => setForm({ ...form, max_delegation_depth: Math.max(0, Math.min(8, Number(e.target.value) || 0)) })} />
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground -mt-2">{t('pages:agentGovernance.identities.maxDelegationDepthHelp')}</p>
-          {form.kind === 'jwt' && (
-            <div className="grid grid-cols-1 gap-4">
-              <div>
-                <label className="label">{t('pages:mcpGateway.identities.modal.jwtIssuer')}</label>
-                <input className="input w-full" value={form.jwt_issuer} onChange={e => setForm({ ...form, jwt_issuer: e.target.value })} />
-              </div>
-              <div>
-                <label className="label">{t('pages:mcpGateway.identities.modal.jwtAudience')}</label>
-                <input className="input w-full" value={form.jwt_audience} onChange={e => setForm({ ...form, jwt_audience: e.target.value })} />
-              </div>
-              <div>
-                <label className="label">{t('pages:mcpGateway.identities.modal.jwksUrl')}</label>
-                <input className="input w-full" value={form.jwt_jwks_url} onChange={e => setForm({ ...form, jwt_jwks_url: e.target.value })} />
-              </div>
-            </div>
-          )}
-          <div>
-            <label className="label">{t('pages:mcpGateway.identities.modal.expiresAt')}</label>
-            <input className="input w-full" type="datetime-local" value={form.expires_at} onChange={e => setForm({ ...form, expires_at: e.target.value })} />
-          </div>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={form.enabled} onChange={e => setForm({ ...form, enabled: e.target.checked })} />
-            <span className="text-sm">{t('pages:mcpGateway.identities.enabled')}</span>
-          </label>
-          {error && <p className="text-sm text-red-400">{error}</p>}
-          <div className="flex justify-end gap-2">
-            <button className="btn-secondary" onClick={() => setModalOpen(false)}>{t('common:actions.cancel')}</button>
-            <button className="btn-primary" onClick={save} disabled={saving}>{saving ? t('common:actions.saving') : t('common:actions.save')}</button>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal open={!!patResult} onClose={() => setPatResult(null)} title={t('pages:mcpGateway.identities.modal.patIssued')}>
-        <div className="space-y-4">
-          <p className="text-sm text-amber-400">{t('pages:mcpGateway.identities.modal.patWarning')}</p>
-          <div className="flex items-center gap-2">
-            <code className="flex-1 bg-muted px-3 py-2 rounded text-sm break-all">{patResult?.pat}</code>
-            <button className="btn-secondary" onClick={copyPat}>
-              {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-            </button>
-          </div>
-          <div className="flex justify-end">
-            <button className="btn-primary" onClick={() => setPatResult(null)}>{t('common:actions.done')}</button>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal open={syncOpen} onClose={() => setSyncOpen(false)} title={t('pages:mcpGateway.identities.syncFromAuth0')}>
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">{t('pages:mcpGateway.identities.syncAuth0Title')}</p>
-          <div>
-            <label className="label">{t('pages:mcpGateway.identities.syncAuth0Team')}</label>
-            <select className="input w-full" value={syncForm.team_id} onChange={e => setSyncForm(f => ({ ...f, team_id: Number(e.target.value) }))}>
-              {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-          </div>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={syncForm.dry_run} onChange={e => setSyncForm(f => ({ ...f, dry_run: e.target.checked }))} />
-            <span className="text-sm">{t('pages:mcpGateway.identities.syncAuth0DryRun')}</span>
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={syncForm.require_verified_email} onChange={e => setSyncForm(f => ({ ...f, require_verified_email: e.target.checked }))} />
-            <span className="text-sm">{t('pages:mcpGateway.identities.syncAuth0VerifiedOnly')}</span>
-          </label>
-          {syncResult && (
-            <p className="text-sm text-green-400">
-              {t('pages:mcpGateway.identities.syncAuth0Result', {
-                created: syncResult.created,
-                updated: syncResult.updated,
-                skipped: syncResult.skipped,
-                total: syncResult.total_users,
-              })}
-            </p>
-          )}
-          {error && <p className="text-sm text-red-400">{error}</p>}
-          <div className="flex justify-end gap-2">
-            <button className="btn-secondary" onClick={() => setSyncOpen(false)}>{t('common:actions.cancel')}</button>
-            <button className="btn-primary" onClick={doSync} disabled={syncing}>{syncing ? t('pages:mcpGateway.identities.syncAuth0Running') : t('common:actions.save')}</button>
-          </div>
-        </div>
-      </Modal>
+      {open?.kind === 'form' && <IdentityDialog teams={teams} identity={open.identity} onSave={(fields) => save(open.identity, fields)} onClose={closeForm} />}
+      {open?.kind === 'sessions' && open.identity && <SessionsDialog identity={open.identity} onClose={close} />}
+      {open?.kind === 'auth0' && <Auth0Dialog teams={teams} onDone={reload} onClose={close} />}
+      {open?.kind === 'token' && <TokenDialog name={open.name} token={open.token} onClose={close} />}
     </div>
   )
 }

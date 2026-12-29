@@ -263,13 +263,9 @@ def approval_settings(db: Session) -> dict[str, int]:
 
 
 def _jwt_defaults(db: Session) -> dict[str, str | None]:
-    from .mcp_config import _auth0_audience, _auth0_issuer, _auth0_jwks_url
+    from .mcp_config import jwt_settings
 
-    return {
-        "jwt_issuer": get_setting(db, "mcp_jwt_issuer", settings.MCP_JWT_ISSUER or _auth0_issuer()) or None,
-        "jwt_audience": get_setting(db, "mcp_jwt_audience", settings.MCP_JWT_AUDIENCE or _auth0_audience()) or None,
-        "jwt_jwks_url": get_setting(db, "mcp_jwt_jwks_url", settings.MCP_JWT_JWKS_URL or _auth0_jwks_url()) or None,
-    }
+    return {name: value or None for name, value in jwt_settings(db).items()}
 
 
 def section_version(section: dict[str, Any]) -> str:
