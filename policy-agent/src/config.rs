@@ -627,7 +627,7 @@ pub struct RateLimitCfg {
     /// advanced gate — HAProxy-ACL expression already translated to
     /// the shared AST at bundle-write time.
     pub expression_ast: Option<serde_json::Value>,
-    /// Deny status override (default 429).
+    /// Deny status override (default 429, and 403 for limits on hits).
     pub response_code: Option<u16>,
     /// response_code type: backend status that increments the counter
     /// (default 404).
@@ -698,8 +698,58 @@ pub enum LimitType {
     #[default]
     Basic,
     Advanced,
+    /// Counts what the WAF stops, or lets through with its `log` action.
     Waf,
+    /// Counts what a security rule blocks, or answers with a page and 4xx.
+    SecurityRule,
+    /// Counts both together.
+    WafOrSecurityRule,
     ResponseCode,
+}
+
+impl LimitType {
+    pub fn counts_waf_hits(&self) -> bool {
+        matches!(self, Self::Waf | Self::WafOrSecurityRule)
+    }
+
+    pub fn counts_rule_blocks(&self) -> bool {
+        matches!(self, Self::SecurityRule | Self::WafOrSecurityRule)
+    }
+
+    /// Whether it counts requests that something else stops. No exemption from
+    /// rate limits is one from these.
+    pub fn counts_hits(&self) -> bool {
+        self.counts_waf_hits() || self.counts_rule_blocks()
+    }
+}
+
+/// The numbers of a limit on hits.
+pub struct HitNumbers {
+    pub events: u64,
+    /// So many are fine.
+    pub limit: u64,
+    pub window_secs: u64,
+    pub ban_secs: u64,
+}
+
+impl RateLimitCfg {
+    /// Limits that only count WAF hits have fields of their own for them.
+    pub fn hit_numbers(&self) -> HitNumbers {
+        if self.limit_type == LimitType::Waf {
+            return HitNumbers {
+                events: self.waf_event_threshold,
+                limit: self.waf_event_threshold,
+                window_secs: self.waf_window_secs,
+                ban_secs: self.waf_block_secs,
+            };
+        }
+        HitNumbers {
+            events: self.events,
+            limit: self.events.saturating_add(self.burst),
+            window_secs: self.window_secs,
+            ban_secs: self.duration_secs,
+        }
+    }
 }
 
 /// Counter consistency in multi-agent HA mode. Missing/legacy bundles

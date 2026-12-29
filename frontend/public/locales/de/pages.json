@@ -1617,7 +1617,7 @@
       "customResponse": "Besucher erhalten eine Ihrer Antwortseiten. Die Anfrage erreicht die Anwendung nie.",
       "allow": "Überspringt die Regeln darunter, die Ratenlimits und die WAF.",
       "skipRules": "Überspringt die Regeln darunter. Ratenlimits und WAF prüfen die Anfrage weiterhin.",
-      "skipRulesRatelimit": "Überspringt die Regeln darunter und die Ratenlimits, außer Limits, die WAF-Treffer zählen. Die WAF prüft die Anfrage weiterhin.",
+      "skipRulesRatelimit": "Überspringt die Regeln darunter und die Ratenlimits, außer Limits, die WAF-Treffer oder Blockierungen durch Sicherheitsregeln zählen. Die WAF prüft die Anfrage weiterhin.",
       "skipRulesWaf": "Überspringt die Regeln darunter und die WAF. Die Ratenlimits prüfen die Anfrage weiterhin.",
       "log": "Schreibt ein Ereignis in die Logs und macht mit den Regeln darunter weiter.",
       "earlier": "Frühere Schritte wie API Armor und Geschäftslogik lassen sich hier nicht überspringen. Sie sind bereits gelaufen.",
@@ -2432,14 +2432,16 @@
     "lastsFor": "für {{duration}}",
     "whileOver": "solange über dem Limit",
     "phases": {
-      "before": "Vor der WAF",
-      "after": "Nach der WAF",
-      "afterText": "Diese Limits zählen, was die WAF findet, und werden deshalb zuletzt geprüft."
+      "before": "Anfragen und Antworten",
+      "after": "WAF-Treffer und Blockierungen durch Sicherheitsregeln",
+      "afterText": "Diese Limits zählen, was die WAF und Ihre Sicherheitsregeln aufhalten. Limits mit „Limits darunter überspringen“ machen davon keine Ausnahme."
     },
     "counted": {
       "requests": "Anfragen",
       "responses": "Antworten mit {{status}}",
-      "waf": "WAF-Treffer"
+      "waf": "WAF-Treffer",
+      "rules": "Blockierungen durch Sicherheitsregeln",
+      "hits": "WAF-Treffer und Blockierungen durch Sicherheitsregeln"
     },
     "problems": {
       "refusesAll": "Das Limit ist 0, daher wird jede Anfrage abgelehnt.",
@@ -2461,19 +2463,23 @@
       "tarpit": "Anfragen über dem Limit müssen 5 Sekunden warten und werden dann abgelehnt. Das bremst Clients, die auf jede Antwort warten.",
       "tarpitDropped": "Host Defense übernimmt: Der Client bekommt keine Antwort. Bis die Sperre endet, verwirft der Server alles, was er an die geschützten Ports sendet. Auf anderen Ports und von Adressen, die nie verworfen werden, warten Anfragen 5 Sekunden und werden dann abgelehnt.",
       "log": "Nichts wird aufgehalten. Jede Anfrage über dem Limit schreibt ein Ereignis in die Logs.",
-      "allow": "Diese Anfragen überspringen die Limits darunter, außer Limits, die WAF-Treffer zählen. Die WAF prüft sie weiterhin.",
+      "allow": "Diese Anfragen überspringen die Limits darunter, außer Limits, die WAF-Treffer oder Blockierungen durch Sicherheitsregeln zählen. Die WAF prüft sie weiterhin.",
       "allowOver": "Nur Anfragen über dem Limit überspringen die Limits darunter.",
       "allowZero": "Bei einem Limit von 0 tun es alle."
     },
     "counts": {
       "requests": "Anfragen",
       "responses": "Antworten mit einem bestimmten Status",
-      "waf": "WAF-Treffer"
+      "waf": "WAF-Treffer",
+      "rules": "Blockierungen durch Sicherheitsregeln",
+      "hits": "WAF-Treffer und Blockierungen durch Sicherheitsregeln"
     },
     "countsHints": {
       "requests": "Zählt Anfragen, sobald sie eintreffen.",
       "responses": "Zählt, wie die Anwendung antwortet, zum Beispiel 404 gegen Scanner oder 401 gegen das Erraten von Passwörtern. Diese Antworten gehen noch hinaus. Sind es zu viele, gilt die Aktion unten für die nächsten Anfragen.",
-      "waf": "Zählt Anfragen, die die WAF aufhält oder die eine WAF-Richtlinie mit der Aktion „Durchlassen, protokollieren und zählen“ durchlässt. Sind es zu viele, gilt die Aktion unten für die nächsten Anfragen."
+      "waf": "Zählt Anfragen, die die WAF aufhält oder die eine WAF-Richtlinie mit der Aktion „Durchlassen, protokollieren und zählen“ durchlässt. Sind es zu viele, gilt die Aktion unten für die nächsten Anfragen.",
+      "rules": "Zählt Anfragen, die eine Sicherheitsregel blockiert oder mit einer Antwortseite und einem Status von 400 bis 499 beantwortet. Challenges, Weiterleitungen und Regeln, die nur protokollieren, zählen nicht. Sind es zu viele, gilt die Aktion unten für die nächsten Anfragen, auch für solche, die keine Regel aufhält.",
+      "hits": "Zählt WAF-Treffer und Blockierungen durch Sicherheitsregeln zusammen. Sind es zu viele, gilt die Aktion unten für die nächsten Anfragen, auch für harmlose."
     },
     "keyGroups": {
       "client": "Woher sie kommen",
@@ -2538,7 +2544,9 @@
       "limits": {
         "requests": "Erlaubte Anfragen",
         "responses": "Erlaubte Antworten",
-        "waf": "Erlaubte WAF-Treffer"
+        "waf": "Erlaubte WAF-Treffer",
+        "rules": "Erlaubte Blockierungen durch Regeln",
+        "hits": "Erlaubte Treffer und Blockierungen"
       },
       "window": "Innerhalb von",
       "key": "Getrennt zählen nach",
@@ -2550,6 +2558,7 @@
       "whileOverHint": "Leer: nur solange über dem Limit.",
       "status": "Statuscode für Besucher",
       "xdp": "XDP übernimmt diese Sperre: Bis sie endet, verwirft der Server alles, was dieser Client an die geschützten Ports sendet, egal an welchen Listener.",
+      "xdpOff": "Der Proxy lehnt gesperrte Clients ab. Host Defense kann sie stattdessen im Kernel verwerfen: Schalten Sie es ein, stellen Sie den IP-/CIDR-Modus auf „Durchsetzen (verwerfen)“ und schalten Sie „Ratenlimit-Sperren spiegeln“ ein.",
       "allListeners": "Alle Listener",
       "burst": "Reserve für kurze Spitzen",
       "burstHints": {

@@ -15,7 +15,7 @@ class _RateLimitFields(BaseModel):
     listener_id: int | None = None
     name: str
     enabled: bool | None = True
-    limit_type: str = Field(..., pattern="^(basic|advanced|waf|response_code)$")
+    limit_type: str = Field(..., pattern="^(basic|advanced|waf|security_rule|waf_or_security_rule|response_code)$")
     events: int | None = 100
     window_seconds: int | None = 60
     burst: int | None = 20
@@ -28,6 +28,7 @@ class _RateLimitFields(BaseModel):
     match_status_code: int | None = None
     url_path: str | None = None
     user_agent: str | None = None
+    # Only for the type `waf`. The others go by events, window_seconds, burst and duration_seconds.
     waf_event_threshold: int | None = None
     waf_window_seconds: int | None = None
     waf_block_duration: int | None = None

@@ -4,8 +4,8 @@ import { Link } from 'react-router-dom'
 import { isHttp } from '../../lib/apiArmor'
 import { XdpState } from '../../lib/crowdsec'
 import {
-  ACTION_GROUPS, burstOf, canCount, Counts, COUNTS, countsOf, DEFAULT_HEADER, DEFAULT_MATCH, DEFAULTS, defaultStatus, dropsInKernel, exemptsAll,
-  isKnownKey, KEY_GROUPS, keyOf, keyProblem, LimitsData, numbersOf, pathOf, RateLimit, refuses,
+  ACTION_GROUPS, burstOf, canCount, couldDropInKernel, Counts, COUNTS, countsOf, DEFAULT_HEADER, DEFAULT_MATCH, DEFAULTS, defaultStatus, dropsInKernel, exemptsAll,
+  isKnownKey, KEY_GROUPS, keyOf, keyProblem, LimitsData, numbersOf, pathOf, RateLimit, refuses, TYPE_OF,
 } from '../../lib/rateLimits'
 import { rateLimits } from '../../services/api'
 import { DurationInput, Field, MoreOptions, Section } from '../businessLogic/fields'
@@ -107,7 +107,7 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
     return {
       name: own, enabled, listener_id: listener, action, algorithm, consistency, log, no_log: noLog, ...only,
       url_path: null,
-      limit_type: counts === 'waf' ? 'waf' : counts === 'responses' ? 'response_code' : only.expression || only.user_agent ? 'advanced' : 'basic',
+      limit_type: counts !== 'requests' ? TYPE_OF[counts] : only.expression || only.user_agent ? 'advanced' : 'basic',
       rate_key: key,
       rate_header: (key in DEFAULT_HEADER && header.trim()) || null,
       response_code: refuses(action) && status.trim() ? Number(status) : null,
@@ -252,6 +252,11 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
             )}
             {dropped && action === 'block' && (
               <p className="text-xs text-muted-foreground sm:col-span-2">{t('pages:rateLimits.modal.xdp')}</p>
+            )}
+            {refuses(action) && lasts > 0 && couldDropInKernel(key, xdp) && (
+              <p className="text-xs text-muted-foreground sm:col-span-2">
+                {t('pages:rateLimits.modal.xdpOff')} <Link to="/system?tab=hostDefense" className={LINK}>{t('pages:crowdsec.xdp.open')}</Link>
+              </p>
             )}
           </div>
         )}

@@ -25,6 +25,7 @@ use dashmap::DashMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ns {
     Req,
+    /// Requests that the WAF or a security rule stops.
     WafEvents,
     RespCode,
 }

@@ -1617,7 +1617,7 @@
       "customResponse": "Os visitantes recebem uma das suas páginas de resposta. A solicitação nunca chega à aplicação.",
       "allow": "Ignora as regras abaixo, os limites de taxa e o WAF.",
       "skipRules": "Ignora as regras abaixo. Os limites de taxa e o WAF ainda verificam a solicitação.",
-      "skipRulesRatelimit": "Ignora as regras abaixo e os limites de taxa, exceto os que contam detecções do WAF. O WAF ainda verifica a solicitação.",
+      "skipRulesRatelimit": "Ignora as regras abaixo e os limites de taxa, exceto os que contam detecções do WAF ou bloqueios por regras de segurança. O WAF ainda verifica a solicitação.",
       "skipRulesWaf": "Ignora as regras abaixo e o WAF. Os limites de taxa ainda verificam a solicitação.",
       "log": "Adiciona um evento aos logs e continua com as regras abaixo.",
       "earlier": "Etapas anteriores, como API Armor e a lógica de negócios, não podem ser ignoradas aqui. Elas já foram executadas.",
@@ -2432,14 +2432,16 @@
     "lastsFor": "por {{duration}}",
     "whileOver": "enquanto acima do limite",
     "phases": {
-      "before": "Antes do WAF",
-      "after": "Depois do WAF",
-      "afterText": "Estes limites contam o que o WAF encontra, por isso são verificados por último."
+      "before": "Solicitações e respostas",
+      "after": "Detecções do WAF e bloqueios por regras de segurança",
+      "afterText": "Estes limites contam o que o WAF e suas regras de segurança interrompem. Limites com “Ignorar os limites abaixo” não abrem exceção para eles."
     },
     "counted": {
       "requests": "Solicitações",
       "responses": "Respostas com {{status}}",
-      "waf": "Detecções do WAF"
+      "waf": "Detecções do WAF",
+      "rules": "Bloqueios por regras de segurança",
+      "hits": "Detecções do WAF e bloqueios por regras de segurança"
     },
     "problems": {
       "refusesAll": "O limite é 0, por isso todas as solicitações são recusadas.",
@@ -2461,19 +2463,23 @@
       "tarpit": "As solicitações acima do limite esperam 5 segundos e depois são recusadas. Isso freia clientes que aguardam cada resposta.",
       "tarpitDropped": "O Host Defense assume: o cliente não recebe resposta. Até o bloqueio terminar, o servidor descarta tudo o que ele envia às portas protegidas. Em outras portas, e de endereços que nunca são descartados, as solicitações esperam 5 segundos e depois são recusadas.",
       "log": "Nada é interrompido. Cada solicitação acima do limite adiciona um evento aos logs.",
-      "allow": "Estas solicitações ignoram os limites abaixo, exceto os que contam detecções do WAF. O WAF ainda as verifica.",
+      "allow": "Estas solicitações ignoram os limites abaixo, exceto os que contam detecções do WAF ou bloqueios por regras de segurança. O WAF ainda as verifica.",
       "allowOver": "Somente solicitações acima do limite ignoram os limites abaixo.",
       "allowZero": "Com um limite de 0, todas ignoram."
     },
     "counts": {
       "requests": "Solicitações",
       "responses": "Respostas com determinado status",
-      "waf": "Detecções do WAF"
+      "waf": "Detecções do WAF",
+      "rules": "Bloqueios por regras de segurança",
+      "hits": "Detecções do WAF e bloqueios por regras de segurança"
     },
     "countsHints": {
       "requests": "Conta as solicitações à medida que chegam.",
       "responses": "Conta como a aplicação responde, por exemplo 404 contra scanners ou 401 contra quem adivinha senhas. Essas respostas ainda são enviadas. Quando são demais, a ação abaixo se aplica às próximas solicitações.",
-      "waf": "Conta as solicitações que o WAF interrompe ou que uma política do WAF com a ação “Deixar passar, registrar e contar” deixa passar. Quando são demais, a ação abaixo se aplica às próximas solicitações."
+      "waf": "Conta as solicitações que o WAF interrompe ou que uma política do WAF com a ação “Deixar passar, registrar e contar” deixa passar. Quando são demais, a ação abaixo se aplica às próximas solicitações.",
+      "rules": "Conta as solicitações que uma regra de segurança bloqueia, ou responde com uma página de resposta e um status de 400 a 499. Desafios, redirecionamentos e regras que só registram não contam. Quando são demais, a ação abaixo se aplica às próximas solicitações, também às que nenhuma regra interrompe.",
+      "hits": "Conta juntos as detecções do WAF e os bloqueios por regras de segurança. Quando são demais, a ação abaixo se aplica às próximas solicitações, também às inofensivas."
     },
     "keyGroups": {
       "client": "De onde vem",
@@ -2538,7 +2544,9 @@
       "limits": {
         "requests": "Solicitações permitidas",
         "responses": "Respostas permitidas",
-        "waf": "Detecções do WAF permitidas"
+        "waf": "Detecções do WAF permitidas",
+        "rules": "Bloqueios por regras permitidos",
+        "hits": "Detecções e bloqueios permitidos"
       },
       "window": "Em",
       "key": "Contar separadamente por",
@@ -2550,6 +2558,7 @@
       "whileOverHint": "Vazio: somente enquanto estiver acima do limite.",
       "status": "Código de status para visitantes",
       "xdp": "O XDP assume este bloqueio: até ele terminar, o servidor descarta tudo o que este cliente envia às portas protegidas, seja qual for o listener.",
+      "xdpOff": "O proxy recusa clientes bloqueados. O Host Defense pode descartá-los no kernel: ative-o, defina o modo IP / CIDR como “Aplicar (descartar)” e ative “Espelhar bloqueios de limite de taxa”.",
       "allListeners": "Todos os listeners",
       "burst": "Folga para picos curtos",
       "burstHints": {
