@@ -63,6 +63,8 @@ COMPOSE = [
     PROJECT,
     "-f",
     "docker-compose.yml",
+    "-f",
+    "scripts/ci_compose_smoke.override.yml",
 ]
 
 _insecure_ctx = ssl.create_default_context()
@@ -162,8 +164,9 @@ PORT_TAKEN = re.compile(r"on endpoint (\S+) \(.*failed to bind host port \S+:(\d
 
 
 def start(env: dict, attempts: int = 3, pause: float = 10) -> None:
-    """Boot the stack. On the machines of GitHub, something else has port 443
-    now and then. The logs did not say what, so this shows it, and tries again.
+    """Boot the stack. If something else on the machine has one of our ports,
+    show what it is and try again. (The proxy that GitHub's runners keep on
+    127.0.0.2:443 stays there: ci_compose_smoke.override.yml avoids it.)
     Any other error is one of ours."""
     for attempt in range(1, attempts + 1):
         result = compose(env, "up", "-d", "--no-build", "--remove-orphans", check=False, capture=True)
