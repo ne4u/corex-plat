@@ -5,6 +5,7 @@ guardrails, and skills. All write operations require operator role + team
 membership (admin bypasses). Secrets are write-only (never returned).
 """
 
+import base64
 import os
 import re
 import secrets
@@ -14,6 +15,8 @@ from urllib.parse import urlparse
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...core.valkey_client import _get_client as get_valkey_client
@@ -35,6 +38,7 @@ from ...schemas.mcp import (
     AlertConfigResponse,
     AlertConfigUpdate,
     AlertHistoryItem,
+    AlertTestRequest,
     ConfigStatusResponse,
     DiscoverEnvVarsRequest,
     DiscoverEnvVarsResponse,
@@ -63,6 +67,7 @@ from ...schemas.mcp import (
     McpInstallationResponse,
     McpPolicyBuilderMetadataResponse,
     McpPolicyCreate,
+    McpPolicyReorder,
     McpPolicyResponse,
     McpPolicyUpdate,
     McpPolicyValidateRequest,
@@ -74,6 +79,7 @@ from ...schemas.mcp import (
     McpServerReplicaResponse,
     McpServerReplicaUpdate,
     McpServerResponse,
+    McpServerTestRequest,
     McpServerTestResponse,
     McpServerUpdate,
     McpSkillCreate,
@@ -97,7 +103,9 @@ from ...schemas.mcp import (
     TeamUpdate,
     UserTeamCreate,
     UserTeamResponse,
+    skill_files,
 )
+from ...services import mcp_alerts
 from ...services.agent_scopes import parse_policy_expression
 from ...services.listener_validation import validate_mcp_upstream_port
 from ...services.mcp_auth0 import sync_auth0_identities
@@ -105,6 +113,7 @@ from ...services.mcp_config import write_config_bundle
 from ...services.mcp_policies import (
     _refreshing_server_ids,
     build_policy_builder_metadata,
+    fetch_server_catalog,
     refresh_server_catalog,
     trigger_background_catalog_refresh,
     validate_mcp_expression,
@@ -138,6 +147,42 @@ def _push_identities(db: Session, action: str) -> None:
         write_config_bundle(db)
     except Exception as e:
         logger.error("Failed to write MCP config bundle after %s: %s", action, e)
+
+
+def _commit_unique(db: Session, taken: str) -> None:
+    """Commit, and say so if another one has the name."""
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=taken) from None
+
+
+def _encrypt_env(values: dict[str, str], stored: str | None = None) -> str | None:
+    """Encrypted environment variables. Without a value, the stored one stays; what is left out goes."""
+    try:
+        old = _json.loads(stored) if stored else {}
+    except ValueError:
+        old = {}
+    encrypted = {}
+    for name, value in values.items():
+        if value:
+            if not has_secrets_key():
+                raise HTTPException(status_code=500, detail="MCP_SECRETS_KEY not configured")
+            encrypted[name] = encrypt_secret(value)
+        elif name in old:
+            encrypted[name] = old[name]
+    return _json.dumps(encrypted) if encrypted else None
+
+
+def _enable_when_ast(expression: str | None) -> dict | None:
+    """The gateway refuses its whole configuration if one skill has an expression that it cannot read."""
+    if not expression or not expression.strip():
+        return None
+    ok, ast, error = validate_mcp_expression(expression)
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"Invalid expression: {error}")
+    return ast
 
 
 def _publish_revocation(db: Session, iid: int) -> bool:
@@ -338,7 +383,7 @@ def create_team(
         raise HTTPException(status_code=403, detail="Only admins can create teams")
     obj = Team(**t.model_dump())
     db.add(obj)
-    db.commit()
+    _commit_unique(db, "A team with this name or slug already exists")
     db.refresh(obj)
     return obj
 
@@ -358,7 +403,7 @@ def update_team(
         raise HTTPException(status_code=403, detail="Only admins can edit teams")
     for k, v in t_in.model_dump(exclude_unset=True).items():
         setattr(obj, k, v)
-    db.commit()
+    _commit_unique(db, "A team with this name or slug already exists")
     db.refresh(obj)
     return obj
 
@@ -375,8 +420,17 @@ def delete_team(
         raise HTTPException(status_code=404, detail="Team not found")
     if not user.is_admin and user.role != "admin":
         raise HTTPException(status_code=403, detail="Only admins can delete teams")
+    # Everything of the team goes with it, so its tokens must stop working too.
+    identities = db.query(McpIdentity).filter(McpIdentity.team_id == tid).all()
+    ids = [identity.id for identity in identities]
+    for identity in identities:
+        save_identity(db, identity.id, identity.pat_prefix)
+        db.delete(identity)
     db.delete(obj)
     db.commit()
+    for iid in ids:
+        _publish_revocation(db, iid)
+    _push_identities(db, "team delete")
     return {"ok": True}
 
 
@@ -487,15 +541,7 @@ def create_server(
     if s.args:
         args_json = _json.dumps(s.args)
 
-    env_vars_json = None
-    if s.env_vars:
-        encrypted_env = {}
-        for k, v in s.env_vars.items():
-            if v:
-                if not has_secrets_key():
-                    raise HTTPException(status_code=500, detail="MCP_SECRETS_KEY not configured")
-                encrypted_env[k] = encrypt_secret(v)
-        env_vars_json = _json.dumps(encrypted_env)
+    env_vars_json = _encrypt_env(s.env_vars) if s.env_vars else None
 
     # OAuth client secret encryption
     oauth_client_secret_enc = None
@@ -542,7 +588,7 @@ def create_server(
         identity_propagation=s.identity_propagation,
     )
     db.add(obj)
-    db.commit()
+    _commit_unique(db, "A server with this name already exists")
     db.refresh(obj)
 
     # Regenerate config so the gateway sees the new server, then fetch its catalog.
@@ -607,16 +653,7 @@ def update_server(
     # Handle env_vars -> env_vars_json (encrypt values)
     env_vars = data.pop("env_vars", None)
     if env_vars is not None:
-        if env_vars:
-            encrypted_env = {}
-            for k, v in env_vars.items():
-                if v:
-                    if not has_secrets_key():
-                        raise HTTPException(status_code=500, detail="MCP_SECRETS_KEY not configured")
-                    encrypted_env[k] = encrypt_secret(v)
-            obj.env_vars_json = _json.dumps(encrypted_env)
-        else:
-            obj.env_vars_json = None
+        obj.env_vars_json = _encrypt_env(env_vars, obj.env_vars_json)
 
     # Namespace change validation
     if "namespace" in data and data["namespace"] is not None:
@@ -633,7 +670,7 @@ def update_server(
         setattr(obj, k, v)
     if enabling:
         _check_replica_port(db)
-    db.commit()
+    _commit_unique(db, "A server with this name already exists")
     db.refresh(obj)
 
     # Regenerate config and refresh catalog if the server is enabled.
@@ -1001,9 +1038,35 @@ def create_policy(
         no_log=p.no_log,
     )
     db.add(obj)
-    db.commit()
+    _commit_unique(db, "A policy with this name already exists")
     db.refresh(obj)
     return obj
+
+
+@router.put("/policies/reorder")
+def reorder_policies(
+    payload: McpPolicyReorder,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Put policies in this order. The first that matches a call decides.
+
+    Policies that the user cannot see, such as those of other teams, keep their
+    place among all policies.
+    """
+    team_ids = set(get_user_team_ids(db, user))
+    ids = list(dict.fromkeys(payload.ordered_ids))
+    everything = db.query(McpPolicy).order_by(McpPolicy.priority, McpPolicy.id).all()
+    mine = {p.id: p for p in everything if p.team_id in team_ids}
+    if not set(ids) <= set(mine):
+        raise HTTPException(status_code=404, detail="Policy not found")
+    moved = iter([mine[pid] for pid in ids])
+    chosen = set(ids)
+    for priority, policy in enumerate([next(moved) if p.id in chosen else p for p in everything]):
+        policy.priority = priority
+    db.commit()
+    return {"ok": True}
 
 
 @router.put("/policies/{pid}", response_model=McpPolicyResponse)
@@ -1033,7 +1096,7 @@ def update_policy(
         raise HTTPException(status_code=400, detail=str(e))
     for k, v in data.items():
         setattr(obj, k, v)
-    db.commit()
+    _commit_unique(db, "A policy with this name already exists")
     db.refresh(obj)
     return obj
 
@@ -1098,13 +1161,14 @@ def validate_regex(
 
 @router.get("/policies/builder-metadata", response_model=McpPolicyBuilderMetadataResponse)
 def get_policy_builder_metadata(
+    team_id: int | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
     _=Depends(rate_limit),
 ):
-    """Return dynamic values for the Add Policy builder (methods, servers, tools, etc.)."""
-    team_ids = get_user_team_ids(db, user)
-    data = build_policy_builder_metadata(db, team_ids or [])
+    """Return what conditions can be about (servers, tools, etc.), of one team or of all teams of the user."""
+    team_ids = [tid for tid in get_user_team_ids(db, user) or [] if team_id is None or tid == team_id]
+    data = build_policy_builder_metadata(db, team_ids)
     if data.get("stale_servers"):
         stale_ids = [s["id"] for s in data["stale_servers"]]
         triggered = trigger_background_catalog_refresh(stale_ids)
@@ -1141,6 +1205,52 @@ def refresh_server_catalog_endpoint(
         resources=catalog.get("resources", []),
         prompts=catalog.get("prompts", []),
         last_refresh=server.last_catalog_at.isoformat() if server.last_catalog_at else None,
+    )
+
+
+@router.post("/servers/test", response_model=McpServerTestResponse)
+def test_mcp_server_draft(
+    s: McpServerTestRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Connect to a server as it is in the form, without saving anything."""
+    team_ids = get_user_team_ids(db, user)
+    if s.team_id not in team_ids:
+        raise HTTPException(status_code=403, detail="Not a member of this team")
+    if s.transport_type == "stdio" or not s.url:
+        raise HTTPException(status_code=400, detail="Only servers with a URL can be tested before they are saved")
+    _validate_mcp_url(s.url)
+    secret = encrypt_secret(s.auth_secret) if s.auth_secret and has_secrets_key() else None
+    if s.server_id and not s.auth_secret:
+        saved = db.get(McpServer, s.server_id)
+        if not saved or saved.team_id not in team_ids:
+            raise HTTPException(status_code=404, detail="Server not found")
+        secret = saved.auth_secret_enc
+    draft = McpServer(
+        id=0,
+        team_id=s.team_id,
+        name=s.name,
+        namespace="draft",
+        url=s.url,
+        enabled=True,
+        verify_tls=s.verify_tls,
+        auth_type=s.auth_type,
+        auth_header=s.auth_header or ("Authorization" if s.auth_type == "bearer" else None),
+        auth_secret_enc=secret,
+        timeout_ms=min(s.timeout_ms, 30000),
+        max_body_bytes=s.max_body_bytes,
+        transport_type="streamable_http",
+    )
+    catalog, error = fetch_server_catalog(draft, db)
+    if not catalog:
+        return McpServerTestResponse(ok=False, error=error)
+    return McpServerTestResponse(
+        ok=True,
+        tools=catalog.get("tools", []),
+        resources=catalog.get("resources", []),
+        prompts=catalog.get("prompts", []),
     )
 
 
@@ -1396,11 +1506,12 @@ def create_skill(
         name=s.name,
         description=s.description,
         enabled=s.enabled,
-        enable_when=s.enable_when,
+        enable_when=s.enable_when or None,
+        enable_when_ast=_enable_when_ast(s.enable_when),
         tags=s.tags,
     )
     db.add(obj)
-    db.commit()
+    _commit_unique(db, "A skill with this name already exists")
     db.refresh(obj)
     return obj
 
@@ -1419,9 +1530,15 @@ def update_skill(
     team_ids = get_user_team_ids(db, user)
     if obj.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
-    for k, v in s_in.model_dump(exclude_unset=True).items():
+    data = s_in.model_dump(exclude_unset=True)
+    if "enable_when" in data:
+        data["enable_when"] = data["enable_when"] or None
+        data["enable_when_ast"] = _enable_when_ast(data["enable_when"])
+    if data.get("team_id") not in (None, obj.team_id, *team_ids):
+        raise HTTPException(status_code=403, detail="Not a member of the target team")
+    for k, v in data.items():
         setattr(obj, k, v)
-    db.commit()
+    _commit_unique(db, "A skill with this name already exists")
     db.refresh(obj)
     return obj
 
@@ -1488,7 +1605,7 @@ def create_skill_version(
         version=version,
         frontmatter=v.frontmatter,
         body=v.body,
-        files=v.files,
+        files=[f.model_dump() for f in v.files] if v.files else None,
         created_by=user.username,
     )
     db.add(obj)
@@ -1500,6 +1617,7 @@ def create_skill_version(
 @router.post("/skills/{sid}/publish", response_model=McpSkillResponse)
 def publish_skill(
     sid: int,
+    version: int | None = Query(None),
     db: Session = Depends(get_db),
     user: User = Depends(require_write),
     _=Depends(rate_limit),
@@ -1510,15 +1628,15 @@ def publish_skill(
     team_ids = get_user_team_ids(db, user)
     if skill.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
-    latest = (
-        db.query(McpSkillVersion)
-        .filter(McpSkillVersion.skill_id == sid)
-        .order_by(McpSkillVersion.version.desc())
-        .first()
-    )
-    if not latest:
+    versions = db.query(McpSkillVersion).filter(McpSkillVersion.skill_id == sid)
+    if version is not None:
+        versions = versions.filter(McpSkillVersion.version == version)
+    chosen = versions.order_by(McpSkillVersion.version.desc()).first()
+    if not chosen:
+        if version is not None:
+            raise HTTPException(status_code=404, detail="Version not found")
         raise HTTPException(status_code=400, detail="No versions to publish")
-    skill.published_version_id = latest.id
+    skill.published_version_id = chosen.id
     db.commit()
     db.refresh(skill)
     return skill
@@ -1567,7 +1685,9 @@ def get_mcp_metrics(
 
     end = to or datetime.now(UTC)
     start = from_ or (end - timedelta(minutes=5))
-    return _get_metrics(db, start, end, step, breakdown)
+    # The same events as in the list, see `_visible_events`.
+    team_ids = None if user.is_admin or user.role == "admin" else get_user_team_ids(db, user)
+    return _get_metrics(db, start, end, step, breakdown, team_ids)
 
 
 # ==================== Marketplace ====================
@@ -2057,7 +2177,7 @@ def import_skill_from_url(
     # Determine if we got a ZIP or a raw markdown file
     frontmatter: dict[str, Any] = {}
     body: str = ""
-    files: dict[str, str] | None = None
+    files: list[dict[str, Any]] | None = None
 
     if content_bytes[:4] == b"PK\x03\x04" or "zip" in content_type:
         # ZIP archive — find SKILL.md inside
@@ -2089,7 +2209,7 @@ def import_skill_from_url(
             except Exception:
                 pass
         if attached:
-            files = attached
+            files = skill_files(attached)
     else:
         # Raw markdown file
         skill_content = content_bytes.decode("utf-8", errors="replace")
@@ -2295,12 +2415,8 @@ def export_skill(
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("SKILL.md", skill_md)
         # Include attached files
-        if pv.files:
-            for filename, content in pv.files.items():
-                if isinstance(content, str):
-                    zf.writestr(filename, content)
-                else:
-                    zf.writestr(filename, _json.dumps(content, indent=2))
+        for file in skill_files(pv.files):
+            zf.writestr(str(file.get("path") or "file"), base64.b64decode(file.get("content_b64") or ""))
         # Include a manifest
         zf.writestr(
             "manifest.json",
@@ -2328,6 +2444,20 @@ def export_skill(
 
 # ==================== Events ====================
 
+# What did not get to a server, or whose answer did not get back.
+REFUSED_ACTIONS = (
+    "auth_failed",
+    "blocked",
+    "deny",
+    "dlp_blocked",
+    "gateway_disabled",
+    "guardrail_blocked",
+    "invalid_origin",
+    "invalid_request",
+    "ip_rate_limited",
+    "rate_limited",
+)
+
 
 def _visible_events(q, db: Session, user: User):
     """Limit a query on McpEvent to the events that the user may see.
@@ -2349,6 +2479,8 @@ def list_events(
     method: str | None = Query(None, alias="method"),
     identity_id: int | None = Query(None),
     server_id: int | None = Query(None),
+    search: str | None = Query(None, max_length=200),
+    blocked: bool = Query(False),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
@@ -2392,6 +2524,26 @@ def list_events(
         q = q.filter(McpEvent.identity_id == identity_id)
     if server_id:
         q = q.filter(McpEvent.server_id == server_id)
+    if blocked:
+        q = q.filter(McpEvent.action.in_(REFUSED_ACTIONS))
+    if search and search.strip():
+        text = search.strip()
+        q = q.filter(
+            or_(
+                *(
+                    column.icontains(text, autoescape=True)
+                    for column in (
+                        McpEvent.request_id,
+                        McpEvent.tool,
+                        McpEvent.prompt,
+                        McpEvent.resource_uri,
+                        McpEvent.identity_name,
+                        McpEvent.server_name,
+                        McpEvent.error,
+                    )
+                )
+            )
+        )
     total = q.count()
     rows = q.order_by(McpEvent.captured_at.desc()).offset(offset).limit(limit).all()
     events = [
@@ -2645,6 +2797,16 @@ def regenerate_config(
 ALERT_ACTIONS = ("guardrail_blocked", "dlp_blocked", "blocked", "deny", "auth_failed", "rate_limited")
 
 
+def _alert_config(db: Session, user: User) -> AlertConfigResponse:
+    url = mcp_alerts.webhook_url(db)
+    return AlertConfigResponse(
+        webhook_url=url or None if user.is_admin or user.role == "admin" else None,
+        webhook_host=mcp_alerts.webhook_host(url),
+        thresholds=mcp_alerts.thresholds(db),
+        defaults=mcp_alerts.DEFAULT_THRESHOLDS,
+    )
+
+
 @router.get("/alerts/config", response_model=AlertConfigResponse)
 def get_alert_config(
     db: Session = Depends(get_db),
@@ -2652,18 +2814,7 @@ def get_alert_config(
     _=Depends(rate_limit),
 ):
     """Get alerting configuration."""
-    webhook_url = os.environ.get("MCP_ALERT_WEBHOOK_URL", "")
-    # Read thresholds from settings table if available
-    thresholds: dict[str, int] = {}
-    try:
-        from ...models.models import Setting
-
-        row = db.query(Setting).filter(Setting.key == "mcp_alert_thresholds").first()
-        if row and row.value:
-            thresholds = _json.loads(row.value)
-    except Exception:
-        pass
-    return AlertConfigResponse(webhook_url=webhook_url or None, thresholds=thresholds)
+    return _alert_config(db, user)
 
 
 @router.put("/alerts/config", response_model=AlertConfigResponse)
@@ -2673,23 +2824,31 @@ def update_alert_config(
     user: User = Depends(require_write),
     _=Depends(rate_limit),
 ):
-    """Update alerting configuration."""
-    from ...models.models import Setting
-
-    # Store thresholds in settings table
+    """Update alerting configuration. The gateway gets it with the next Apply."""
+    sets_url = "webhook_url" in cfg.model_fields_set
+    if sets_url and not (user.is_admin or user.role == "admin"):
+        raise HTTPException(status_code=403, detail="Only admins can change where alerts are sent")
     try:
-        row = db.query(Setting).filter(Setting.key == "mcp_alert_thresholds").first()
-        if row:
-            row.value = _json.dumps(cfg.thresholds)
-        else:
-            row = Setting(key="mcp_alert_thresholds", value=_json.dumps(cfg.thresholds))
-            db.add(row)
-        db.commit()
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"Failed to save alert config: {e}")
-    # Webhook URL is env-based; return what was requested
-    return AlertConfigResponse(webhook_url=cfg.webhook_url, thresholds=cfg.thresholds)
+        mcp_alerts.save(db, thresholds=cfg.thresholds, url=(cfg.webhook_url or "") if sets_url else None)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    return _alert_config(db, user)
+
+
+@router.post("/alerts/test")
+def test_alerts(
+    body: AlertTestRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Send a test alert to a webhook, saved or not."""
+    if not (user.is_admin or user.role == "admin"):
+        raise HTTPException(status_code=403, detail="Only admins can send a test alert")
+    error = mcp_alerts.send_test(db, body.webhook_url)
+    if error:
+        raise HTTPException(status_code=502, detail=error)
+    return {"ok": True}
 
 
 @router.get("/alerts/history", response_model=list[AlertHistoryItem])

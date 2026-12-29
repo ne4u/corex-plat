@@ -1,7 +1,10 @@
+import base64
+import json
+import mimetypes
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ._base import _optional_update
 
@@ -83,6 +86,13 @@ class McpServerBase(BaseModel):
 
 class McpServerCreate(McpServerBase):
     pass
+
+
+class McpServerTestRequest(McpServerBase):
+    """What is in the form, saved or not."""
+
+    server_id: int | None = None
+    """The saved server, whose secret is used when none is given."""
 
 
 McpServerUpdate = _optional_update(McpServerBase)
@@ -257,6 +267,10 @@ class McpPolicyCreate(McpPolicyBase):
 McpPolicyUpdate = _optional_update(McpPolicyBase)
 
 
+class McpPolicyReorder(BaseModel):
+    ordered_ids: list[int]
+
+
 class McpPolicyResponse(BaseModel):
     id: int
     team_id: int
@@ -354,10 +368,34 @@ class McpSkillResponse(BaseModel):
 # --- McpSkillVersion ---
 
 
+def skill_files(stored: Any) -> list[dict[str, Any]]:
+    """The files of a version. Older imports of an archive stored them as `{path: text}`."""
+    if isinstance(stored, dict):
+        return [
+            {
+                "path": path,
+                "media_type": mimetypes.guess_type(path)[0] or "text/plain",
+                "content_b64": base64.b64encode(
+                    (text if isinstance(text, str) else json.dumps(text, indent=2)).encode()
+                ).decode(),
+            }
+            for path, text in stored.items()
+        ]
+    return [f for f in stored if isinstance(f, dict)] if isinstance(stored, list) else []
+
+
+class McpSkillFile(BaseModel):
+    """An attached file, as the gateway sends it with the prompt."""
+
+    path: str = Field(min_length=1, max_length=255)
+    media_type: str = "text/plain"
+    content_b64: str
+
+
 class McpSkillVersionBase(BaseModel):
     frontmatter: dict[str, Any] | None = None
     body: str
-    files: list[dict[str, Any]] | None = None
+    files: list[McpSkillFile] | None = None
 
 
 class McpSkillVersionCreate(McpSkillVersionBase):
@@ -389,6 +427,12 @@ class McpSkillVersionResponse(BaseModel):
     frontmatter: dict[str, Any] | None = None
     body: str
     files: list[dict[str, Any]] | None = None
+
+    @field_validator("files", mode="before")
+    @classmethod
+    def _files_as_list(cls, value: Any) -> Any:
+        return skill_files(value) or None
+
     created_by: str | None = None
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
@@ -615,12 +659,22 @@ class ConfigStatusResponse(BaseModel):
 
 class AlertConfigResponse(BaseModel):
     webhook_url: str | None = None
+    """For admins only: the address is often all it takes to post there."""
+    webhook_host: str | None = None
     thresholds: dict[str, int] = {}
+    defaults: dict[str, int] = {}
 
 
 class AlertConfigUpdate(BaseModel):
+    """What is left out stays as it is."""
+
     webhook_url: str | None = None
-    thresholds: dict[str, int] = {}
+    thresholds: dict[str, int] | None = None
+
+
+class AlertTestRequest(BaseModel):
+    webhook_url: str | None = None
+    """Without it, the saved one."""
 
 
 class AlertHistoryItem(BaseModel):
@@ -714,6 +768,7 @@ class McpPolicyBuilderMetadataResponse(BaseModel):
     identities: list[str] = []
     identity_kinds: list[str] = []
     teams: list[McpPolicyBuilderTeam] = []
+    network_lists: list[str] = []
     refreshing: bool = False
 
 
@@ -793,6 +848,7 @@ __all__ = [
     "UserTeamResponse",
     "McpServerBase",
     "McpServerCreate",
+    "McpServerTestRequest",
     "McpServerUpdate",
     "McpServerResponse",
     "McpServerReplicaBase",
@@ -807,6 +863,7 @@ __all__ = [
     "McpPolicyBase",
     "McpPolicyCreate",
     "McpPolicyUpdate",
+    "McpPolicyReorder",
     "McpPolicyResponse",
     "McpDlpRuleBase",
     "McpDlpRuleCreate",
@@ -816,7 +873,9 @@ __all__ = [
     "McpSkillCreate",
     "McpSkillUpdate",
     "McpSkillResponse",
+    "McpSkillFile",
     "McpSkillVersionBase",
+    "skill_files",
     "McpSkillVersionCreate",
     "McpSkillVersionResponse",
     "McpSkillImportRequest",
@@ -844,6 +903,7 @@ __all__ = [
     "ConfigStatusResponse",
     "AlertConfigResponse",
     "AlertConfigUpdate",
+    "AlertTestRequest",
     "AlertHistoryItem",
     "ServerCatalogResponse",
     "McpServerTestResponse",

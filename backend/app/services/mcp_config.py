@@ -41,7 +41,9 @@ from ..models.security import (
     NetworkList,
     PatternList,
 )
+from ..schemas.mcp import skill_files
 from ..services.agent_governance import build_governance_section, identity_record, mcp_team_policies, redact_section
+from ..services.mcp_alerts import bundle_section as alerts_section
 from ..services.mcp_regex import validate_rust_compatible_regex
 from ..services.mcp_secrets import _get_fernet, decrypt_secret, has_secrets_key
 from ..services.mcp_url import mcp_pool
@@ -99,6 +101,9 @@ def _redact_bundle(bundle: dict) -> dict:
         if isinstance(env_vars, dict):
             for k, v in env_vars.items():
                 env_vars[k] = _mask_secret(v)
+    # The address is often all it takes to post there.
+    if isinstance(bundle.get("alerts"), dict):
+        bundle["alerts"]["webhook_url"] = _mask_secret(bundle["alerts"].get("webhook_url"))
     if isinstance(bundle.get("governance"), dict):
         bundle["governance"] = redact_section(bundle["governance"])
     return bundle
@@ -293,7 +298,7 @@ def _build_skill_dict(skill: McpSkill, published_version: McpSkillVersion | None
     if published_version:
         d["published_body"] = published_version.body
         d["published_frontmatter"] = published_version.frontmatter
-        d["published_files"] = published_version.files
+        d["published_files"] = skill_files(published_version.files) or None
     return d
 
 
@@ -385,9 +390,10 @@ def build_config_bundle(db: Session) -> dict:
         "dlp_rules": dlp_rule_list,
         "guardrails": guardrail_list,
         "skills": skill_list,
-        "jwt_issuer": get_setting(db, "mcp_jwt_issuer", settings.MCP_JWT_ISSUER or _auth0_issuer()),
-        "jwt_audience": get_setting(db, "mcp_jwt_audience", settings.MCP_JWT_AUDIENCE or _auth0_audience()),
-        "jwt_jwks_url": get_setting(db, "mcp_jwt_jwks_url", settings.MCP_JWT_JWKS_URL or _auth0_jwks_url()),
+        # Emptied on the page means the default, too.
+        "jwt_issuer": get_setting(db, "mcp_jwt_issuer") or settings.MCP_JWT_ISSUER or _auth0_issuer(),
+        "jwt_audience": get_setting(db, "mcp_jwt_audience") or settings.MCP_JWT_AUDIENCE or _auth0_audience(),
+        "jwt_jwks_url": get_setting(db, "mcp_jwt_jwks_url") or settings.MCP_JWT_JWKS_URL or _auth0_jwks_url(),
         "allowed_origins": allowed_origins,
         "log_payloads": get_setting(db, "mcp_log_payloads", str(settings.MCP_LOG_PAYLOADS)).lower()
         in ("true", "1", "yes"),
@@ -399,6 +405,10 @@ def build_config_bundle(db: Session) -> dict:
         "security_lists": _build_security_lists(db),
         "governance": build_governance_section(db, "mcp"),
     }
+    # Only if set, so that an update of coreX does not ask for an Apply.
+    alerts = alerts_section(db)
+    if any(alerts.values()):
+        bundle["alerts"] = alerts
 
     return bundle
 
@@ -427,15 +437,27 @@ def _auth0_jwks_url() -> str:
 
 
 def _build_team_rpm_overrides(db: Session, teams: list[Team]) -> dict:
-    """Build per-team RPM overrides from settings."""
+    """Requests per minute of teams that have their own limit.
+
+    The page keeps them in one setting. Before that there was one for each team,
+    which only counts until the page is saved.
+    """
+    try:
+        saved = json.loads(get_setting(db, "mcp_team_rpm_overrides", "") or "null")
+    except ValueError:
+        saved = None
     overrides = {}
     for team in teams:
-        val = get_setting(db, f"mcp_team_rpm_{team.id}", "")
-        if val:
-            try:
-                overrides[str(team.id)] = int(val)
-            except ValueError:
-                pass
+        if isinstance(saved, dict):
+            val = saved.get(str(team.id))
+        else:
+            val = get_setting(db, f"mcp_team_rpm_{team.id}", "")
+        try:
+            rpm = int(val)
+        except (TypeError, ValueError):
+            continue
+        if rpm >= 0:
+            overrides[str(team.id)] = rpm
     return overrides
 
 

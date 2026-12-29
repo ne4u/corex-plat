@@ -60,6 +60,10 @@ pub struct ConfigBundle {
     #[serde(default)]
     pub team_rpm_overrides: Value,
 
+    /// When to alert, and where. What is missing comes from the environment.
+    #[serde(default)]
+    pub alerts: AlertsConfig,
+
     /// Security list contents referenced by MCP policy expressions.
     #[serde(default)]
     pub security_lists: SecurityListsConfig,
@@ -72,6 +76,17 @@ pub struct ConfigBundle {
     /// HMAC signature (removed after verification).
     #[serde(default, rename = "_sig")]
     pub sig: Option<String>,
+}
+
+/// Alerts about refused calls.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct AlertsConfig {
+    /// Often all it takes to post there, so it is never logged.
+    #[serde(default)]
+    pub webhook_url: Option<String>,
+    /// Refused calls in a minute, by the kind of event. 0 is for no alert.
+    #[serde(default)]
+    pub thresholds: HashMap<String, usize>,
 }
 
 /// Security lists included in the bundle for policy `$listtype:name`

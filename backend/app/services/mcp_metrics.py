@@ -11,6 +11,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from ..core import leader
@@ -20,6 +21,7 @@ from ..core.valkey_client import cache
 from ..models.mcp import McpEvent
 from . import agent_events
 from .log_tail import drain_pair, parse_object
+from .waf_metrics import _bucket_sql, _naive_utc
 
 logger = logging.getLogger(__name__)
 
@@ -156,88 +158,83 @@ def get_mcp_metrics(
     end: datetime | None = None,
     step: int | None = None,
     breakdown: str = "action",
+    team_ids: list[int] | None = None,
 ) -> dict[str, Any]:
-    """Aggregate MCP events into time-bucketed series by breakdown field."""
-    end = (end or datetime.now(UTC)).replace(tzinfo=None)
-    start = start.replace(tzinfo=None) if start else (end - timedelta(minutes=5))
+    """Aggregate MCP events into time-bucketed series by breakdown field.
+
+    With `team_ids`, only the events of these teams count. The database does the
+    counting, so that a busy gateway does not lose the newest events to a limit.
+    """
+    end = _naive_utc(end or datetime.now(UTC))
+    start = _naive_utc(start) if start else (end - timedelta(minutes=5))
     step = step or _auto_step(start, end)
 
-    breakdown_col = _BREAKDOWN_FIELDS.get(breakdown, "action")
+    where = "WHERE captured_at >= :start AND captured_at <= :end"
+    params: dict[str, Any] = {"start": start, "end": end, "step": step}
+    if team_ids is not None:
+        where += " AND team_id IN :team_ids"
+        params["team_ids"] = team_ids
 
-    rows = (
-        db.query(McpEvent)
-        .filter(
-            McpEvent.captured_at >= start,
-            McpEvent.captured_at <= end,
+    def count_by(column: str, extra: str = "") -> list[Any]:
+        sql = text(
+            f"SELECT {_bucket_sql(db)} AS bucket, {column} AS value, COUNT(*) AS cnt "
+            f"FROM mcp_events {where}{extra} GROUP BY bucket, value"
         )
-        .order_by(McpEvent.captured_at)
-        .limit(10000)
-        .all()
-    )
+        if team_ids is not None:
+            sql = sql.bindparams(bindparam("team_ids", expanding=True))
+        return list(db.execute(sql, params))
 
-    if not rows:
+    counts: dict[str, dict[int, int]] = {}
+    for bucket, value, count in count_by(_BREAKDOWN_FIELDS.get(breakdown, "action")):
+        by_bucket = counts.setdefault(str(value or "unknown"), {})
+        by_bucket[int(bucket)] = by_bucket.get(int(bucket), 0) + count
+    if not counts:
         return {"time": [], "series": [], "breakdown": breakdown, "totals": {}, "latency": []}
 
-    # Build time buckets
-    buckets: dict[datetime, list[McpEvent]] = {}
-    for row in rows:
-        ts = _bucket(row.captured_at, step)
-        buckets.setdefault(ts, []).append(row)
-
-    # Determine breakdown keys and totals
-    series_keys: set = set()
-    totals: dict[str, int] = {}
-    for row in rows:
-        val = str(getattr(row, breakdown_col) or "unknown")
-        series_keys.add(val)
-        totals[val] = totals.get(val, 0) + 1
+    # How often each latency occurred, which is enough for exact percentiles.
+    latencies: dict[int, list[tuple[int, int]]] = {}
+    for bucket, value, count in count_by("latency_ms", " AND latency_ms IS NOT NULL"):
+        latencies.setdefault(int(bucket), []).append((value, count))
 
     # Build a continuous time axis from the floored start to the floored end
     # at step intervals. This ensures the chart always shows the full selected
     # range with regular intervals, even when traffic is sparse (e.g. a handful
     # of requests during a day should produce many buckets, not a single bar).
-    start_bucket = _bucket(start.replace(tzinfo=UTC), step)
-    end_bucket = _bucket(end.replace(tzinfo=UTC), step)
-    timestamps: list[datetime] = []
-    cur = start_bucket
-    while cur <= end_bucket:
-        timestamps.append(cur)
-        cur = datetime.fromtimestamp(cur.timestamp() + step, tz=UTC)
-
-    series: list[dict[str, Any]] = []
-    for key in sorted(series_keys):
-        data = []
-        for ts in timestamps:
-            count = sum(1 for row in buckets.get(ts, []) if str(getattr(row, breakdown_col) or "unknown") == key)
-            data.append({"time": ts.isoformat(), "count": count})
-        series.append({"key": key, "data": data})
-
-    # Latency stats per bucket
-    latency_data: list[dict[str, Any]] = []
-    for ts in timestamps:
-        bucket_rows = buckets.get(ts, [])
-        latencies = [r.latency_ms for r in bucket_rows if r.latency_ms is not None]
-        if latencies:
-            latencies.sort()
-            p50 = latencies[len(latencies) // 2]
-            p99 = latencies[min(int(len(latencies) * 0.99), len(latencies) - 1)]
-            avg = sum(latencies) / len(latencies)
-            latency_data.append(
-                {
-                    "time": ts.isoformat(),
-                    "p50": p50,
-                    "p99": p99,
-                    "avg": int(avg),
-                    "count": len(latencies),
-                }
-            )
-        else:
-            latency_data.append({"time": ts.isoformat(), "p50": 0, "p99": 0, "avg": 0, "count": 0})
+    first, last = (int(_bucket(ts, step).timestamp()) for ts in (start, end))
+    axis = range(first, last + 1, step)
+    times = {epoch: datetime.fromtimestamp(epoch, tz=UTC).isoformat() for epoch in axis}
 
     return {
-        "time": [t.isoformat() for t in timestamps],
-        "series": series,
+        "time": list(times.values()),
+        "series": [
+            {
+                "key": key,
+                "data": [{"time": time_, "count": counts[key].get(epoch, 0)} for epoch, time_ in times.items()],
+            }
+            for key in sorted(counts)
+        ],
         "breakdown": breakdown,
-        "totals": totals,
-        "latency": latency_data,
+        "totals": {key: sum(by_bucket.values()) for key, by_bucket in counts.items()},
+        "latency": [{"time": time_, **_latency(latencies.get(epoch, []))} for epoch, time_ in times.items()],
+    }
+
+
+def _latency(values: list[tuple[int, int]]) -> dict[str, int]:
+    """Percentiles and average of (latency, how often)."""
+    total = sum(count for _, count in values)
+    if not total:
+        return {"p50": 0, "p99": 0, "avg": 0, "count": 0}
+
+    def at(rank: int) -> int:
+        for value, count in sorted(values):
+            rank -= count
+            if rank < 0:
+                return value
+        return 0
+
+    return {
+        "p50": at(total // 2),
+        "p99": at(min(int(total * 0.99), total - 1)),
+        "avg": int(sum(value * count for value, count in values) / total),
+        "count": total,
     }
