@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -21,6 +21,7 @@ class CertificateBase(BaseModel):
 
 
 class CertificateCreate(CertificateBase):
+    provider: Literal["letsencrypt", "custom"] = "letsencrypt"
     dns_credentials: dict[str, Any] | None = None
     fullchain: str | None = None
     key: str | None = None
@@ -38,7 +39,7 @@ class CertificateUpdate(BaseModel):
     domain: str | None = None
     extra_domains: str | None = None
     kind: str | None = Field(default=None, pattern="^(server|client|ca)$")
-    provider: str | None = None
+    provider: Literal["letsencrypt", "custom"] | None = None
     email: str | None = None
     is_wildcard: bool | None = None
     auto_renew: bool | None = None

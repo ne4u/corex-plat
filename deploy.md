@@ -947,6 +947,16 @@ available through `.env` include:
   or high-security deployments should prefer fail-closed revocation.
 - `MCP_MAX_SESSIONS_PER_IDENTITY=100` — bound concurrent gateway sessions per
   identity.
+- `MCP_TRUSTED_PROXY_CIDRS=` — proxies that the gateway believes about the
+  address of a client (`X-Forwarded-For`): addresses, networks and complete host
+  names, separated by commas. Rate limits, lockouts and `ip.src` in policies use
+  that address. Empty means coreX's own Angie and nobody else, `none` means no
+  proxy at all. A value of your own replaces the default, so name Angie too if
+  agents also come through it: `angie` in Compose (`angie,angie2` with HA),
+  `tasks.angie` on Swarm, `127.0.0.1/32,::1/128` on bare hosts and Kubernetes.
+  On Kubernetes the setting is `mcpGateway.trustedProxyCidrs` in the values file.
+  On Swarm, click **Apply** once after the update that brings this: only then
+  does Angie connect to the gateway in a way that shows which container it is.
 - `MCP_XFF_TRUSTED_HOPS=0` — number of right-most X-Forwarded-For entries
   supplied by trusted proxies to discard when deriving the client IP.
 

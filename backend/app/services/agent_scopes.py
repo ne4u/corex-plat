@@ -25,6 +25,7 @@ from shared.expression_core import (  # noqa: E402  isort:skip
     GOVERNANCE_PREFIXES as SHARED_PREFIXES,
     MCP_TOOL_BOOL_FIELDS as MCP_BOOL_FIELDS,
     is_governance_field,
+    mcp_field_error,
 )
 
 SHARED_FIELDS = {"ip.src"}
@@ -37,22 +38,25 @@ def _http_bool_fields() -> set[str]:
     return set(_BOOL_FIELDS_SET)
 
 
-def ast_fields(node: Any) -> list[str]:
+def _ast_fields_with_keys(node: Any) -> list[str]:
+    """The fields as written, such as `mcp.arg["path"]`."""
     out: list[str] = []
 
     def walk(n: Any) -> None:
         if not isinstance(n, dict):
             return
         if n.get("field"):
-            base = str(n["field"]).split("[", 1)[0]
-            if base not in out:
-                out.append(base)
+            out.append(str(n["field"]))
         for child in n.get("children") or []:
             walk(child)
         walk(n.get("child"))
 
     walk(node)
-    return out
+    return list(dict.fromkeys(out))
+
+
+def ast_fields(node: Any) -> list[str]:
+    return list(dict.fromkeys(field.split("[", 1)[0] for field in _ast_fields_with_keys(node)))
 
 
 def _is_shared(field: str) -> bool:
@@ -89,7 +93,28 @@ def parse_policy_expression(expression: str, applies_to: str, action: str = "all
             raise ValueError(f"field {f!r} only exists on MCP calls")
         if applies_to == "mcp" and not (_is_mcp(f) or _is_shared(f)):
             raise ValueError(f"field {f!r} is not available on MCP calls")
+    if applies_to == "mcp":
+        for f in _ast_fields_with_keys(ast):
+            if error := mcp_field_error(f):
+                raise ValueError(error)
     return ast, fields
+
+
+def updated_policy_ast(policy: Any, data: dict[str, Any]) -> dict | None:
+    """The AST of a saved policy after an update with `data`; raise ValueError
+    like `parse_policy_expression`.
+
+    A policy from before a check was added can have an expression that fails it
+    now. It must still be possible to turn such a policy off, or to rename it.
+    """
+    saved = (policy.expression, policy.applies_to or "mcp", policy.action or "allow")
+    new = tuple(data.get(key, value) for key, value in zip(("expression", "applies_to", "action"), saved))
+    try:
+        return parse_policy_expression(*new)[0]
+    except ValueError:
+        if new != saved or (data.get("enabled") and not policy.enabled):
+            raise
+        return policy.expression_ast
 
 
 # ---------------------------------------------------------------- suggestions

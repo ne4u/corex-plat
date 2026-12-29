@@ -673,10 +673,10 @@ def update_agent_policy(
     if data.get("name") and data["name"] != obj.name:
         if db.query(AgentPolicy).filter(AgentPolicy.name == data["name"], AgentPolicy.id != pid).first():
             raise HTTPException(status_code=409, detail=f"Policy '{data['name']}' already exists")
-    expression = data.get("expression", obj.expression)
-    applies_to = data.get("applies_to", obj.applies_to or "mcp")
-    action = data.get("action", obj.action or "allow")
-    data["expression_ast"] = _parse_policy(expression, applies_to, action)
+    try:
+        data["expression_ast"] = agent_scopes.updated_policy_ast(obj, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     for k, v in data.items():
         setattr(obj, k, v)
     db.commit()

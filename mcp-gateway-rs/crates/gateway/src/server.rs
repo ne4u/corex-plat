@@ -258,6 +258,64 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
+    /// The status of an `initialize` with this token, sent through `peer`.
+    async fn initialize(app: &Router, peer: &str, xff: &str, token: &str) -> StatusCode {
+        let body =
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+        let peer = std::net::SocketAddr::new(peer.parse().unwrap(), 4444);
+        let request = Request::post("/mcp")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-forwarded-for", xff)
+            .extension(axum::extract::ConnectInfo(peer))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        app.clone().oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn a_client_behind_angie_locks_out_only_itself() {
+        const ANGIE: &str = "172.20.0.8";
+        let (proxies, dns, _) = crate::trusted_proxy::tests::proxies("angie", 0);
+        dns.write()
+            .insert("angie".into(), vec![ANGIE.parse().unwrap()]);
+        let state = GatewayState {
+            proxies,
+            ..crate::protocol::test_gateway_state()
+        };
+        let config: corex_core::config::ConfigBundle = serde_json::from_value(serde_json::json!({
+            "teams": [{"id": 1, "name": "Eng", "slug": "eng"}],
+            "identities": [{
+                "id": 1, "team_id": 1, "name": "b", "subject": "b", "kind": "pat", "enabled": true,
+                "pat_prefix": "mcp_b", "pat_hash": bcrypt::hash("mcp_b.right", 4).unwrap(),
+            }],
+        }))
+        .unwrap();
+        *state.config.write() = Some(std::sync::Arc::new(config));
+        let brute = state.brute.clone();
+        let app = build_router(state);
+
+        for _ in 0..12 {
+            let status = initialize(&app, ANGIE, "203.0.113.1", "mcp_x.wrong").await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        assert!(brute.check("203.0.113.1").is_some());
+        assert!(brute.check(ANGIE).is_none());
+        for client in ["203.0.113.2", "203.0.113.1"] {
+            let status = initialize(&app, ANGIE, client, "mcp_b.right").await;
+            assert_eq!(status, StatusCode::OK, "{client}");
+        }
+
+        // On the published port, the header changes nothing: a stranger can
+        // neither blame somebody else nor start again as another address.
+        for i in 0..12 {
+            let forged = format!("203.0.113.{}", 100 + i);
+            initialize(&app, "198.51.100.7", &forged, "mcp_x.wrong").await;
+            assert!(brute.check(&forged).is_none());
+        }
+        assert!(brute.check("198.51.100.7").is_some());
+    }
+
     #[tokio::test]
     async fn status_and_metrics_require_admin_bearer() {
         let _guard = ADMIN_ENV_LOCK.lock().await;

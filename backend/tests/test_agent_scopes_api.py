@@ -203,6 +203,12 @@ def test_scope_and_binding_crud(client, db):
         ("http", 'mcp.server = "fs"', False),
         ("mcp", "mcp.tool.destructive and principal.chain_depth > 0", True),
         ("mcp", 'http.request.method = "GET"', False),
+        ("mcp", 'mcp.arg["path"] contains ".." or not auth.claim["email"] exists', True),
+        ("mcp", 'mcp.tool = "fs__rm" and mcp.tool.name = "rm"', False),
+        ("mcp", 'mcp.tool["name"] = "rm"', False),
+        ("mcp", 'not (mcp.server = "fs" or mcp.args["path"] exists)', False),
+        ("mcp", 'auth.claim.email = "a@example.com"', False),
+        ("mcp", 'auth.claim.sub = "ci"', True),
     ],
 )
 def test_policy_fields_must_exist_on_their_plane(client, applies_to, expression, ok):

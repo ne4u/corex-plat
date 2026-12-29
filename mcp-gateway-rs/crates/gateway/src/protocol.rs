@@ -81,6 +81,7 @@ pub struct GatewayState {
     pub catalog_store: Arc<CatalogStore>,
     pub sessions: SessionStore,
     pub rate_limiter: RateLimiter,
+    pub proxies: Arc<crate::trusted_proxy::TrustedProxies>,
     pub brute: Arc<corex_policy::auth::BruteForceState>,
     pub jwks: Arc<corex_policy::auth::JwksCache>,
     pub auth_cache: corex_policy::auth::AuthCache,
@@ -363,8 +364,8 @@ async fn handle_post_inner(
         );
     }
 
-    // Extract client IP.
-    let client_ip = extract_client_ip(&headers, peer_addr);
+    let client = state.proxies.client(&headers, peer_addr).await;
+    let client_ip = client.ip.clone();
 
     // Per-IP rate limiting (before auth).
     let ip_limit = config.per_ip_limit as i64;
@@ -397,8 +398,7 @@ async fn handle_post_inner(
         &http_method,
         &uri,
         &headers,
-        &client_ip,
-        peer_is_trusted_proxy(peer_addr),
+        &client,
     )
     .await
     {
@@ -1019,87 +1019,6 @@ fn is_allowed_client_notification(method: &str) -> bool {
             | "notifications/progress"
             | "notifications/roots/list_changed"
     )
-}
-
-fn parse_trusted_proxy_cidrs(raw: &str) -> Vec<ipnet::IpNet> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter_map(|entry| {
-            if entry.contains('/') {
-                entry.parse::<ipnet::IpNet>().ok()
-            } else {
-                entry.parse::<std::net::IpAddr>().ok().map(|ip| {
-                    let bits = if ip.is_ipv4() { 32 } else { 128 };
-                    ipnet::IpNet::new(ip, bits).expect("host prefix length is valid")
-                })
-            }
-        })
-        .collect()
-}
-
-fn extract_client_ip_with_trust(
-    headers: &HeaderMap,
-    peer_addr: SocketAddr,
-    trusted_proxies: &[ipnet::IpNet],
-    trusted_hops: usize,
-) -> String {
-    let peer_ip = peer_addr.ip();
-    let peer_is_trusted = trusted_proxies.iter().any(|net| net.contains(&peer_ip));
-    // XFF is attacker-controlled input unless the immediate TCP peer is an
-    // explicitly trusted reverse proxy. In particular, a client that can reach
-    // the published gateway port directly must not be able to choose the IP
-    // used for rate limits and ip_src policy evaluation merely by sending XFF.
-    if peer_is_trusted {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            let entries: Vec<&str> = xff
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
-            // With one appending edge proxy the right-most entry is the
-            // client. Each additional trusted proxy in front of the gateway
-            // contributes one right-most hop to discard. If the configured hop
-            // count consumes the entire header, the proxy chain is misconfigured
-            // or the client supplied every entry; fall back to the TCP peer
-            // rather than accidentally trusting the spoofable left-most entry.
-            if entries.len() > trusted_hops {
-                let idx = entries.len() - 1 - trusted_hops;
-                if let Ok(ip) = entries[idx].parse::<std::net::IpAddr>() {
-                    return ip.to_string();
-                }
-            }
-        }
-    }
-    peer_ip.to_string()
-}
-
-fn trusted_proxy_config() -> (&'static [ipnet::IpNet], usize) {
-    static TRUSTED_PROXIES: once_cell::sync::OnceCell<Vec<ipnet::IpNet>> =
-        once_cell::sync::OnceCell::new();
-    static TRUSTED_HOPS: once_cell::sync::OnceCell<usize> = once_cell::sync::OnceCell::new();
-    let proxies = TRUSTED_PROXIES.get_or_init(|| {
-        parse_trusted_proxy_cidrs(&std::env::var("MCP_TRUSTED_PROXY_CIDRS").unwrap_or_default())
-    });
-    let hops = *TRUSTED_HOPS.get_or_init(|| {
-        std::env::var("MCP_XFF_TRUSTED_HOPS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(0)
-    });
-    (proxies, hops)
-}
-
-fn peer_is_trusted_proxy(peer_addr: SocketAddr) -> bool {
-    let (trusted_proxies, _) = trusted_proxy_config();
-    trusted_proxies
-        .iter()
-        .any(|net| net.contains(&peer_addr.ip()))
-}
-
-fn extract_client_ip(headers: &HeaderMap, peer_addr: SocketAddr) -> String {
-    let (trusted_proxies, trusted_hops) = trusted_proxy_config();
-    extract_client_ip_with_trust(headers, peer_addr, trusted_proxies, trusted_hops)
 }
 
 /// Per-tool rate-limit key suffix + limit for call methods. Returns None for
@@ -3208,6 +3127,7 @@ pub(crate) fn test_gateway_state() -> GatewayState {
         catalog_store: Arc::new(CatalogStore::new(None)),
         sessions: SessionStore::new(None),
         rate_limiter: RateLimiter::new(None, corex_policy::ratelimit::RateLimitConfig::default()),
+        proxies: crate::trusted_proxy::tests::proxies("", 0).0,
         brute: Arc::new(corex_policy::auth::BruteForceState::new()),
         jwks: Arc::new(corex_policy::auth::JwksCache::new()),
         auth_cache: corex_policy::auth::AuthCache::new(),
@@ -3265,48 +3185,6 @@ mod tests {
         assert!(!is_allowed_client_notification("notifications/admin"));
         assert!(!is_allowed_client_notification(""));
     }
-    #[test]
-    fn client_ip_ignores_xff_from_untrusted_peer() {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
-        let peer: SocketAddr = "198.51.100.20:4444".parse().unwrap();
-        assert_eq!(
-            extract_client_ip_with_trust(&headers, peer, &[], 0),
-            "198.51.100.20"
-        );
-    }
-
-    #[test]
-    fn client_ip_uses_rightmost_xff_only_from_trusted_proxy() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            "198.51.100.1, 203.0.113.9".parse().unwrap(),
-        );
-        let peer: SocketAddr = "10.0.0.2:4444".parse().unwrap();
-        let trusted = parse_trusted_proxy_cidrs("10.0.0.0/24");
-        assert_eq!(
-            extract_client_ip_with_trust(&headers, peer, &trusted, 0),
-            "203.0.113.9"
-        );
-        // A second trusted proxy hop is discarded when explicitly configured.
-        assert_eq!(
-            extract_client_ip_with_trust(&headers, peer, &trusted, 1),
-            "198.51.100.1"
-        );
-        // Overstating the chain length must not wrap around to the spoofable
-        // left-most entry, and malformed selected values are not IP identities.
-        assert_eq!(
-            extract_client_ip_with_trust(&headers, peer, &trusted, 2),
-            "10.0.0.2"
-        );
-        headers.insert("x-forwarded-for", "not-an-ip".parse().unwrap());
-        assert_eq!(
-            extract_client_ip_with_trust(&headers, peer, &trusted, 0),
-            "10.0.0.2"
-        );
-    }
-
     fn auth_for_team(team_id: i64) -> AuthContext {
         AuthContext {
             identity_id: team_id,

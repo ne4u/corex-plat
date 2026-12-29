@@ -209,14 +209,15 @@ def _own_service_lines(address: str) -> list[str]:
     container a new address, so without `resolve` Angie would ask the old one
     until the next reload. But it has no server at all while its resolver does
     not answer or does not know the name, so only container names on Docker get
-    that. Podman has its DNS elsewhere. Other installations use 127.0.0.1.
+    that (`tasks.<service>` on Swarm: all containers of the service). Podman has
+    its DNS elsewhere. Other installations use 127.0.0.1.
 
     There is no other server to go to, so none is taken out after an error
     (`max_fails=0`). It would also stay "unavailable" in Angie's status until
     the next request, however long that takes.
     """
     host = address.rpartition(":")[0]
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", host) or not _on_docker_dns():
+    if not re.fullmatch(r"(tasks\.)?[A-Za-z0-9_-]+", host) or not _on_docker_dns():
         return [f"server  {address} max_fails=0;"]
     return [f"server  {address} max_fails=0 resolve;", f"resolver  {_DOCKER_DNS} valid=5s ipv6=off;"]
 
@@ -1050,12 +1051,15 @@ def _mcp_gateway_proxy_body(ctx: _GenCtx) -> str:
     Streamable-HTTP + SSE need HTTP/1.1, no response buffering, and a
     long read timeout. Host/X-Forwarded-Proto feed the gateway's OAuth
     protected-resource metadata (it builds the resource URL from them).
+    The gateway believes X-Forwarded-* from here, so none of them may be the
+    client's own: it checks Web Bot Auth signatures against the host.
     """
     return "\n".join([
         f"proxy_pass  http://{_MCP_GATEWAY_UPSTREAM};",
         "proxy_http_version  1.1;",
         'proxy_set_header  Connection  "";',
         "proxy_set_header  Host  $host;",
+        "proxy_set_header  X-Forwarded-Host  $host;",
         "proxy_set_header  X-Real-IP  $remote_addr;",
         "proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;",
         "proxy_set_header  X-Forwarded-Proto  $cx_scheme;",

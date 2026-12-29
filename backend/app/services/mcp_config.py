@@ -579,6 +579,18 @@ def _write_file_atomically(path: str, data: bytes, mode: int = 0o640) -> None:
         raise
 
 
+def _warn_about_unknown_fields(policies: list[dict]) -> None:
+    """Name the policies from before their fields were checked. The gateway takes
+    them, but to it such a field has no value, so a `deny` protects nothing."""
+    from .agent_scopes import parse_policy_expression
+
+    for policy in policies:
+        try:
+            parse_policy_expression(policy["expression"], policy["applies_to"], policy["action"])
+        except ValueError as exc:
+            logger.warning("MCP policy %r does not work as written: %s", policy["name"], exc)
+
+
 def write_config_bundle(db: Session) -> str:
     """Build and write the config bundle to MCP_CONFIG_PATH. Returns the path.
 
@@ -587,6 +599,7 @@ def write_config_bundle(db: Session) -> str:
     - ``config.bundle.json`` — AES-256-GCM binary envelope (Rust gateway)
     """
     bundle = build_config_bundle(db)
+    _warn_about_unknown_fields(bundle["policies"])
     bundle = _sign_bundle(bundle)
     config_path = settings.MCP_CONFIG_PATH
 

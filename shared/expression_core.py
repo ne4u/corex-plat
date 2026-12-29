@@ -14,6 +14,7 @@ Consumer-specific concerns (field maps, evaluators, HAProxy translators) stay
 in their respective modules. The parser accepts an optional ``bool_fields``
 set so the backend can register HAProxy-specific boolean fields.
 """
+import re
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -443,6 +444,27 @@ GOVERNANCE_FIELDS = {
 # budget.<slug>.remaining_pct / budget.<slug>.used (int)
 GOVERNANCE_PREFIXES = ("principal.", "target.", "budget.")
 MCP_TOOL_BOOL_FIELDS = {"mcp.tool.destructive", "mcp.tool.read_only"}
+# What the MCP gateway puts into the context of a policy, apart from the fields
+# above: build_mcp_context() in mcp-gateway-rs/crates/scan/src/expression.rs and
+# build_context() in mcp-gateway-rs/crates/policy/src/policy.rs.
+MCP_FIELDS = {
+    "mcp.method",
+    "mcp.server",
+    "mcp.tool",
+    "mcp.resource",
+    "mcp.prompt",
+    "mcp.identity",
+    "mcp.identity.kind",
+    "mcp.team",
+    "mcp.arg",
+    "auth.claim",
+    "auth.claim.sub",
+    "auth.claim.iss",
+    "auth.claim.aud",
+    "ip.src",
+} | MCP_TOOL_BOOL_FIELDS
+# Those with a name in brackets: mcp.arg["path"], auth.claim["email"].
+MCP_KEYED_FIELDS = ("mcp.arg", "auth.claim")
 # Space-joined token lists: `contains` / `in` match whole tokens.
 LIST_FIELDS = {f for f, t in GOVERNANCE_FIELDS.items() if t == "list"}
 
@@ -454,6 +476,29 @@ def is_governance_field(field: str) -> bool:
         parts = field.split(".")
         return len(parts) == 3 and bool(parts[1]) and parts[2] in ("remaining_pct", "used")
     return False
+
+
+def mcp_field_error(field: str) -> str | None:
+    """Why the MCP gateway does not know a field, or None if it does.
+
+    To the gateway an unknown field is one without a value, so a policy that
+    asks for it never matches.
+    """
+    base, bracket, _ = field.partition("[")
+    if bracket:
+        known = base in MCP_KEYED_FIELDS
+    else:
+        known = field in MCP_FIELDS or is_governance_field(field)
+    if known:
+        return None
+    error = f"unknown field {field!r}"
+    for keyed in MCP_KEYED_FIELDS:
+        # mcp.arg.path, mcp.args["path"], auth.claims.email
+        match = re.fullmatch(rf'{re.escape(keyed)}s?(?:\.([\w.]+)|(\[".*"\]))', field, re.DOTALL)
+        if match:
+            return error + "; write " + keyed + (match[2] or f'["{match[1]}"]')
+    names = sorted(MCP_FIELDS - set(MCP_KEYED_FIELDS)) + [f'{keyed}["..."]' for keyed in MCP_KEYED_FIELDS]
+    return f"{error}; MCP policies know {', '.join(names)}, principal.*, target.* and budget.*"
 
 
 def _tokens(value: Any) -> list[str]:
@@ -474,8 +519,6 @@ def resolve_field_value(field: str, ctx: dict[str, Any]) -> Any:
     - Bracket fields: mcp.arg["path"], auth.claim["key"]
     - Dot-path fields: auth.claim.sub, mcp.identity.kind
     """
-    import re
-
     bracket_match = re.match(r'^([\w.]+)\["(.+)"\]$', field)
     if bracket_match:
         base_field, key = bracket_match.group(1), bracket_match.group(2)
@@ -499,8 +542,6 @@ def resolve_field_value(field: str, ctx: dict[str, Any]) -> Any:
 
 def evaluate_leaf(node: dict[str, Any], ctx: dict[str, Any]) -> bool:
     """Evaluate a single leaf condition against the context."""
-    import re
-
     t = node["type"]
     negated = node.get("negated", False)
 
