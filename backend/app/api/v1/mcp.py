@@ -106,7 +106,7 @@ from ...schemas.mcp import (
     skill_files,
 )
 from ...services import mcp_alerts
-from ...services.agent_scopes import parse_policy_expression
+from ...services.agent_scopes import parse_policy_expression, updated_policy_ast
 from ...services.listener_validation import validate_mcp_upstream_port
 from ...services.mcp_auth0 import sync_auth0_identities
 from ...services.mcp_config import write_config_bundle
@@ -1100,11 +1100,7 @@ def update_policy(
     if "team_id" in data and data["team_id"] != obj.team_id and data["team_id"] not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of the target team")
     try:
-        data["expression_ast"], _ = parse_policy_expression(
-            data.get("expression", obj.expression),
-            data.get("applies_to", obj.applies_to or "mcp"),
-            data.get("action", obj.action or "allow"),
-        )
+        data["expression_ast"] = updated_policy_ast(obj, data)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     for k, v in data.items():
@@ -1140,8 +1136,13 @@ def validate_policy(
     _=Depends(rate_limit),
 ):
     """Validate an MCP policy expression without creating it."""
-    ok, ast, error = validate_mcp_expression(payload.expression)
-    return McpPolicyValidateResponse(ok=ok, ast=ast, error=error)
+    if not payload.expression.strip():
+        return McpPolicyValidateResponse(ok=True)
+    try:
+        ast, _ = parse_policy_expression(payload.expression, "mcp")
+    except ValueError as e:
+        return McpPolicyValidateResponse(ok=False, error=str(e))
+    return McpPolicyValidateResponse(ok=True, ast=ast)
 
 
 def _custom_regex_error(pattern: str | None, flags: str) -> str | None:
