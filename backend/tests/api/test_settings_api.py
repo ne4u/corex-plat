@@ -246,3 +246,17 @@ def test_single_key_put_validates_angie_tuning_values(client):
 
     r = client.put("/api/v1/settings/angie_send_timeout", json={"value": "45s"})
     assert r.status_code == 200
+
+
+def test_other_users_can_read_the_dns_switch_but_no_other_setting(client):
+    """Without it, the DNS page would be missing from their menu."""
+    from app.api.deps import get_current_user
+    from app.main import app
+    from app.models.models import User
+
+    url = "/api/v1/settings/dns_management_enabled"
+    assert client.put(url, json={"value": "true"}).status_code == 200
+    app.dependency_overrides[get_current_user] = lambda: User(username="viewer", role="viewer", hashed_password="x")
+    assert client.get(url).json()["value"] == "true"
+    assert client.put(url, json={"value": "false"}).status_code == 403
+    assert client.get("/api/v1/settings/crowdsec_api_key").status_code == 403

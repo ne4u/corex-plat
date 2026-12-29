@@ -910,6 +910,10 @@
         "title": "CrowdSec",
         "description": "CrowdSec의 차단 및 평판 데이터를 보안 규칙과 위험 점수 산정에 사용합니다."
       },
+      "dns": {
+        "title": "DNS 관리",
+        "description": "DNS 제공업체에 있는 도메인의 현재 레코드와 네임서버를 표시하고 변경하며, DNS 서버의 응답을 조회합니다. 이 기능이 꺼져 있어도 인증서는 저장된 DNS 계정을 사용할 수 있습니다."
+      },
       "respTransform": {
         "title": "Response Transforms",
         "description": "나가는 응답을 변경합니다. 개인 데이터를 가리거나 텍스트를 바꾸거나 삽입합니다. Page Protect가 페이지에 스크립트를 추가하려면 이 기능이 필요합니다."

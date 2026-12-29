@@ -267,6 +267,8 @@ families:
   retyping provider secrets. Record edits use the same accounts.
 - Live DNS: `lookup_dns` (what one or more DNS servers answer now, like dig) and `trace_dns`
   (follow the delegations from the root). Use them to check whether a change is visible.
+- Zones, records, name servers and live DNS answer 403 until DNS management is switched on: the
+  setting `dns_management_enabled` (Global Options → Features). Saved DNS accounts work without it.
 - SSL Labs: `get_ssllabs_settings`, `update_ssllabs_settings`, `get_ssllabs_hosts`,
   `start_ssllabs_scan`, `list_ssllabs_scans`, `get_ssllabs_scan`, `poll_ssllabs_scan`,
   `delete_ssllabs_scan`.

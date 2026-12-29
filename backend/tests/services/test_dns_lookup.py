@@ -10,6 +10,7 @@ import dns.rrset
 import pytest
 from app.services import dns_lookup
 from app.services.dns_lookup import MAX_LOOKUPS, Options, lookup, questions, trace
+from app.services.settings import set_setting
 
 
 def _answer(query, records=(), *, rcode=dns.rcode.NOERROR, authority=(), additional=(), flags=0, options=()):
@@ -201,7 +202,8 @@ def test_trace_ignores_a_referral_that_does_not_lead_to_the_name(network, one_ro
         assert len(result["steps"]) == 1 and result["error"] is None
 
 
-def test_api(client, network, monkeypatch):
+def test_api(client, db, network, monkeypatch):
+    set_setting(db, "dns_management_enabled", "true")
     network["1.1.1.1"] = lambda q: _answer(q, [("example.com.", 300, "A", "192.0.2.1")])
     url = "/api/v1/dns/lookup"
     res = client.get(url, params={"name": ["example.com"], "type": ["A", "AAAA"], "server": "cloudflare", "raw": True})

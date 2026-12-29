@@ -44,7 +44,7 @@ const navGroups: NavGroup[] = [
     items: [
       { to: '/load-balancing', icon: Network, labelKey: 'nav:items.loadBalancing' },
       { to: '/certificates', icon: Lock, labelKey: 'nav:items.certificates' },
-      { to: '/dns', icon: Globe, labelKey: 'nav:items.dns' },
+      { to: '/dns', icon: Globe, labelKey: 'nav:items.dns', featureFlag: 'dns_management_enabled' },
       { to: '/caching', icon: Database, labelKey: 'nav:items.caching' },
       { to: '/redirects', icon: ArrowLeftRight, labelKey: 'nav:items.redirects' },
       { to: '/headers', icon: AlignJustify, labelKey: 'nav:items.headers' },
@@ -161,7 +161,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // Fetch feature flags that gate nav entry visibility.
     const fetchFlags = () => {
-      const flags = ['resp_transform_enabled', 'api_armor_enabled', 'mcp_gateway_enabled', 'agent_governance_enabled', 'crowdsec_feature_enabled']
+      const flags = ['resp_transform_enabled', 'api_armor_enabled', 'mcp_gateway_enabled', 'agent_governance_enabled', 'crowdsec_feature_enabled', 'dns_management_enabled']
       Promise.all(
         flags.map((key) =>
           settingsApi.get(key)

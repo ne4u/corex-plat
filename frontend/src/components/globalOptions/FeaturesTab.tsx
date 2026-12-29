@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
-import { LucideIcon, Network, ShieldAlert, ShieldCheck, Timer, UserCog, Wand2 } from 'lucide-react'
+import { Globe, LucideIcon, Network, ShieldAlert, ShieldCheck, Timer, UserCog, Wand2 } from 'lucide-react'
 import useAction from '../../hooks/useAction'
 import useLoad from '../../hooks/useLoad'
 import { notifyConfigChanged } from '../../lib/configStatus'
@@ -10,7 +10,7 @@ import { LoadState } from '../apiArmor/shared'
 import { Problem, TabHeader } from '../pageProtect/layout'
 import { Switch } from '../ui'
 
-type FeatureId = 'apiArmor' | 'crowdsec' | 'respTransform' | 'mcpGateway' | 'agentGovernance' | 'serverTiming'
+type FeatureId = 'apiArmor' | 'crowdsec' | 'dns' | 'respTransform' | 'mcpGateway' | 'agentGovernance' | 'serverTiming'
 
 interface Feature {
   id: FeatureId
@@ -30,6 +30,7 @@ const GROUPS: { id: string; features: Feature[] }[] = [
   {
     id: 'delivery',
     features: [
+      { id: 'dns', icon: Globe, page: '/dns' },
       { id: 'respTransform', icon: Wand2, page: '/response-transforms' },
     ],
   },
@@ -45,6 +46,7 @@ const GROUPS: { id: string; features: Feature[] }[] = [
 
 const KEYS = {
   crowdsec: 'crowdsec_feature_enabled',
+  dns: 'dns_management_enabled',
   respTransform: 'resp_transform_enabled',
   mcpGateway: 'mcp_gateway_enabled',
   serverTiming: 'server_timing_metrics_enabled',
@@ -60,6 +62,7 @@ const load = async () => {
     apiArmor: !!armor.data.api_armor_enabled,
     agentGovernance: !!governance.data.enabled,
     crowdsec: isOn(stored[KEYS.crowdsec]),
+    dns: isOn(stored[KEYS.dns]),
     respTransform: isOn(stored[KEYS.respTransform]),
     mcpGateway: isOn(stored[KEYS.mcpGateway]),
     serverTiming: isOn(stored[KEYS.serverTiming]),

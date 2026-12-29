@@ -576,6 +576,8 @@ def test_is_config_change_ambiguous_paths_default_true():
     # settings/{key} is key-dependent; conservative default is True
     assert is_config_change("PUT", "/api/v1/settings/ja4_enabled") is True
     assert is_config_change("PUT", "/api/v1/settings/some_non_config_key") is True
+    # This one only shows or hides pages of coreX
+    assert is_config_change("PUT", "/api/v1/settings/dns_management_enabled") is False
 
 
 def test_is_config_change_unknown_path_defaults_true():

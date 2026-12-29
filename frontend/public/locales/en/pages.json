@@ -1088,6 +1088,10 @@
         "title": "CrowdSec",
         "description": "Uses the bans and reputation data of CrowdSec in security rules and risk scoring."
       },
+      "dns": {
+        "title": "DNS management",
+        "description": "Shows and changes the live records and name servers of your domains at the DNS provider, and looks up what DNS servers answer. Certificates can use saved DNS accounts without it."
+      },
       "respTransform": {
         "title": "Response Transforms",
         "description": "Changes responses on their way out: hide personal data, replace a text or insert one. Page Protect needs it to add its script to pages."
