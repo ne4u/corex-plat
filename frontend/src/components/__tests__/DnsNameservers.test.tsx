@@ -6,8 +6,10 @@ import { vi } from 'vitest'
 import DnsNameservers from '../DnsNameservers'
 
 const api = vi.hoisted(() => ({ getNameservers: vi.fn(), updateNameservers: vi.fn() }))
+const me = vi.hoisted(() => vi.fn())
 
 vi.mock('../../services/api', () => ({
+  auth: { me },
   dns: api,
   getErrorDetail: (err: any, fallback: string) => err?.response?.data?.detail || fallback,
 }))
@@ -31,6 +33,7 @@ describe('name servers of a zone', () => {
     vi.clearAllMocks()
     confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     api.updateNameservers.mockResolvedValue({ data: { changed: true } })
+    me.mockResolvedValue({ data: { role: 'operator' } })
   })
 
   it('switches the domain at the registrar after a confirmation', async () => {
@@ -195,6 +198,25 @@ describe('name servers of a zone', () => {
       expect(await screen.findByText(/Set these name servers at your registrar/)).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Edit name servers' })).not.toBeInTheDocument()
     })
+  })
+
+  it.each([
+    ['needs a switch', { previous: [NEW[0], OLD[0]] }],
+    ['is live', { live: NEW, registrar: registrar(NEW), previous: OLD }],
+  ])('offers viewers no change where the zone %s', async (_, extra) => {
+    me.mockResolvedValue({ data: { role: 'viewer' } })
+    api.getNameservers.mockResolvedValue(status(extra))
+    show()
+    expect(await screen.findByRole('button', { name: 'Check the name servers again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Switch|Edit/ })).not.toBeInTheDocument()
+  })
+
+  it('leaves the decision to the server when the role is unknown', async () => {
+    me.mockRejectedValue(new Error())
+    api.getNameservers.mockResolvedValue(status())
+    show()
+    expect(await screen.findByRole('button', { name: 'Switch at Namecheap' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit name servers' })).toBeInTheDocument()
   })
 
   it('stays away from zones that no registrar holds', async () => {

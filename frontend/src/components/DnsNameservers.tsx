@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, CheckCircle, Clock, Copy, Pencil, RefreshCw } from 'lucide-react'
 import { isDomainName, parseNames } from '../lib/dns'
-import { dns, getErrorDetail } from '../services/api'
+import { auth, dns, getErrorDetail } from '../services/api'
 import { IconButton } from './ui'
 
 interface NameserverStatus {
@@ -51,6 +51,8 @@ function Warning({ children }: { children: React.ReactNode }) {
 export default function DnsNameservers({ accountId, zone, empty }: Props) {
   const { t } = useTranslation(['pages', 'common'])
   const [status, setStatus] = useState<NameserverStatus | null>(null)
+  // Viewers may look but not change anything. Where the role is unknown, the server decides.
+  const [readOnly, setReadOnly] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [changing, setChanging] = useState(false)
@@ -65,7 +67,8 @@ export default function DnsNameservers({ accountId, zone, empty }: Props) {
     setLoading(true)
     setError('')
     try {
-      const res = await dns.getNameservers(accountId, zone)
+      const [res, me] = await Promise.all([dns.getNameservers(accountId, zone), auth.me().catch(() => null)])
+      setReadOnly(!!me && !['operator', 'admin'].includes(me.data.role))
       setStatus(res.data)
     } catch (err) {
       setError(getErrorDetail(err, t('pages:dns.nameservers.failedToLoad')))
@@ -141,9 +144,10 @@ export default function DnsNameservers({ accountId, zone, empty }: Props) {
           ? t('pages:dns.nameservers.unknownZone', { domain })
           : t('pages:dns.nameservers.notLive', { domain })
   const offerSwitch = expected.length > 0 && !inPlace && !waiting
-  const editing = draft !== null && !!registrar
+  const canChange = !!registrar && !readOnly
+  const editing = draft !== null && canChange
   // Where the old servers are those of the zone, the switch above already leads back.
-  const offerBack = !!previous && !waiting && !(offerSwitch && sameServers(previous, expected))
+  const offerBack = canChange && !!previous && !waiting && !(offerSwitch && sameServers(previous, expected))
 
   return (
     <section aria-label={t('pages:dns.nameservers.title')} className="space-y-3 rounded-lg border border-border bg-background/40 p-4">
@@ -208,7 +212,7 @@ export default function DnsNameservers({ accountId, zone, empty }: Props) {
 
       {!editing && (
         <div className="flex flex-wrap gap-2 empty:hidden">
-          {offerSwitch && registrar && (
+          {offerSwitch && canChange && (
             <button type="button" className="btn-primary disabled:cursor-not-allowed disabled:opacity-50" disabled={changing} onClick={() => change(expected)}>
               {changing ? t('pages:dns.nameservers.changing') : t('pages:dns.nameservers.use', { registrar: registrar.provider })}
             </button>
@@ -219,7 +223,7 @@ export default function DnsNameservers({ accountId, zone, empty }: Props) {
               <Copy size={16} /> {copied ? t('pages:dns.nameservers.copied') : t('pages:dns.nameservers.copy')}
             </button>
           )}
-          {registrar && !waiting && (
+          {canChange && !waiting && (
             <button type="button" className="btn-secondary gap-1 disabled:cursor-not-allowed disabled:opacity-50" disabled={changing} onClick={() => { setDraft(registrar.nameservers.join('\n')); setError('') }}>
               <Pencil size={16} /> {t('pages:dns.nameservers.edit')}
             </button>
