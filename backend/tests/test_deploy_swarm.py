@@ -204,6 +204,37 @@ def test_gateway_and_captcha_follow_a_valkey_failover():
     assert "name: VALKEY_SENTINELS" in (templates / "cap.yaml").read_text()
 
 
+@pytest.mark.parametrize("name,angies", [
+    ("docker-compose.yml", ["angie"]),
+    ("docker-compose.ha.yml", ["angie", "angie2"]),
+    ("docker-swarm.yml", ["angie"]),
+])
+def test_the_mcp_gateway_trusts_its_own_angie_by_default(name, angies):
+    """Otherwise all agents have Angie's address there, and one with a wrong
+    token gets all of them locked out. A value in .env wins, and .env.example
+    has an empty one."""
+    services = yaml.safe_load((REPO_ROOT / name).read_text())["services"]
+    environment = dict(line.split("=", 1) for line in services["mcp-gateway-rs"]["environment"])
+    trusted = ",".join(("tasks." if "swarm" in name else "") + angie for angie in angies)
+    assert environment["MCP_TRUSTED_PROXY_CIDRS"] == f"${{MCP_TRUSTED_PROXY_CIDRS:-{trusted}}}"
+    assert "\nMCP_TRUSTED_PROXY_CIDRS=\n" in (REPO_ROOT / ".env.example").read_text()
+
+    # The names are those that containers on this network have for it.
+    if name != "docker-compose.ha.yml":
+        assert "angie" in services
+    else:
+        assert services["angie2"]["networks"]["corex-net"]["aliases"] == ["angie2"]
+
+
+def test_swarm_angie_goes_to_the_mcp_gateway_itself():
+    """Behind the address of the service, all containers on the network have the
+    same address for the gateway, so it could not tell Angie from the others."""
+    services = yaml.safe_load((REPO_ROOT / "docker-swarm.yml").read_text())["services"]
+    environment = dict(line.split("=", 1) for line in services["api"]["environment"])
+    assert environment["MCP_GATEWAY_RS_INTERNAL_HOST"] == "${MCP_GATEWAY_RS_INTERNAL_HOST-tasks.mcp-gateway-rs}"
+    assert "mcp-gateway-rs" in services
+
+
 def test_swarm_data_folders_are_made_after_env():
     """The command reads .env. Without the folders, Swarm rejects the tasks."""
     src = inspect.getsource(deploy._deploy_swarm)

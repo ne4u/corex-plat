@@ -25,8 +25,21 @@ def test_mcp_route_enabled_emits_gateway_routing(db):
     assert "proxy_pass  http://0cx_mcp_gateway;" in cfg
 
 
+def test_the_gateway_gets_no_forwarded_header_of_the_client(db):
+    """It believes them from Angie: the address for lockouts, and the host for signatures."""
+    set_setting(db, "mcp_gateway_enabled", "true")
+    _web_listener(db, options={"mcp_route_enabled": True})
+    cfg = angie.generate_config(db)
+    route = cfg[cfg.index("location ^~ /mcp") :]
+    route = route[: route.index("}")]
+    assert "proxy_set_header  X-Forwarded-Host  $host;" in route
+    assert "proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;" in route
+    assert "proxy_set_header  X-Forwarded-Proto  $cx_scheme;" in route
+
+
 @pytest.mark.parametrize("resolv_conf, address, follows", [
     ("nameserver 127.0.0.11\noptions ndots:0\n", "mcp-gateway-rs:8089", True),
+    ("nameserver 127.0.0.11\n", "tasks.mcp-gateway-rs:8089", True),
     # Angie has no server at all while its resolver does not answer.
     ("nameserver 10.89.0.1\n", "mcp-gateway-rs:8089", False),
     ("", "mcp-gateway-rs:8089", False),

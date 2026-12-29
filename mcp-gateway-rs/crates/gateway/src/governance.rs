@@ -17,6 +17,7 @@ use corex_policy::auth::AuthContext;
 use corex_policy::policy::{CallCheck, PolicyEngine};
 
 use crate::protocol::GatewayState;
+use crate::trusted_proxy::Client;
 
 /// How long a request may wait for a WBA key directory fetch.
 const WBA_FETCH_BUDGET: Duration = Duration::from_millis(1500);
@@ -41,14 +42,14 @@ impl AuthFailure {
     }
 }
 
-/// `X-Forwarded-Proto` / `X-Forwarded-Host` are honored only from a trusted
-/// proxy peer; otherwise a client could rebind a signature captured for
-/// another authority.
+/// `X-Forwarded-Proto` / `X-Forwarded-Host` are honored only as far as the
+/// proxy that sent them is trusted; otherwise a client could rebind a signature
+/// captured for another authority.
 pub fn http_message(
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
-    peer_trusted: bool,
+    client: &Client,
 ) -> HttpMessage {
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
     for (name, value) in headers {
@@ -64,12 +65,13 @@ pub fn http_message(
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
     };
-    let forwarded = |n: &str| if peer_trusted { header(n) } else { None };
-    let scheme = forwarded("x-forwarded-proto")
+    let scheme = header("x-forwarded-proto")
+        .filter(|_| client.proto_trusted)
         .and_then(|p| p.split(',').next().map(|s| s.trim().to_ascii_lowercase()))
         .filter(|p| p == "http" || p == "https")
         .unwrap_or_else(|| "https".into());
-    let authority = forwarded("x-forwarded-host")
+    let authority = header("x-forwarded-host")
+        .filter(|_| client.host_trusted)
         .and_then(|h| h.split(',').next().map(|s| s.trim().to_string()))
         .or_else(|| header("host"))
         .or_else(|| uri.authority().map(|a| a.to_string()))
@@ -92,8 +94,7 @@ pub async fn authenticate(
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
-    client_ip: &str,
-    peer_trusted: bool,
+    client: &Client,
 ) -> Result<AuthContext, AuthFailure> {
     let auth_header = headers
         .get("authorization")
@@ -103,7 +104,7 @@ pub async fn authenticate(
         return corex_policy::auth::authenticate(
             token,
             config,
-            client_ip,
+            &client.ip,
             &state.brute,
             &state.jwks,
             &state.auth_cache,
@@ -112,7 +113,7 @@ pub async fn authenticate(
         .map_err(|e| AuthFailure::Invalid(e.to_string()));
     }
 
-    let msg = http_message(method, uri, headers, peer_trusted);
+    let msg = http_message(method, uri, headers, client);
     match state
         .wba
         .authenticate(&msg, &config.identities, WBA_FETCH_BUDGET)
@@ -520,6 +521,14 @@ mod tests {
         assert_eq!(data["retry"], "_meta.corex_approval_id");
     }
 
+    fn peer(proto_trusted: bool, host_trusted: bool) -> Client {
+        Client {
+            ip: "10.0.0.2".into(),
+            proto_trusted,
+            host_trusted,
+        }
+    }
+
     #[test]
     fn http_message_uses_forwarded_scheme_and_host() {
         let mut h = HeaderMap::new();
@@ -531,7 +540,7 @@ mod tests {
             "\"https://bot.example\"".parse().unwrap(),
         );
         let uri: Uri = "/mcp?x=1".parse().unwrap();
-        let m = http_message(&Method::POST, &uri, &h, true);
+        let m = http_message(&Method::POST, &uri, &h, &peer(true, true));
         assert_eq!(m.authority, "api.example.com");
         assert_eq!(m.scheme, "https");
         assert_eq!(m.path, "/mcp");
@@ -546,8 +555,13 @@ mod tests {
         h.insert("x-forwarded-host", "api.example.com".parse().unwrap());
         h.insert("x-forwarded-proto", "http".parse().unwrap());
         let uri: Uri = "/mcp".parse().unwrap();
-        let m = http_message(&Method::POST, &uri, &h, false);
+        let m = http_message(&Method::POST, &uri, &h, &peer(false, false));
         assert_eq!(m.authority, "gw.internal");
         assert_eq!(m.scheme, "https");
+
+        // Angie, trusted by its name: a forwarded host is not from it.
+        let m = http_message(&Method::POST, &uri, &h, &peer(true, false));
+        assert_eq!(m.authority, "gw.internal");
+        assert_eq!(m.scheme, "http");
     }
 }

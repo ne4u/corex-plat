@@ -29,6 +29,7 @@ mod protocol;
 mod reload;
 mod server;
 mod skills;
+mod trusted_proxy;
 
 use crate::protocol::GatewayState;
 use crate::server::build_router;
@@ -166,6 +167,7 @@ async fn main() {
         catalog_store: catalog_store.clone(),
         sessions,
         rate_limiter,
+        proxies: trusted_proxy::TrustedProxies::from_env(),
         brute: Arc::new(BruteForceState::new()),
         jwks: Arc::new(JwksCache::new()),
         auth_cache: {
@@ -183,6 +185,8 @@ async fn main() {
         state.wba.warm(&c.identities);
         state.alerter.configure(&c.alerts);
     }
+
+    state.proxies.watch();
 
     let shutdown = Arc::new(tokio::sync::Notify::new());
 

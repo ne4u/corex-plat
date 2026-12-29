@@ -251,6 +251,7 @@ services:
   # -------------------------------------------------------------------------
   mcp-gateway-rs:
     environment:
+      - MCP_TRUSTED_PROXY_CIDRS=${MCP_TRUSTED_PROXY_CIDRS:-angie,angie2}
       - VALKEY_SENTINEL_ENABLED=true
       - VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}
       - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}

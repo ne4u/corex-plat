@@ -91,6 +91,10 @@ services:
       - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?MCP_SERVICE_TOKEN is required}
       - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:?MCP_SECRETS_KEY is required - run install.sh update or set it in .env (see .env.example)}
       - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:?MCP_ADMIN_TOKEN is required - run install.sh update or set it in .env (see .env.example)}
+      # Angie goes to the gateway's own address. Behind the address of the
+      # service, Swarm replaces Angie's with one that all containers share, and
+      # the gateway could not tell Angie from the others.
+      - MCP_GATEWAY_RS_INTERNAL_HOST=${MCP_GATEWAY_RS_INTERNAL_HOST-tasks.mcp-gateway-rs}
       # In-UI AI chat calls mcp-server with this bearer token.
       - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:?COREX_MCP_TOKEN is required}
       - AI_SECRETS_KEY=${AI_SECRETS_KEY:-}
@@ -510,6 +514,9 @@ services:
       - MCP_EVENTS_LOG_PATH=/app/data/mcp/events.ndjson
       - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:?MCP_SECRETS_KEY is required - run install.sh update or set it in .env (see .env.example)}
       - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:?MCP_ADMIN_TOKEN is required - run install.sh update or set it in .env (see .env.example)}
+      # Believe what Angie says about the addresses of clients, and nobody else.
+      # `angie` alone is the address of the service, which no request comes from.
+      - MCP_TRUSTED_PROXY_CIDRS=${MCP_TRUSTED_PROXY_CIDRS:-tasks.angie}
       - VALKEY_HOST=${VALKEY_HOST:-valkey}
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}

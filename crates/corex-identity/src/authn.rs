@@ -150,9 +150,17 @@ type InflightMap = HashMap<String, Arc<tokio::sync::OnceCell<Result<Principal, A
 pub struct PatMatches(Arc<Mutex<HashSet<String>>>);
 
 impl PatMatches {
+    fn key(token: &str, hash: &str) -> String {
+        sha256_hex(format!("{hash}\0{token}"))
+    }
+
+    fn contains(&self, token: &str, hash: &str) -> bool {
+        self.0.lock().contains(&Self::key(token, hash))
+    }
+
     /// Check a PAT against its bcrypt hash, on the blocking pool when needed.
     async fn verify(&self, token: &str, hash: &str) -> bool {
-        let key = sha256_hex(format!("{hash}\0{token}"));
+        let key = Self::key(token, hash);
         if self.0.lock().contains(&key) {
             return true;
         }
@@ -293,6 +301,13 @@ impl AuthCache {
 }
 
 /// Authenticate a bearer token with brute-force accounting and memoization.
+///
+/// Many clients can share an address (NAT, a proxy, the routing mesh of Docker
+/// Swarm), so a lockout must not refuse those with a valid token. Nobody can
+/// guess a token, so what is left to protect is the time that bcrypt takes. It
+/// only runs for a PAT with the prefix of an identity. While the address is
+/// locked, each such prefix therefore has failures of its own to use up. After
+/// that, only a PAT that was right before still gets in with that prefix.
 pub async fn authenticate(
     token: &str,
     src: &AuthSource<'_>,
@@ -301,22 +316,40 @@ pub async fn authenticate(
     jwks: &JwksCache,
     cache: &AuthCache,
 ) -> Result<Principal, AuthError> {
-    if let Some(until) = brute.check(client_ip) {
-        return Err(AuthError(format!(
+    let locked = brute.check(client_ip);
+    let too_many = |until: f64| {
+        AuthError(format!(
             "Too many auth failures from {client_ip}, locked until {until}"
-        )));
+        ))
+    };
+    let (prefix, _) = parse_pat(token);
+    let pat = locked
+        .filter(|_| is_pat(token))
+        .and_then(|_| pat_candidate(prefix, src.identities));
+    let pat_key = pat.map_or(String::new(), |_| format!("{client_ip} {prefix}"));
+    if let (Some(until), Some(ident)) = (brute.check(&pat_key), pat) {
+        let hash = ident.pat_hash.as_deref().unwrap_or_default();
+        if !cache.pats.contains(token, hash) {
+            return Err(too_many(until));
+        }
     }
-    match cache
+    let result = cache
         .get_or_verify(token, || verify_token(token, src, jwks, &cache.pats))
-        .await
-    {
-        Ok(ctx) => {
+        .await;
+    match (result, locked) {
+        (Ok(ctx), None) => {
             brute.record_success(client_ip);
             Ok(ctx)
         }
-        Err(e) => {
+        // The lockout is about somebody else at this address.
+        (Ok(ctx), Some(_)) => Ok(ctx),
+        (Err(e), None) => {
             brute.record_failure(client_ip);
             Err(e)
+        }
+        (Err(_), Some(until)) => {
+            brute.record_failure(&pat_key);
+            Err(too_many(until))
         }
     }
 }
@@ -795,6 +828,65 @@ mod tests {
         assert!(bf.check("5.6.7.8").is_none());
         bf.record_success("1.2.3.4");
         assert!(bf.check("1.2.3.4").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_lockout_refuses_wrong_tokens_but_no_valid_ones() {
+        const IP: &str = "203.0.113.9";
+        let hash = |token: &str| bcrypt::hash(token, 4).unwrap();
+        let idents = vec![
+            pat_identity("mcp_aaaa", &hash("mcp_aaaa.right"), true),
+            pat_identity("mcp_bbbb", &hash("mcp_bbbb.right"), true),
+        ];
+        let iss = issuer();
+        let (jwks, cache, brute) = (JwksCache::new(), AuthCache::new(), BruteForceState::new());
+        let s = AuthSource {
+            corex_issuer: Some(&iss),
+            ..src(&idents)
+        };
+        let auth = async |token: &str| authenticate(token, &s, IP, &brute, &jwks, &cache).await;
+
+        for _ in 0..AUTH_FAIL_THRESHOLD {
+            let e = auth("mcp_none.wrong").await.unwrap_err();
+            assert!(!e.0.contains("locked"), "{e}");
+        }
+        for wrong in ["mcp_none.wrong", "mcp_aaaa.wrong", "no.jwt.token"] {
+            let e = auth(wrong).await.unwrap_err();
+            assert!(e.0.contains("locked until"), "{wrong}: {e}");
+        }
+
+        // Never seen before, and valid.
+        assert!(auth("mcp_aaaa.right").await.is_ok());
+        let jwt = delegation_token(serde_json::json!({
+            "iss": iss.iss, "aud": iss.audience, "exp": now_secs_f64() as i64 + 120,
+            "sub": "ci", "cx_iid": 1, "scope": "billing:read"
+        }));
+        auth(&jwt).await.unwrap();
+        assert!(brute.check(IP).is_some(), "still locked for wrong tokens");
+
+        // Wrong secrets for one prefix run out of bcrypt checks: then only a
+        // token that was right before is let in. Other prefixes do not notice.
+        for _ in 0..AUTH_FAIL_THRESHOLD {
+            assert!(auth("mcp_aaaa.wrong").await.is_err());
+        }
+        let key = format!("{IP} mcp_aaaa");
+        assert!(brute.check(&key).is_some());
+        let failures = || brute.fail_counts.lock()[&key].len();
+        let before = failures();
+        assert!(auth("mcp_aaaa.other").await.is_err());
+        assert_eq!(failures(), before, "refused without a check");
+        cache.clear();
+        assert!(auth("mcp_aaaa.right").await.is_ok());
+        assert!(auth("mcp_bbbb.right").await.is_ok());
+
+        // Known or not, a token that is no longer valid stays out.
+        let gone = src(&idents[1..]);
+        cache.clear();
+        assert!(
+            authenticate("mcp_aaaa.right", &gone, IP, &brute, &jwks, &cache)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

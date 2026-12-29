@@ -397,6 +397,8 @@ services:
       - MCP_EVENTS_LOG_PATH=/app/data/mcp/events.ndjson
       - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:?MCP_SECRETS_KEY is required - run install.sh update or set it in .env (see .env.example)}
       - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:?MCP_ADMIN_TOKEN is required - run install.sh update or set it in .env (see .env.example)}
+      # Believe what Angie says about the addresses of clients, and nobody else.
+      - MCP_TRUSTED_PROXY_CIDRS=${MCP_TRUSTED_PROXY_CIDRS:-angie}
       - VALKEY_HOST=valkey
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}

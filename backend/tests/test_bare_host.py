@@ -34,7 +34,7 @@ OTHER_ADDRESS = {
     "angie": {"REMOTE_NODE_API_LISTEN"},
     "policy-agent": {"POLICY_AGENT_DEBUG_LISTEN"},
     "cap": {"VALKEY_URL"},
-    "mcp-gateway-rs": {"VALKEY_HOST"},
+    "mcp-gateway-rs": {"VALKEY_HOST", "MCP_TRUSTED_PROXY_CIDRS"},
     "mcp-server": {"MCP_BACKEND_URL", "MCP_ALLOWED_HOSTS"},
 }
 
