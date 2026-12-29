@@ -3049,10 +3049,10 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> tuple[list
             # An `error_page` for the whole server would show the page of this
             # rule for every other response with that status, too.
             gate = f"{_EP_PATH}{_safe_name(listener.name)}/r{r.id}"
+            # Only errors have pages, so a page for 200 starts as one, too.
+            error, sent = (ep.code, "") if _is_error_code(ep.code) else (418, f"={ep.code}  ")
             out.append(f"if ($uri ~ {_map_quote(pat)}) {{ rewrite ^ {gate} last; }}")
-            out.append(_block(
-                f"location = {gate}",
-                f"internal;\nerror_page  {ep.code}  {uri};\nreturn  {ep.code};"))
+            out.append(_block(f"location = {gate}", f"internal;\nerror_page  {error}  {sent}{uri};\nreturn  {error};"))
             out.append(_error_page_location(uri, path, ep))
             continue
         target, _ = fill_redirect_target(_safe_regex(r.target))
@@ -3138,10 +3138,10 @@ _EP_SSI_VARS = {
     "client_port": "remote_port",
     "frontend_ip": "server_addr",
     "frontend_port": "server_port",
-    "method": "request_method",
+    "method": "cx_page_method",
     "uri": "request_uri",
-    "path": "uri",
-    "query": "args",
+    "path": "cx_page_path",
+    "query": "cx_page_query",
     "host": "http_host",
     "user_agent": "http_user_agent",
     "referer": "http_referer",
@@ -3151,6 +3151,20 @@ _EP_SSI_VARS = {
     # timeout / rate_limit_* have no native var — they only appear on
     # agent-rendered deny pages (bundle path), where they're filled
     # from the verdict vars.
+}
+
+# On its way to a page, Angie turns the request into a GET for the page, without
+# a query. So these come from what the client sent.
+_EP_REQUEST_MAPS = {
+    "cx_page_method": r"""map $request $cx_page_method {
+    "~^(\S+)"  $1;
+}""",
+    "cx_page_path": r"""map $request_uri $cx_page_path {
+    "~^([^?#]*)"  $1;
+}""",
+    "cx_page_query": r"""map $request_uri $cx_page_query {
+    "~\?(.*)$"  $1;
+}""",
 }
 
 _EP_TEMPLATE_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
@@ -3190,6 +3204,9 @@ def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "",
         if name == "frontend_name":
             return lname
         var = _EP_SSI_VARS.get(name)
+        extra = _EP_REQUEST_MAPS.get(var or "")
+        if extra and extra not in ctx.http_maps:
+            ctx.http_maps.append(extra)
         return f'<!--# echo var="{var}" -->' if var else ""
 
     content = _EP_TEMPLATE_RE.sub(sub, content)
@@ -3212,12 +3229,22 @@ def _error_page_location(uri: str, path: str, ep) -> str:
     ]))
 
 
+def _is_error_code(code: int) -> bool:
+    """Whether Angie takes the status in `error_page`. With another one it
+    rejects the whole configuration."""
+    return 300 <= code <= 599 and code != 499
+
+
 def _emit_error_pages(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
+    """The page for each status: one for this listener rather than one for all
+    of them, and then the newest. The policy agent chooses the same one for the
+    requests that it blocks (`_error_pages` there)."""
     from app.models.logging import CustomErrorPage
 
     out: list[str] = []
-    for ep in db.query(CustomErrorPage).order_by(CustomErrorPage.id).all():
-        if not _matches_listener(ep, listener):
+    pages = db.query(CustomErrorPage).order_by(CustomErrorPage.id.desc()).all()
+    for ep in sorted(pages, key=lambda ep: not (ep.listener_ids or ep.listener_id)):
+        if not _matches_listener(ep, listener) or not _is_error_code(ep.code):
             continue
         if (listener.id, ep.code) in ctx.err_codes:
             continue
