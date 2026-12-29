@@ -722,10 +722,7 @@
     "title": "사용자 정의 응답 페이지",
     "addPage": "응답 페이지 추가",
     "tableHeaders": {
-      "code": "코드",
-      "contentType": "Content-Type",
-      "listeners": "리스너",
-      "usedBy": "사용처"
+      "listeners": "리스너"
     },
     "modal": {
       "editTitle": "응답 페이지 편집",
@@ -733,14 +730,15 @@
       "code": "HTTP 상태 코드",
       "contentType": "Content-Type",
       "bodyPlaceholder": "<html><body><h1>Access Denied</h1></body></html>",
-      "codeHelp": "이 코드의 응답에 페이지가 표시됩니다.",
+      "codeHelp": "예를 들어 차단된 요청(403), 한도 초과(429), 연결할 수 없는 서버(502–504)에 사용됩니다. 애플리케이션 자체의 오류 페이지는 그대로 유지됩니다.",
       "codeInvalid": "200에서 599 사이의 상태 코드를 입력하세요.",
       "contentTypeMissing": "콘텐츠 유형을 입력하세요.",
       "listenersMissing": "리스너를 하나 이상 선택하세요.",
       "contentMissing": "콘텐츠를 입력하세요.",
-      "listenersHelp": "같은 코드의 페이지가 여러 개이면 리스너는 가장 오래된 페이지를 표시합니다.",
+      "listenersHelp": "특정 리스너용 페이지가 모든 리스너용 페이지보다 우선합니다. 여러 개면 가장 최신 페이지가 표시됩니다.",
       "noListeners": "아직 리스너가 없습니다.",
-      "content": "콘텐츠"
+      "content": "콘텐츠",
+      "otherCode": "기타 코드"
     },
     "confirmDelete": "응답 페이지 {{name}}을(를) 삭제하시겠습니까?",
     "noPages": "아직 사용자 정의 응답 페이지가 없습니다.",
@@ -774,8 +772,16 @@
     },
     "description": "요청이 차단되거나 실패했을 때 프록시의 기본 페이지 대신 방문자에게 표시되는 페이지입니다.",
     "stillUsed": "아직 사용 중: {{names}}. 먼저 그곳에서 다른 페이지를 선택하세요.",
-    "replaced": "표시되지 않음: {{name}}이(가) 더 오래되었고 같은 리스너를 대상으로 합니다.",
-    "previewNote": "예시 값으로 표시됩니다."
+    "replaced": "표시되지 않습니다. 방문자에게는 대신 “{{name}}”이(가) 표시됩니다.",
+    "previewNote": "예시 값으로 표시됩니다.",
+    "shown": {
+      "all": "모든 리스너에 표시됨",
+      "allExcept": "{{names}}을(를) 제외한 모든 리스너에 표시됨",
+      "on": "{{names}}에 표시됨",
+      "onlyRules": "규칙에서만 표시됨"
+    },
+    "usedByRules": "사용하는 규칙: {{names}}",
+    "replacedOn": "{{listeners}}에는 표시되지 않습니다. 그곳의 방문자에게는 “{{name}}”이(가) 표시됩니다."
   },
   "globalOptions": {
     "title": "전역 옵션",
@@ -2234,30 +2240,32 @@
     "addCipherSuite": "암호화 제품군 추가",
     "tableHeaders": {
       "name": "이름",
-      "baseline": "베이스라인",
-      "minTls": "최소 TLS",
-      "quantumSafe": "양자 안전",
-      "usedBy": "사용처"
+      "usedBy": "사용처",
+      "security": "보안",
+      "versions": "TLS 버전"
     },
     "modal": {
       "editTitle": "암호화 제품군 편집",
       "addTitle": "암호화 제품군 추가",
       "name": "이름",
-      "baseline": "베이스라인",
-      "minTls": "최소 TLS",
-      "ciphers": "암호",
+      "baseline": "TLS 1.2 이하용 암호",
+      "minTls": "가장 오래된 TLS 버전",
+      "ciphers": "텍스트로 (ssl_ciphers)",
       "ciphersHint": "TLS ≤ 1.2용 콜론으로 구분된 OpenSSL cipher-list 항목입니다. TLS 1.3 스위트와 IANA/GnuTLS TLS_* 이름은 이 빌드에서 설정할 수 없으며 거부됩니다.",
       "ciphersInvalid": "TLS 1.2 이하용 콜론으로 구분된 OpenSSL cipher-list 구문을 사용하세요. TLS_*/IANA/GnuTLS 이름, 공백, 빈 항목, 따옴표, 세미콜론, 중괄호는 허용되지 않습니다.",
       "quantumSafe": "양자 안전",
       "nameMissing": "이름을 입력하세요.",
       "oldTls": "TLS 1.0과 1.1은 오래되었고 안전하지 않습니다. 아주 오래된 기기에만 필요합니다.",
       "minTlsHelp": "이보다 낮은 버전만 지원하는 클라이언트는 연결할 수 없습니다.",
-      "quantumSafeHelp": "기록된 트래픽을 미래의 양자 컴퓨터로부터 보호합니다. 이를 지원하지 않는 클라이언트는 일반 키 교환을 사용합니다."
+      "quantumSafeHelp": "기록된 트래픽을 미래의 양자 컴퓨터로부터 보호합니다. 이를 지원하지 않는 클라이언트는 일반 키 교환을 사용합니다.",
+      "ciphersMissing": "프록시가 지원하는 암호를 하나 이상 선택하세요.",
+      "onlyTls13": "TLS 1.3에는 자체의 안전한 암호가 있으므로 선택할 것이 없습니다.",
+      "expressionNote": "목록에 표현식이 있어 텍스트로만 변경할 수 있습니다.",
+      "certificateNote": "인증서 유형에 맞는 암호를 선택하세요. 이름에 ECDSA가 있으면 ECDSA 인증서용이고, 나머지는 모두 RSA용입니다."
     },
     "description": "리스너가 제공하는 암호화 방식입니다. 제품군은 리스너 설정에서 선택합니다.",
     "confirmDelete": "암호화 제품군 ‘{{name}}’을(를) 삭제하시겠습니까?",
     "confirmDeleteUsed": "암호화 제품군 ‘{{name}}’을(를) 삭제하시겠습니까? 다음 리스너는 대신 기본 암호를 사용합니다: {{listeners}}",
-    "empty": "아직 암호화 제품군이 없습니다. 리스너는 기본 암호를 사용합니다.",
     "unused": "사용 안 함",
     "baselines": {
       "modern": {
@@ -2279,6 +2287,47 @@
       "custom": {
         "label": "사용자 지정",
         "help": "직접 구성한 목록입니다."
+      }
+    },
+    "quantumSafe": "양자 내성",
+    "default": {
+      "name": "기본값",
+      "help": "자체 스위트가 없는 리스너용"
+    },
+    "showCiphers": "암호: {{count}}",
+    "showExpression": "암호: 사용자 지정 표현식",
+    "ignored": "프록시가 지원하지 않아 무시됩니다:",
+    "tls13Note": "TLS 1.2 이하용입니다. TLS 1.3에는 자체의 안전한 암호가 있습니다.",
+    "rating": {
+      "strong": "강함",
+      "older": "일부 오래됨",
+      "weak": "안전하지 않음",
+      "unknown": "평가 없음"
+    },
+    "problems": {
+      "oldTls": "1.2보다 오래된 TLS 버전을 허용합니다",
+      "broken": "안전하지 않은 암호: {{count}}",
+      "noForwardSecrecy": "순방향 비밀성이 없는 암호: {{count}}",
+      "cbc": "오래된 CBC 모드의 암호: {{count}}",
+      "expression": "표현식이 어떤 암호를 나타내는지는 프록시가 결정합니다.",
+      "nothingSupported": "프록시가 이 암호 중 어느 것도 지원하지 않습니다."
+    },
+    "groups": {
+      "recommended": {
+        "label": "권장",
+        "help": "안전하며 현재의 모든 클라이언트가 지원합니다."
+      },
+      "cbc": {
+        "label": "오래된 모드(CBC)",
+        "help": "권장 암호를 지원하지 않는 클라이언트에만 사용하세요."
+      },
+      "noForwardSecrecy": {
+        "label": "순방향 비밀성 없음",
+        "help": "개인 키를 손에 넣은 사람은 이전에 기록된 트래픽도 복호화할 수 있습니다."
+      },
+      "broken": {
+        "label": "안전하지 않음",
+        "help": "매우 오래된 기기에만 사용하세요."
       }
     }
   },

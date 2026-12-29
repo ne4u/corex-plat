@@ -177,6 +177,7 @@ describe('a redirect', () => {
     const form = await open('Add Redirect')
     await userEvent.type(form.getByRole('textbox', { name: 'Path' }), '/checkout')
     await userEvent.click(form.getByRole('button', { name: 'Show a page' }))
+    expect(form.getByRole('option', { name: '503 Service Unavailable – {{message}} {{client_ip}}' })).toBeInTheDocument()
     await userEvent.type(form.getByLabelText('Text for message'), 'Back at 6 & later')
     expect(form.queryByLabelText('Text for client_ip')).not.toBeInTheDocument()
     await userEvent.click(form.getByRole('button', { name: 'Save' }))

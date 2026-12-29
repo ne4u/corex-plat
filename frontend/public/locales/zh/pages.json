@@ -722,10 +722,7 @@
     "title": "自定义响应页面",
     "addPage": "添加响应页面",
     "tableHeaders": {
-      "code": "状态码",
-      "contentType": "内容类型",
-      "listeners": "监听器",
-      "usedBy": "使用方"
+      "listeners": "监听器"
     },
     "modal": {
       "editTitle": "编辑响应页面",
@@ -733,14 +730,15 @@
       "code": "HTTP 状态码",
       "contentType": "内容类型",
       "bodyPlaceholder": "<html><body><h1>访问被拒绝</h1></body></html>",
-      "codeHelp": "返回此状态码的响应会显示该页面。",
+      "codeHelp": "例如，用于被阻止的请求（403）、超出限制（429）或无法访问的服务器（502–504）。您的应用程序自己的错误页面保持不变。",
       "codeInvalid": "请输入 200 到 599 之间的状态码。",
       "contentTypeMissing": "请输入内容类型。",
       "listenersMissing": "请至少选择一个监听器。",
       "contentMissing": "请输入内容。",
-      "listenersHelp": "如果多个页面使用同一状态码，监听器显示最早创建的那个。",
+      "listenersHelp": "针对特定监听器的页面优先于针对所有监听器的页面。如果有多个，则显示最新的。",
       "noListeners": "暂无监听器。",
-      "content": "内容"
+      "content": "内容",
+      "otherCode": "其他代码"
     },
     "confirmDelete": "删除响应页面 {{name}}？",
     "noPages": "暂无自定义响应页面。",
@@ -774,8 +772,16 @@
     },
     "description": "请求被拦截或失败时访问者看到的页面，用来代替代理的默认页面。",
     "stillUsed": "仍在使用：{{names}}。请先在这些位置选择其他页面。",
-    "replaced": "永远不会显示：{{name}} 创建更早，且覆盖相同的监听器。",
-    "previewNote": "使用示例值显示。"
+    "replaced": "从不显示。访问者看到的是“{{name}}”。",
+    "previewNote": "使用示例值显示。",
+    "shown": {
+      "all": "在所有监听器上显示",
+      "allExcept": "在除 {{names}} 之外的所有监听器上显示",
+      "on": "在 {{names}} 上显示",
+      "onlyRules": "仅由规则显示"
+    },
+    "usedByRules": "使用此页面的规则：{{names}}",
+    "replacedOn": "在 {{listeners}} 上不显示。访问者在那里看到的是“{{name}}”。"
   },
   "globalOptions": {
     "title": "全局选项",
@@ -2234,30 +2240,32 @@
     "addCipherSuite": "添加密码套件",
     "tableHeaders": {
       "name": "名称",
-      "baseline": "基线",
-      "minTls": "最低TLS",
-      "quantumSafe": "量子安全",
-      "usedBy": "使用方"
+      "usedBy": "使用方",
+      "security": "安全性",
+      "versions": "TLS 版本"
     },
     "modal": {
       "editTitle": "编辑密码套件",
       "addTitle": "添加密码套件",
       "name": "名称",
-      "baseline": "基线",
-      "minTls": "最低TLS",
-      "ciphers": "密码",
+      "baseline": "TLS 1.2 及更早版本的加密算法",
+      "minTls": "最早的 TLS 版本",
+      "ciphers": "以文本形式（ssl_ciphers）",
       "ciphersHint": "用于 TLS ≤ 1.2 的冒号分隔 OpenSSL cipher-list 条目。此构建无法配置 TLS 1.3 套件以及 IANA/GnuTLS 的 TLS_* 名称，并会拒绝它们。",
       "ciphersInvalid": "请使用冒号分隔的 OpenSSL TLS 1.2 或更低版本 cipher-list 语法。不接受 TLS_*/IANA/GnuTLS 名称、空白、空条目、引号、分号和花括号。",
       "quantumSafe": "量子安全",
       "nameMissing": "请输入名称。",
       "oldTls": "TLS 1.0 和 1.1 已过时且不安全。只有非常旧的设备才需要它们。",
       "minTlsHelp": "仅支持更旧版本的客户端将无法连接。",
-      "quantumSafeHelp": "保护被录制的流量免受未来量子计算机的破解。不支持该功能的客户端使用常规密钥交换。"
+      "quantumSafeHelp": "保护被录制的流量免受未来量子计算机的破解。不支持该功能的客户端使用常规密钥交换。",
+      "ciphersMissing": "请至少选择一个代理支持的加密算法。",
+      "onlyTls13": "TLS 1.3 有自己的安全加密算法，因此无需选择。",
+      "expressionNote": "列表包含表达式，因此只能以文本形式修改。",
+      "certificateNote": "请根据证书类型选择加密算法：名称中带 ECDSA 的用于 ECDSA 证书，其他的都用于 RSA。"
     },
     "description": "监听器提供的加密方式。在监听器设置中选择套件。",
     "confirmDelete": "删除密码套件“{{name}}”？",
     "confirmDeleteUsed": "删除密码套件“{{name}}”？以下监听器将改用默认密码：{{listeners}}",
-    "empty": "暂无密码套件。监听器使用默认密码。",
     "unused": "未使用",
     "baselines": {
       "modern": {
@@ -2279,6 +2287,47 @@
       "custom": {
         "label": "自定义",
         "help": "你自己的列表。"
+      }
+    },
+    "quantumSafe": "抗量子",
+    "default": {
+      "name": "默认",
+      "help": "用于没有自己套件的监听器"
+    },
+    "showCiphers": "加密算法：{{count}}",
+    "showExpression": "加密算法：自定义表达式",
+    "ignored": "代理不支持以下算法，因此会忽略：",
+    "tls13Note": "这些用于 TLS 1.2 及更早版本。TLS 1.3 有自己的安全加密算法。",
+    "rating": {
+      "strong": "强",
+      "older": "部分过时",
+      "weak": "不安全",
+      "unknown": "未评估"
+    },
+    "problems": {
+      "oldTls": "允许早于 1.2 的 TLS 版本",
+      "broken": "不安全的加密算法：{{count}}",
+      "noForwardSecrecy": "没有前向保密的加密算法：{{count}}",
+      "cbc": "使用旧式 CBC 模式的加密算法：{{count}}",
+      "expression": "表达式代表哪些加密算法由代理决定。",
+      "nothingSupported": "代理不支持其中任何加密算法。"
+    },
+    "groups": {
+      "recommended": {
+        "label": "推荐",
+        "help": "安全，且所有当前的客户端都支持。"
+      },
+      "cbc": {
+        "label": "旧式模式（CBC）",
+        "help": "仅用于不支持推荐算法的客户端。"
+      },
+      "noForwardSecrecy": {
+        "label": "没有前向保密",
+        "help": "获得私钥的人也能解密以前记录的流量。"
+      },
+      "broken": {
+        "label": "不安全",
+        "help": "仅用于非常旧的设备。"
       }
     }
   },

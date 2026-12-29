@@ -2,6 +2,7 @@ import { useCallback, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { isHttp } from '../../lib/apiArmor'
+import { pageLabels } from '../../lib/responsePages'
 import { ACTION_GROUPS, actionKey, hasLogSwitch, readsResponse, RulesData, SecurityRule, SKIP_ALL } from '../../lib/securityRules'
 import { securityRules } from '../../services/api'
 import { Field, MoreOptions } from '../businessLogic/fields'
@@ -60,6 +61,7 @@ export default function RuleDialog({ data, rule, isNew, suggestedName = '', onSa
   const group = ACTION_GROUPS.find(({ actions }) => (actions as readonly string[]).includes(action))?.id ?? 'pass'
   const hasStatus = action === 'block' || action === 'custom_response'
   const pages = data.pages ?? []
+  const labels = pageLabels(pages)
   const effect = t(`pages:securityRules.effects.${effectKey(action, response)}`)
 
   // Whether an expression can work also depends on the action.
@@ -175,7 +177,7 @@ export default function RuleDialog({ data, rule, isNew, suggestedName = '', onSa
                 <Field label={t('pages:securityRules.modal.customResponsePage')} htmlFor={`${id}-page`}>
                   <select id={`${id}-page`} className="input" value={pageId ?? ''} onChange={(e) => choosePage(e.target.value ? Number(e.target.value) : null)}>
                     <option value="">{t('pages:securityRules.modal.selectPage')}</option>
-                    {pages.map((page) => <option key={page.id} value={page.id}>{page.code} · {page.content_type} · #{page.id}</option>)}
+                    {pages.map((page) => <option key={page.id} value={page.id}>{labels.get(page.id)}</option>)}
                   </select>
                 </Field>
                 {pages.length === 0 && (

@@ -722,10 +722,7 @@
     "title": "Páginas de respuesta personalizadas",
     "addPage": "Añadir página de respuesta",
     "tableHeaders": {
-      "code": "Código",
-      "contentType": "Content-Type",
-      "listeners": "Listeners",
-      "usedBy": "Usado por"
+      "listeners": "Listeners"
     },
     "modal": {
       "editTitle": "Editar página de respuesta",
@@ -733,14 +730,15 @@
       "code": "Código de estado HTTP",
       "contentType": "Content-Type",
       "bodyPlaceholder": "<html><body><h1>Acceso denegado</h1></body></html>",
-      "codeHelp": "La página se muestra para las respuestas con este código.",
+      "codeHelp": "Por ejemplo, para solicitudes bloqueadas (403), límites superados (429) o servidores inaccesibles (502–504). Las páginas de error de su aplicación no cambian.",
       "codeInvalid": "Introduzca un código de estado entre 200 y 599.",
       "contentTypeMissing": "Introduzca un tipo de contenido.",
       "listenersMissing": "Elija al menos un listener.",
       "contentMissing": "Introduzca el contenido.",
-      "listenersHelp": "Si varias páginas tienen el mismo código, un listener muestra la más antigua.",
+      "listenersHelp": "Una página para determinados listeners tiene prioridad sobre una para todos. Si hay varias, se muestra la más reciente.",
       "noListeners": "Aún no hay listeners.",
-      "content": "Contenido"
+      "content": "Contenido",
+      "otherCode": "Otro código"
     },
     "confirmDelete": "¿Eliminar la página de respuesta {{name}}?",
     "noPages": "Aún no hay páginas de respuesta personalizadas.",
@@ -774,8 +772,16 @@
     },
     "description": "Lo que ven los visitantes cuando una solicitud se bloquea o falla, en lugar de la página predeterminada del proxy.",
     "stillUsed": "Aún la usan: {{names}}. Elija allí otra página primero.",
-    "replaced": "Nunca se muestra: {{name}} es más antigua y abarca los mismos listeners.",
-    "previewNote": "Se muestra con valores de ejemplo."
+    "replaced": "Nunca se muestra. Los visitantes ven «{{name}}» en su lugar.",
+    "previewNote": "Se muestra con valores de ejemplo.",
+    "shown": {
+      "all": "Se muestra en todos los listeners",
+      "allExcept": "Se muestra en todos los listeners excepto {{names}}",
+      "on": "Se muestra en {{names}}",
+      "onlyRules": "Solo la muestran las reglas"
+    },
+    "usedByRules": "Usada por las reglas: {{names}}",
+    "replacedOn": "No se muestra en {{listeners}}. Allí los visitantes ven «{{name}}»."
   },
   "globalOptions": {
     "title": "Opciones globales",
@@ -2234,30 +2240,32 @@
     "addCipherSuite": "Añadir conjunto de cifrado",
     "tableHeaders": {
       "name": "Nombre",
-      "baseline": "Línea base",
-      "minTls": "TLS mínimo",
-      "quantumSafe": "Seguro cuántico",
-      "usedBy": "Usado por"
+      "usedBy": "Usado por",
+      "security": "Seguridad",
+      "versions": "Versiones de TLS"
     },
     "modal": {
       "editTitle": "Editar conjunto de cifrado",
       "addTitle": "Añadir conjunto de cifrado",
       "name": "Nombre",
-      "baseline": "Línea base",
-      "minTls": "TLS mínimo",
-      "ciphers": "Cifrados",
+      "baseline": "Cifrados para TLS 1.2 y versiones anteriores",
+      "minTls": "Versión de TLS más antigua",
+      "ciphers": "Como texto (ssl_ciphers)",
       "ciphersHint": "Entradas de cipher-list de OpenSSL separadas por dos puntos para TLS ≤ 1.2. Las suites TLS 1.3 y los nombres IANA/GnuTLS TLS_* no son configurables en esta compilación y se rechazan.",
       "ciphersInvalid": "Use la sintaxis de cipher-list de OpenSSL para TLS 1.2 o inferior, separada por dos puntos. No se aceptan nombres TLS_*/IANA/GnuTLS, espacios, entradas vacías, comillas, punto y coma ni llaves.",
       "quantumSafe": "Seguro cuántico",
       "nameMissing": "Introduzca un nombre.",
       "oldTls": "TLS 1.0 y 1.1 están obsoletos y no son seguros. Solo los necesitan dispositivos muy antiguos.",
       "minTlsHelp": "Los clientes que solo admiten versiones anteriores no pueden conectarse.",
-      "quantumSafeHelp": "Protege el tráfico grabado frente a futuros ordenadores cuánticos. Los clientes que no lo admiten usan el intercambio de claves habitual."
+      "quantumSafeHelp": "Protege el tráfico grabado frente a futuros ordenadores cuánticos. Los clientes que no lo admiten usan el intercambio de claves habitual.",
+      "ciphersMissing": "Elija al menos un cifrado que el proxy admita.",
+      "onlyTls13": "TLS 1.3 tiene sus propios cifrados seguros, así que no hay nada que elegir.",
+      "expressionNote": "La lista contiene una expresión, por lo que solo se puede cambiar como texto.",
+      "certificateNote": "Elija cifrados según el tipo de sus certificados: los nombres con ECDSA son para certificados ECDSA; todos los demás, para RSA."
     },
     "description": "El cifrado que ofrece un listener. La suite se elige en los ajustes del listener.",
     "confirmDelete": "¿Eliminar el conjunto de cifrado «{{name}}»?",
     "confirmDeleteUsed": "¿Eliminar el conjunto de cifrado «{{name}}»? Estos listeners usarán en su lugar los cifrados predeterminados: {{listeners}}",
-    "empty": "Aún no hay conjuntos de cifrado. Los listeners usan los cifrados predeterminados.",
     "unused": "Sin usar",
     "baselines": {
       "modern": {
@@ -2279,6 +2287,47 @@
       "custom": {
         "label": "Personalizado",
         "help": "Su propia lista."
+      }
+    },
+    "quantumSafe": "Poscuántico",
+    "default": {
+      "name": "Predeterminado",
+      "help": "Para los listeners sin un conjunto propio"
+    },
+    "showCiphers": "Cifrados: {{count}}",
+    "showExpression": "Cifrados: expresión propia",
+    "ignored": "Se ignoran porque el proxy no los admite:",
+    "tls13Note": "Son para TLS 1.2 y versiones anteriores. TLS 1.3 tiene sus propios cifrados seguros.",
+    "rating": {
+      "strong": "Fuerte",
+      "older": "Parcialmente obsoleto",
+      "weak": "Inseguro",
+      "unknown": "Sin valorar"
+    },
+    "problems": {
+      "oldTls": "Permite versiones de TLS anteriores a la 1.2",
+      "broken": "Cifrados inseguros: {{count}}",
+      "noForwardSecrecy": "Cifrados sin secreto perfecto hacia adelante: {{count}}",
+      "cbc": "Cifrados con el modo CBC, más antiguo: {{count}}",
+      "expression": "El proxy decide qué cifrados representa la expresión.",
+      "nothingSupported": "El proxy no admite ninguno de estos cifrados."
+    },
+    "groups": {
+      "recommended": {
+        "label": "Recomendados",
+        "help": "Seguros y compatibles con todos los clientes actuales."
+      },
+      "cbc": {
+        "label": "Modo más antiguo (CBC)",
+        "help": "Solo para clientes que no admiten los recomendados."
+      },
+      "noForwardSecrecy": {
+        "label": "Sin secreto perfecto hacia adelante",
+        "help": "Quien consiga la clave privada también podrá descifrar el tráfico grabado con anterioridad."
+      },
+      "broken": {
+        "label": "Inseguros",
+        "help": "Solo para dispositivos muy antiguos."
       }
     }
   },

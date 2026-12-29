@@ -207,10 +207,10 @@ export interface ChoiceOption<V extends string> {
 }
 
 export function ChoiceGroup<V extends string>({
-  name, value, options, onChange,
-}: { name: string; value: V; options: ChoiceOption<V>[]; onChange: (value: V) => void }) {
+  name, value, options, onChange, 'aria-labelledby': labelledBy,
+}: { name: string; value: V; options: ChoiceOption<V>[]; onChange: (value: V) => void; 'aria-labelledby'?: string }) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup">
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-labelledby={labelledBy}>
       {options.map((opt) => (
         <label
           key={opt.value}

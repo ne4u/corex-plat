@@ -23,6 +23,7 @@ export interface ResponsePage {
   id: number
   code: number
   content_type: string
+  content?: string
   listener_ids?: number[] | null
 }
 

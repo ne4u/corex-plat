@@ -5,6 +5,7 @@ import {
   CODES, describeRedirect, isPermanent, listenerIds, Match, nameFor, opensToAnyHost, pageParameters, readPath, Redirect,
   ResponsePage, sentCode, toPattern, tryRedirect, unknownVariables, Visit,
 } from '../../lib/redirects'
+import { pageLabels } from '../../lib/responsePages'
 import { Field } from '../businessLogic/fields'
 import { Warning } from '../pageProtect/layout'
 import { SegmentedControl } from '../ui'
@@ -40,6 +41,7 @@ export default function RedirectDialog({ rule, isNew, listeners, pages, taken, o
 
   const showsPage = pageId !== null
   const page = pages.find((p) => p.id === pageId)
+  const labels = pageLabels(pages)
   // Also what the rule fills in already, if the page does not say so any more.
   const parameters = [...new Set([...pageParameters(page), ...Object.keys(values)])]
 
@@ -152,7 +154,7 @@ export default function RedirectDialog({ rule, isNew, listeners, pages, taken, o
               <Field label={t('pages:redirects.modal.responsePage')} htmlFor={`${id}-page`} hint={t('pages:redirects.modal.responsePageHelp')}>
                 <select id={`${id}-page`} className="input" value={pageId} onChange={(e) => setPageId(Number(e.target.value))}>
                   {!page && <option value={pageId}>—</option>}
-                  {pages.map((p) => <option key={p.id} value={p.id}>{t('pages:redirects.modal.pageOption', { code: p.code, type: p.content_type, id: p.id })}</option>)}
+                  {pages.map((p) => <option key={p.id} value={p.id}>{labels.get(p.id)}</option>)}
                 </select>
               </Field>
             )}
