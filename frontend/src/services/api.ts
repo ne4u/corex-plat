@@ -1054,6 +1054,8 @@ export const mcp = {
     update: (id: number, data: Record<string, unknown>) => api.put(`/mcp/servers/${id}`, data),
     delete: (id: number) => api.delete(`/mcp/servers/${id}`),
     test: (id: number) => api.post(`/mcp/servers/${id}/test`),
+    /** Tries what is in the form, saved or not. */
+    testDraft: (data: Record<string, unknown>) => api.post('/mcp/servers/test', data),
     refreshCatalog: (id: number) => api.post(`/mcp/servers/${id}/catalog/refresh`),
     replicas: {
       list: (serverId: number) => api.get(`/mcp/servers/${serverId}/replicas`),
@@ -1080,8 +1082,9 @@ export const mcp = {
     create: (data: Record<string, unknown>) => api.post('/mcp/policies', data),
     update: (id: number, data: Record<string, unknown>) => api.put(`/mcp/policies/${id}`, data),
     delete: (id: number) => api.delete(`/mcp/policies/${id}`),
+    reorder: (orderedIds: number[]) => api.put('/mcp/policies/reorder', { ordered_ids: orderedIds }),
     validate: (expression: string) => api.post('/mcp/policies/validate', { expression }),
-    builderMetadata: () => api.get('/mcp/policies/builder-metadata'),
+    builderMetadata: (teamId?: number) => api.get('/mcp/policies/builder-metadata', { params: { team_id: teamId } }),
   },
   dlpRules: {
     list: () => api.get('/mcp/dlp-rules'),
@@ -1106,9 +1109,7 @@ export const mcp = {
       create: (skillId: number, data: Record<string, unknown>) =>
         api.post(`/mcp/skills/${skillId}/versions`, data),
     },
-    publish: (id: number) => api.post(`/mcp/skills/${id}/publish`),
-    rollback: (id: number, version: number) =>
-      api.post(`/mcp/skills/${id}/rollback`, null, { params: { version } }),
+    publish: (id: number, version: number) => api.post(`/mcp/skills/${id}/publish`, null, { params: { version } }),
     export: (id: number) => api.post(`/mcp/skills/${id}/export`, null, { responseType: 'blob' }),
   },
   metrics: {
@@ -1118,28 +1119,18 @@ export const mcp = {
   marketplace: {
     search: (q: string, manager: string = 'npm', limit: number = 20) =>
       api.get('/mcp/marketplace/search', { params: { q, manager, limit } }),
-    packageDetails: (manager: string, name: string) =>
-      api.get('/mcp/marketplace/packages', { params: { manager, name } }),
     install: (data: Record<string, unknown>) => api.post('/mcp/marketplace/install', data),
-    uninstall: (serverId: number) => api.post('/mcp/marketplace/uninstall', { server_id: serverId }),
     discoverEnvVars: (packageManager: string, packageName: string) =>
       api.post('/mcp/marketplace/discover-env-vars', { package_manager: packageManager, package_name: packageName }),
   },
-  installations: {
-    list: (serverId: number) => api.get(`/mcp/installations/${serverId}`),
-  },
   oauth: {
-    discover: (serverId: number, url: string, transportType: string = 'streamable_http') =>
-      api.post(`/mcp/servers/${serverId}/oauth/discover`, { url, transport_type: transportType }),
-    configure: (serverId: number, data: Record<string, unknown>) =>
-      api.post(`/mcp/servers/${serverId}/oauth/configure`, data),
-    status: (serverId: number) => api.get(`/mcp/servers/${serverId}/oauth/status`),
-    authorize: (serverId: number) => api.post(`/mcp/servers/${serverId}/oauth/authorize`),
     disable: (serverId: number) => api.post(`/mcp/servers/${serverId}/oauth/disable`),
   },
   events: {
-    list: (params: { from?: string; to?: string; action?: string; method?: string; identity_id?: number; server_id?: number; limit?: number; offset?: number }) =>
-      api.get('/mcp/events', { params }),
+    list: (params: {
+      from?: string; to?: string; action?: string; method?: string; identity_id?: number; server_id?: number
+      search?: string; blocked?: boolean; limit?: number; offset?: number
+    }) => api.get('/mcp/events', { params }),
   },
   sessions: {
     list: (params?: { identity_id?: number }) =>
@@ -1156,16 +1147,13 @@ export const mcp = {
   alerts: {
     getConfig: () => api.get('/mcp/alerts/config'),
     updateConfig: (data: Record<string, unknown>) => api.put('/mcp/alerts/config', data),
-    history: (params?: { limit?: number }) => api.get('/mcp/alerts/history', { params }),
+    test: (webhookUrl?: string) => api.post('/mcp/alerts/test', { webhook_url: webhookUrl }),
   },
   catalog: {
     get: (serverId: number) => api.get(`/mcp/servers/${serverId}/catalog`),
   },
   gateway: {
     status: () => api.get('/mcp/gateway/status'),
-  },
-  health: {
-    get: (serverId: number) => api.get(`/mcp/servers/${serverId}/health`),
   },
 }
 
