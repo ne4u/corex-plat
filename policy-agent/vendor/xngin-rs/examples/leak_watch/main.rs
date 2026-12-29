@@ -4,8 +4,9 @@
 //! blocker of held responses.
 //!
 //!   leak_watch --listen unix:/run/leak_watch.sock --pm-file phrases.txt \
-//!              [--pm-icase] [--events PATH|-] [--max-decoded N] \
-//!              [--metrics-listen IP:PORT] [--threads N] [--tap-max N] \
+//!              [--pm-icase] [--events PATH|unix:PATH|-] \
+//!              [--max-decoded N] [--metrics-listen IP:PORT] \
+//!              [--threads N] [--tap-max N] \
 //!              [--action log|deny] [--deny-status N] [--max-streams N] \
 //!              [--context BYTES]
 //!   leak_watch --listen ADDR --re-file regexes.txt [--re-icase] \
@@ -13,8 +14,12 @@
 //!   leak_watch --check-config [the flags of a start]
 //!
 //! Defaults: see `usage`. A bad command line or list exits with status
-//! 2; failing to open --events, bind --metrics-listen, start the
+//! 2; failing to open an --events file, bind --metrics-listen, start the
 //! runtime or listen, with 1.
+//! --events unix:PATH sends the events to the unix stream socket at
+//! PATH (absolute) instead of a file. It need not be there at the
+//! start: the writer goes on trying to connect while events wait in the
+//! queue.
 //! --check-config loads the list and checks --events as a start would,
 //! with the same exit statuses, prints one line to stdout and exits 0
 //! (see `check_config`).
@@ -23,9 +28,10 @@
 //! signal), exit 1 with one warning line: it counts the events
 //! possibly lost when there are any, and only says the writer did not
 //! finish in time when there are none.
-//! SIGHUP: reopen --events (after a rotation renamed it) and reload the
-//! list from its file (see `watch::Reloader`): a list that fails to load
-//! leaves the old one running. All three are handled from the start,
+//! SIGHUP: reopen an --events file (after a rotation renamed it; a
+//! socket stays connected) and reload the list from its file (see
+//! `watch::Reloader`): a list that fails to load leaves the old one
+//! running. All three are handled from the start,
 //! before the lists load.
 //!
 //! nginx sends response bodies to the agent with `xngin_response
@@ -67,6 +73,8 @@
 //! `metrics.rs`). Off by default; no auth, so bind it to localhost.
 //! It runs on a thread of its own, not on the agent's runtime.
 
+#[macro_use]
+#[path = "../common/event_log.rs"]
 mod events;
 mod metrics;
 mod phrases;
@@ -87,17 +95,9 @@ use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::Notify;
 use xngin_rs::{Server, ServerStats};
 
+use events::Address;
 use phrases::{ListKind, ListOpts};
 use watch::{Action, CountersHandle, ListHandle, Reload, Reloader, Watch};
-
-/// `eprintln!` that ignores a failed write: with stderr gone (a closed
-/// pipe) a diagnostic is lost, but the event writer and list reload
-/// threads keep running instead of panicking.
-macro_rules! say {
-    ($($t:tt)*) => {{
-        let _ = writeln!(std::io::stderr(), $($t)*);
-    }};
-}
 
 /// Default --max-decoded: 256 KiB of decoded body per response (the
 /// README says how to size it).
@@ -282,7 +282,7 @@ fn usage() -> ! {
     say!(
         "usage: leak_watch --listen ADDR (--pm-file FILE [--pm-icase] |\n\
          \x20                 --re-file FILE [--re-icase] [--re-window {}])\n\
-         \x20      [--events PATH|-] [--max-decoded {}]\n\
+         \x20      [--events PATH|unix:PATH|-] [--max-decoded {}]\n\
          \x20      [--metrics-listen IP:PORT] [--threads {}] [--tap-max N]\n\
          \x20      [--action log|deny] [--deny-status {}] [--max-streams {}]\n\
          \x20      [--context {}] [--check-config]",
@@ -308,7 +308,7 @@ struct Opts {
     pm_file: Option<String>,
     re_file: Option<String>,
     lists: ListOpts,
-    events: String,
+    events: Address,
     max_decoded: usize,
     metrics_listen: Option<SocketAddr>,
     threads: usize,
@@ -323,7 +323,7 @@ fn parse_args(args: &[String]) -> Opts {
     let (mut listen, mut pm_file, mut re_file, mut re_window) = (None, None, None, None);
     let (mut pm_icase, mut re_icase) = (false, false);
     let mut check_config = false;
-    let mut events = "-".to_string();
+    let mut events = Address::Stdout;
     let (mut max_decoded, mut threads) = (DEFAULT_MAX_DECODED, DEFAULT_THREADS);
     let (mut tap_max, mut metrics_listen) = (None, None);
     let (mut max_streams, mut action, mut deny_status) = (None, None, None);
@@ -339,7 +339,10 @@ fn parse_args(args: &[String]) -> Opts {
             "--pm-file" => pm_file = Some(val()),
             "--re-file" => re_file = Some(val()),
             "--re-window" => re_window = Some(parsed(flag, &val())),
-            "--events" => events = val(),
+            "--events" => {
+                events =
+                    events::address(&val()).unwrap_or_else(|e| die(&format!("bad --events: {e}")));
+            }
             "--max-decoded" => max_decoded = parsed(flag, &val()),
             // an IP literal and a port only: no DNS, no unix socket
             "--metrics-listen" => metrics_listen = Some(parsed(flag, &val())),
@@ -408,9 +411,12 @@ fn parse_args(args: &[String]) -> Opts {
 /// --check-config: the checks of a start that need no runtime, with
 /// its exit statuses, then exit 0 with one line on stdout. Installs no
 /// signal handler and creates nothing: the list is loaded and compiled
-/// (exit 2 on an error), and --events (unless `-`) is checked by
+/// (exit 2 on an error), and an --events file is checked by
 /// [`check_events`] (exit 1 on an error), which opens an existing path
-/// for appending and closes it, except a FIFO, never opened. The listen
+/// for appending and closes it, except a FIFO, never opened. Of an
+/// events socket only the address is checked, by the parse: a start
+/// needs no receiver there, and a connection would be one more for it
+/// to handle. The listen
 /// address is not looked at: the SDK has no parser to check its syntax
 /// with, and binding it, even to test it, would disturb a running
 /// agent's socket; --metrics-listen likewise (a running agent holds the
@@ -419,12 +425,14 @@ fn parse_args(args: &[String]) -> Opts {
 fn check_config(o: &Opts) -> ! {
     let (m, _) = phrases::load(o.pm_file.as_deref(), o.re_file.as_deref(), &o.lists)
         .unwrap_or_else(|e| die(&e));
-    let fifo = o.events != "-"
-        && check_events(&o.events).unwrap_or_else(|e| fail(&format!("{}: {e}", o.events)));
-    let events = if fifo {
-        "; events: a FIFO, a start waits for a reader"
-    } else {
-        ""
+    let events = match &o.events {
+        Address::Stdout => "",
+        Address::Unix(_) => "; events: a unix socket, not connected to",
+        Address::File(path) => match check_events(path) {
+            Ok(true) => "; events: a FIFO, a start waits for a reader",
+            Ok(false) => "",
+            Err(e) => fail(&format!("{}: {e}", events::shown(path))),
+        },
     };
     let searcher = match (m.list_kind(), m.is_packed()) {
         (ListKind::Pm, true) => ", packed searcher",
