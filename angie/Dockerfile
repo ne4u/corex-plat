@@ -26,7 +26,7 @@ ARG AWSLC_TAG=v1.58.0
 # Same commit as policy-agent/vendor/xngin-rs (see UPSTREAM.md there).
 ARG XNGIN_REF=6490d14ff22872f0b90574897dda9bfe7dfa9a03
 # The directives that backend/app/services/angie.py writes depend on this one.
-ARG RECODE_REF=71e6f3f8ff18c11492de2a4b4b015f8aa493d488
+ARG RECODE_REF=672ceb76d2124df4cece8d83da336f3d458fa378
 
 # ----------------------------------------------------------------- AWS-LC --
 FROM golang:1.27-trixie AS awslc
