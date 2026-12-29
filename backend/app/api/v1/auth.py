@@ -63,6 +63,7 @@ router = APIRouter()
 
 @router.post("/auth/token", response_model=LoginResponse)
 def login(
+    request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
     totp_code: str | None = Form(None),
     db: Session = Depends(get_db),
@@ -72,6 +73,8 @@ def login(
         user = authenticate_user(db, form_data.username, form_data.password, totp_code)
     except ValueError as e:
         raise HTTPException(status_code=401, detail=str(e))
+    # For the audit log. Not what a failed sign-in had as the name: that can be a password.
+    request.state.signed_in = user.username
     return create_token_for_user(user, db)
 
 

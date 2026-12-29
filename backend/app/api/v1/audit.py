@@ -26,7 +26,9 @@ def list_audit_events_endpoint(
     ip_address: str | None = Query(None),
     from_date: str | None = Query(None, alias="from"),
     to_date: str | None = Query(None, alias="to"),
-    has_snapshot: bool | None = Query(None),
+    has_snapshot: bool | None = Query(None, description="Only changes that are applied (true) or pending (false)."),
+    failed: bool | None = Query(None, description="Only requests that failed (true) or succeeded (false)."),
+    exact: bool = Query(False, description="Filters have to match the whole value, not a part of it."),
     db: Session = Depends(get_db),
     user=Depends(require_admin),
     _=Depends(rate_limit),
@@ -41,6 +43,8 @@ def list_audit_events_endpoint(
         from_date=from_date,
         to_date=to_date,
         has_snapshot=has_snapshot,
+        failed=failed,
+        exact=exact,
     )
 
 
@@ -52,7 +56,9 @@ def export_audit_events_endpoint(
     action: str | None = Query(None),
     resource: str | None = Query(None),
     ip_address: str | None = Query(None),
-    has_snapshot: bool | None = Query(None),
+    has_snapshot: bool | None = Query(None, description="Only changes that are applied (true) or pending (false)."),
+    failed: bool | None = Query(None, description="Only requests that failed (true) or succeeded (false)."),
+    exact: bool = Query(False, description="Filters have to match the whole value, not a part of it."),
     db: Session = Depends(get_db),
     user=Depends(require_admin),
     _=Depends(rate_limit),
@@ -66,6 +72,8 @@ def export_audit_events_endpoint(
         from_date=from_date,
         to_date=to_date,
         has_snapshot=has_snapshot,
+        failed=failed,
+        exact=exact,
     )
     return Response(
         content=csv_data,

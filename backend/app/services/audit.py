@@ -100,6 +100,17 @@ _SPECIAL_CASES = [
     # Settings
     (r"^/settings/geoip/download$", "POST", "download_geoip", "setting", None),
     (r"^/settings/maxmind/license-key$", "PUT", "set_maxmind_license_key", "setting", None),
+    (r"^/settings/([\w.-]+)$", "PUT", "update_setting", "setting", 1),
+    # The next ones have an ID that is not a number
+    (r"^/captcha/keys/([^/]+)/config$", "PUT", "update_captcha_key", "captcha_key", 1),
+    (r"^/captcha/keys/([^/]+)$", "DELETE", "delete_captcha_key", "captcha_key", 1),
+    (r"^/captcha/keys/([^/]+)/rotate-secret$", "POST", "rotate_captcha_secret", "captcha_key", 1),
+    (r"^/captcha/keys/([^/]+)/use$", "POST", "use_captcha_key", "captcha_key", 1),
+    (r"^/haproxy/tables/([^/]+)$", "DELETE", "clear_table", "table", 1),
+    (r"^/haproxy/tables/([^/]+)/entries/.+$", "DELETE", "delete_table_entry", "table", 1),
+    (r"^/valkey/keys/(.+)$", "DELETE", "delete_valkey_key", "valkey_key", 1),
+    (r"^/mcp/sessions/([^/]+)$", "DELETE", "delete_mcp_session", "mcp_session", 1),
+    (r"^/system/services/([^/]+)/restart$", "POST", "restart_service", "service", 1),
     # HAProxy global options
     (r"^/haproxy/global-options$", "PUT", "update_global_options", "haproxy", None),
     # API Armor
@@ -200,6 +211,14 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/resp-transforms/preview$"),
     ("POST", r"^/mcp/policies/validate$"),
     ("POST", r"^/mcp/validate-regex$"),
+    ("POST", r"^/mcp/servers/test$"),
+    ("POST", r"^/agents/policies/validate$"),
+    ("POST", r"^/rate-limits/validate$"),
+    ("POST", r"^/waf/exceptions/preview$"),
+    ("POST", r"^/api-armor/auth-policies/oidc-discover$"),
+    ("POST", r"^/crowdsec/test(-cti)?$"),
+    ("POST", r"^/dns/accounts/\d+/test$"),
+    ("POST", r"^/ai/(me/)?credentials/\d+/test$"),
     # --- Cache flush (operational, no config change) ---
     ("POST", r"^/cache/\d+/clear$"),
     ("POST", r"^/cache/clear-all$"),
@@ -333,7 +352,20 @@ _SINGULAR_OVERRIDES = {
     "guardrails": "mcp_guardrail",
     "skills": "mcp_skill",
     "teams": "team",
+    # Not plurals
+    "crs": "crs",
+    "dns": "dns",
 }
+
+# Last part of a path that says what is done with the part before it, and is no
+# resource itself: POST /tasks/7/cancel cancels a task, it does not create a "cancel".
+_ACTION_SEGMENTS = {
+    "ack", "analyze", "analyze-all", "approve", "authorize", "cancel", "check", "check-all", "clear", "clear-all",
+    "configure", "consolidate", "decide", "deny", "disable", "discover", "download", "enable", "export", "ignore",
+    "import", "ingest", "install", "learn", "preview", "purge", "reanalyze", "refresh", "regenerate", "reorder",
+    "reset", "restart", "restore", "review", "revoke", "rollback", "rotate", "start", "stop", "sync", "test",
+    "uninstall", "validate",
+}  # fmt: skip
 
 _VERB_MAP = {
     "POST": "create",
@@ -348,13 +380,18 @@ def _singularize(segment: str) -> str:
     if segment in _SINGULAR_OVERRIDES:
         return _SINGULAR_OVERRIDES[segment]
     # Generic rules
+    segment = segment.replace("-", "_")
     if segment.endswith("ies"):
         return segment[:-3] + "y"
-    if segment.endswith("es") and not segment.endswith("ses"):
+    if segment.endswith(("sses", "shes", "xes")):
         return segment[:-2]
     if segment.endswith("s") and not segment.endswith("ss"):
         return segment[:-1]
     return segment
+
+
+def _pluralize(name: str) -> str:
+    return f"{name[:-1]}ies" if name.endswith("y") else f"{name}s"
 
 
 def derive_action(method: str, path: str) -> tuple[str, str | None, str | None]:
@@ -383,6 +420,9 @@ def derive_action(method: str, path: str) -> tuple[str, str | None, str | None]:
     parts = [p for p in clean.strip("/").split("/") if p]
     verb = _VERB_MAP.get(method, method.lower())
 
+    if method != "DELETE" and len(parts) > 1 and parts[-1] in _ACTION_SEGMENTS:
+        verb = parts.pop().replace("-", "_")
+
     # Find the resource segment (last non-numeric segment) and any id after it
     resource_segment = None
     resource_id = None
@@ -399,7 +439,8 @@ def derive_action(method: str, path: str) -> tuple[str, str | None, str | None]:
     # For nested like /backends/{bid}/servers, the last non-numeric segment is "servers"
     if resource_segment:
         resource_type = _singularize(resource_segment)
-        action = f"{verb}_{resource_type}"
+        several = verb == "reorder" or verb.endswith("_all")
+        action = f"{verb}_{_pluralize(resource_type) if several else resource_type}"
     else:
         resource_type = None
         action = f"{verb}_unknown"

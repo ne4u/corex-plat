@@ -158,6 +158,32 @@ def test_derive_action_update_security_list_asn_entry():
     assert rid == "7"
 
 
+@pytest.mark.parametrize(
+    "method, path, expected",
+    [
+        # The last part says what was done with the resource before it.
+        ("POST", "/tasks/7/cancel", ("cancel_task", "task", "7")),
+        ("POST", "/dns/accounts/3/test", ("test_account", "account", "3")),
+        ("POST", "/cache/clear-all", ("clear_all_caches", "cache", None)),
+        ("PUT", "/rate-limits/reorder", ("reorder_rate_limits", "rate_limit", None)),
+        ("PUT", "/mcp/policies/reorder", ("reorder_mcp_policies", "mcp_policy", None)),
+        # Deleting something of that name is no action on what is before it.
+        ("DELETE", "/backends/5", ("delete_backend", "backend", "5")),
+        # Words that end with "es"
+        ("PUT", "/business-logic/rules/4", ("update_rule", "rule", "4")),
+        ("PUT", "/api-armor/profiles/4", ("update_profile", "profile", "4")),
+        ("PUT", "/auth/preferences", ("update_preference", "preference", None)),
+        ("POST", "/dns/accounts/3/zones", ("create_zone", "zone", "3")),
+        # IDs that are not numbers
+        ("PUT", "/settings/ja4_enabled", ("update_setting", "setting", "ja4_enabled")),
+        ("DELETE", "/captcha/keys/0xAB", ("delete_captcha_key", "captcha_key", "0xAB")),
+        ("POST", "/system/services/angie/restart", ("restart_service", "service", "angie")),
+    ],
+)
+def test_derive_action_names(method, path, expected):
+    assert derive_action(method, f"/api/v1{path}") == expected
+
+
 def test_derive_action_create_user():
     action, rtype, _ = derive_action("POST", "/api/v1/users")
     assert action == "create_user"
@@ -521,6 +547,26 @@ def test_is_config_change_config_affecting_paths():
     assert is_config_change("POST", "/api/v1/mcp/policies") is True
     assert is_config_change("POST", "/api/v1/mcp/skills") is True
     assert is_config_change("POST", "/api/v1/mcp/skills/3/publish") is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/mcp/servers/test",
+        "/agents/policies/validate",
+        "/rate-limits/validate",
+        "/waf/exceptions/preview",
+        "/api-armor/auth-policies/oidc-discover",
+        "/crowdsec/test",
+        "/crowdsec/test-cti",
+        "/dns/accounts/3/test",
+        "/ai/credentials/3/test",
+        "/ai/me/credentials/3/test",
+    ],
+)
+def test_is_config_change_only_checks(path):
+    """They check something and save nothing."""
+    assert is_config_change("POST", f"/api/v1{path}") is False
 
 
 def test_is_config_change_ambiguous_paths_default_true():

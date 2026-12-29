@@ -141,7 +141,10 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
 
         ip = request.client.host if request.client else None
 
+        request.state.signed_in = None
         response = await call_next(request)
+        # A sign-in has no token yet.
+        username = username or request.state.signed_in
 
         # Derive semantic action and resource info
         action, resource_type, resource_id = derive_action(method, path)

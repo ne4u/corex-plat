@@ -12,9 +12,10 @@ snapshot record is pruned, its events still show as applied via
 import csv
 import io
 import json
+from bisect import bisect_left
 from datetime import UTC, datetime
 
-from sqlalchemy import distinct, or_
+from sqlalchemy import and_, distinct, or_
 from sqlalchemy.orm import Session
 
 from ..models.models import AuditEvent
@@ -55,28 +56,39 @@ def _get_last_applied_at(db: Session) -> datetime | None:
     return snap.created_at if snap else None
 
 
+def _applying_snapshot(event: AuditEvent, snapshots: list[ConfigSnapshot]) -> ConfigSnapshot | None:
+    """The first of the snapshots (oldest first) that was made after the event.
+
+    None if there is none. Also None before the oldest one if others were
+    deleted: one of those may have been the first.
+    """
+    position = bisect_left(snapshots, event.created_at, key=lambda snap: snap.created_at)
+    if position == len(snapshots) or (position == 0 and snapshots[0].id > 1):
+        return None
+    return snapshots[position]
+
+
+def _is_change(event: AuditEvent) -> bool:
+    """Whether it changed something that has to be applied. As _CHANGES."""
+    return bool(event.config_change) and not 400 <= (event.status_code or 0) < 500
+
+
+# A request that was refused (4xx) changed nothing. After an error of the server, nobody knows.
+_CHANGES = and_(
+    AuditEvent.config_change.is_(True),
+    or_(AuditEvent.status_code.is_(None), AuditEvent.status_code < 400, AuditEvent.status_code >= 500),
+)
+
+
 def _compute_snapshot_for_events(events: list[AuditEvent], db: Session) -> dict[int, ConfigSnapshot | None]:
     """Map each event to its applying snapshot (best-effort).
 
-    Returns ``{event_id: ConfigSnapshot or None}``.  The applying snapshot
-    is the one with the smallest ``created_at >= event.created_at``.
-    Returns ``None`` for events created after all snapshots (pending) or
-    when the snapshot record has been pruned.
+    Returns ``{event_id: ConfigSnapshot or None}``, see ``_applying_snapshot``.
     """
     if not events:
         return {}
     snapshots = db.query(ConfigSnapshot).order_by(ConfigSnapshot.created_at.asc()).all()
-    if not snapshots:
-        return {e.id: None for e in events}
-    result: dict[int, ConfigSnapshot | None] = {}
-    for event in events:
-        applying = None
-        for snap in snapshots:  # sorted ascending
-            if snap.created_at >= event.created_at:
-                applying = snap
-                break
-        result[event.id] = applying
-    return result
+    return {event.id: _applying_snapshot(event, snapshots) for event in events}
 
 
 def _build_audit_event_query(
@@ -88,42 +100,38 @@ def _build_audit_event_query(
     start: datetime | None = None,
     end: datetime | None = None,
     has_snapshot: bool | None = None,
+    failed: bool | None = None,
+    exact: bool = False,
 ):
-    query = db.query(AuditEvent).order_by(AuditEvent.created_at.desc())
+    def matches(column, value: str):
+        return column == value if exact else column.ilike(f"%{value}%")
+
+    # The ID decides between events of the same moment, so that their order stays.
+    query = db.query(AuditEvent).order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
     if username:
-        query = query.filter(AuditEvent.username.ilike(f"%{username}%"))
+        query = query.filter(matches(AuditEvent.username, username))
     if action:
-        query = query.filter(AuditEvent.action.ilike(f"%{action}%"))
+        query = query.filter(matches(AuditEvent.action, action))
     if resource:
-        like = f"%{resource}%"
-        query = query.filter(or_(AuditEvent.resource_type.ilike(like), AuditEvent.resource_id.ilike(like)))
+        query = query.filter(or_(matches(AuditEvent.resource_type, resource), matches(AuditEvent.resource_id, resource)))
     if ip_address:
-        query = query.filter(AuditEvent.ip_address.ilike(f"%{ip_address}%"))
+        query = query.filter(matches(AuditEvent.ip_address, ip_address))
+    if failed is not None:
+        query = query.filter(AuditEvent.status_code >= 400 if failed else AuditEvent.status_code < 400)
     if start:
         query = query.filter(AuditEvent.created_at >= start)
     if end:
         query = query.filter(AuditEvent.created_at <= end)
-    if has_snapshot is True:
-        # "Applied": event created at or before the last apply timestamp.
-        last_applied = _get_last_applied_at(db)
-        if last_applied:
-            query = query.filter(AuditEvent.created_at <= last_applied)
-        else:
-            # No applies ever — nothing is applied.
-            query = query.filter(False)
-    elif has_snapshot is False:
-        # "Pending": event created after the last apply, AND config-affecting.
-        # Non-config events (theme, user CRUD, captcha keys, etc.) are excluded
-        # — they don't require an apply.
+    if has_snapshot is not None:
+        # What needs no apply (sign-ins, users, validation, and so on) is neither pending nor applied.
+        query = query.filter(_CHANGES)
         last_applied = _get_last_applied_at(db)
         if last_applied:
             query = query.filter(
-                AuditEvent.created_at > last_applied,
-                AuditEvent.config_change.is_(True),
+                AuditEvent.created_at <= last_applied if has_snapshot else AuditEvent.created_at > last_applied
             )
-        else:
-            # No applies ever — all config-affecting events are pending.
-            query = query.filter(AuditEvent.config_change.is_(True))
+        elif has_snapshot:
+            query = query.filter(False)
     return query
 
 
@@ -137,10 +145,14 @@ def list_audit_events(
     from_date: str | None = None,
     to_date: str | None = None,
     has_snapshot: bool | None = None,
+    failed: bool | None = None,
+    exact: bool = False,
 ):
     start = _parse_iso(from_date)
     end = _parse_iso(to_date)
-    query = _build_audit_event_query(db, username, action, resource, ip_address, start, end, has_snapshot)
+    query = _build_audit_event_query(
+        db, username, action, resource, ip_address, start, end, has_snapshot, failed, exact
+    )
     events = query.limit(limit).all()
 
     # Compute snapshot association dynamically from timestamps.
@@ -156,6 +168,8 @@ def list_audit_events(
         resp = AuditEventResponse.model_validate(e)
         # Determine applied status from last_applied_at timestamp.
         is_applied = bool(last_applied and e.created_at <= last_applied)
+        if _is_change(e):
+            resp.state = "applied" if is_applied else "pending"
         if is_applied:
             applying = snap_map.get(e.id)
             if applying:
@@ -186,10 +200,14 @@ def export_audit_events_csv(
     from_date: str | None = None,
     to_date: str | None = None,
     has_snapshot: bool | None = None,
+    failed: bool | None = None,
+    exact: bool = False,
 ) -> str:
     start = _parse_iso(from_date)
     end = _parse_iso(to_date)
-    query = _build_audit_event_query(db, username, action, resource, ip_address, start, end, has_snapshot)
+    query = _build_audit_event_query(
+        db, username, action, resource, ip_address, start, end, has_snapshot, failed, exact
+    )
 
     # Pre-fetch snapshots (small list) and last_applied_at for dynamic lookup.
     snapshots = db.query(ConfigSnapshot).order_by(ConfigSnapshot.created_at.asc()).all()
@@ -219,10 +237,7 @@ def export_audit_events_csv(
         # Compute applying snapshot from timestamps.
         applying = None
         if last_applied and event.created_at <= last_applied:
-            for snap in snapshots:  # sorted ascending
-                if snap.created_at >= event.created_at:
-                    applying = snap
-                    break
+            applying = _applying_snapshot(event, snapshots)
         writer.writerow(
             [
                 event.id,
