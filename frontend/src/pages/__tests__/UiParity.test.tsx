@@ -308,6 +308,14 @@ describe('UI parity guards', () => {
     })
     render(<MemoryRouter><Backends /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    // The old setting can still be chosen after a look at another protocol, which takes the fields away.
+    await userEvent.selectOptions(screen.getByLabelText('Effort'), 'Fast')
+    const protocol = Array.from(document.querySelectorAll('select')).find((select) => Array.from(select.options).some((opt) => opt.value === 'tcp'))!
+    fireEvent.change(protocol, { target: { value: 'tcp' } })
+    expect(screen.queryByLabelText('Effort')).not.toBeInTheDocument()
+    fireEvent.change(protocol, { target: { value: 'http' } })
+    expect(screen.getByLabelText('Effort')).toHaveDisplayValue('Fast')
+    await userEvent.selectOptions(screen.getByLabelText('Effort'), 'As before: Gzip, level 6')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(apiMocks.backendsUpdate.mock.calls[0][1].options).toEqual(options)
 

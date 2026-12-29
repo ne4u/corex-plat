@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Field, Toggle } from '../pageProtect/formFields'
 
@@ -9,14 +8,15 @@ const EFFORTS = ['fast', 'balanced', 'smallest'] as const
 const KEYS = ['compression_algorithm', 'compression_effort', 'compression_level', 'compression_quality', 'compression_window']
 const BEFORE = 'before'
 
-const algorithmOf = (options: Options) => String(options.compression_algorithm || 'none').toLowerCase()
-const isOn = (options: Options) => algorithmOf(options) !== 'none'
 const known = (effort: unknown) => EFFORTS.find((e) => e === effort)
+/** As in the backend: an effort is enough, and only "none" counts more. */
+const algorithmOf = (options: Options) => String(options.compression_algorithm || (known(options.compression_effort) ? 'zstd' : 'none')).toLowerCase()
+const isOn = (options: Options) => algorithmOf(options) !== 'none'
 
 /** Nothing for a backend that was set up when each algorithm had levels of its own. */
 const effortOf = (options: Options) => {
-  if (algorithmOf(options) !== 'zstd') return undefined
-  return known(options.compression_effort) ?? (Number(options.compression_level || 3) === 3 ? 'balanced' : undefined)
+  if (!isOn(options)) return undefined
+  return known(options.compression_effort) ?? (algorithmOf(options) === 'zstd' && Number(options.compression_level || 3) === 3 ? 'balanced' : undefined)
 }
 
 /** The algorithm and level of such a backend, as Angie gets them. */
@@ -27,10 +27,14 @@ const setBefore = (options: Options) => {
   return { algorithm: zstd ? 'Zstd' : 'Gzip', level: Math.min(zstd ? 19 : 9, Number(options.compression_level) || 3) }
 }
 
-export default function CompressionFields({ options, onChange }: { options: Options; onChange: (options: Options) => void }) {
+export default function CompressionFields({ options, before, onChange }: {
+  options: Options
+  /** What is stored for the backend. */
+  before: Options
+  onChange: (options: Options) => void
+}) {
   const { t } = useTranslation('pages')
   const c = (key: string, values: Record<string, unknown> = {}) => t(`backends.compression.${key}`, values)
-  const [before] = useState(options)
   const wasSet = isOn(before) && !effortOf(before)
   const effort = effortOf(options) ?? BEFORE
 
@@ -41,7 +45,7 @@ export default function CompressionFields({ options, onChange }: { options: Opti
     onChange({ ...Object.fromEntries(Object.entries(options).filter(([key]) => !KEYS.includes(key))), ...picked })
   }
   const toggle = (on: boolean) => {
-    if (on) choose(wasSet ? BEFORE : known(options.compression_effort) ?? 'balanced')
+    if (on) choose(known(options.compression_effort) ?? (wasSet ? BEFORE : 'balanced'))
     else onChange({ ...options, compression_algorithm: 'none' })
   }
 

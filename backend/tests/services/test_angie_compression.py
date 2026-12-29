@@ -154,6 +154,22 @@ def test_the_effort_is_for_all_algorithms(db, options, levels):
         (name, str(level)) for name, level in zip(("zstd", "brotli", "gzip"), levels)]
 
 
+@pytest.mark.parametrize("options, algorithms", [
+    ({"compression_effort": "fast"}, ["zstd", "brotli", "gzip"]),
+    ({"compression_effort": "fast", "compression_algorithm": None}, ["zstd", "brotli", "gzip"]),
+    ({"compression_effort": "fast", "compression_algorithm": "gzip", "compression_level": 9}, ["zstd", "brotli", "gzip"]),
+    ({"compression_effort": "fast", "compression_algorithm": "none"}, []),
+    ({"compression_effort": "none of them"}, []),
+    ({"compression_effort": "none of them", "compression_algorithm": "gzip"}, ["gzip"]),
+    ({"compression_algorithm": None}, []),
+])
+def test_an_effort_is_enough(db, options, algorithms):
+    location = _location(_cfg_for(db, name="comp", options=options))
+    assert re.findall(r"(\w+)_comp_level  ", location) == algorithms
+    if options.get("compression_effort") == "fast":
+        assert set(re.findall(r"_comp_level  (\d+);", location)) <= {"1"}
+
+
 def test_gzip_level_clamped_to_9(db):
     cfg = _cfg_for(
         db,

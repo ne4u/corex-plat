@@ -13,7 +13,6 @@ from app.services.cache_rules import (
     normalize_pattern,
     vcl_condition,
 )
-from app.services.settings import set_setting
 from tests.factories import make_backend, make_cache_config, make_cache_rule, make_server
 
 # ---------------------------------------------------------------------------
@@ -287,7 +286,6 @@ def test_both_tiers_share_the_same_rules(db):
     make_server(db, backend.id)
     cc = make_cache_config(db, backend.id, haproxy_enabled=True, disk_cache_enabled=True)
     make_cache_rule(db, cc.id, match_type="path", pattern="/downloads/")
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -312,7 +310,6 @@ def test_varnish_fetch_loop_prevention(db):
     make_server(db, backend.id)
     cc = make_cache_config(db, backend.id, disk_cache_enabled=True)
     make_cache_rule(db, cc.id, match_type="path", pattern="/cached/", action="cache")
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -345,7 +342,6 @@ def test_haproxy_use_server_negates_bypass_rules(db):
     cache_rule = make_cache_rule(
         db, cc.id, match_type="path", pattern="/public/", action="cache", tier="disk", priority=1
     )
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -373,7 +369,6 @@ def test_purge_ban_always_routes_to_varnish(db):
     make_server(db, backend.id)
     cc = make_cache_config(db, backend.id, disk_cache_enabled=True)
     # Even with no cache rules, PURGE/BAN should route to Varnish
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -392,7 +387,6 @@ def test_disk_cache_no_rules_no_varnish_routing(db):
     make_server(db, backend.id, address="10.0.0.50", port=80)
     cc = make_cache_config(db, backend.id, disk_cache_enabled=True)
     # No cache rules - only bypass or no rules
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -417,7 +411,6 @@ def test_disk_cache_bypass_rule_no_use_server(db):
     cc = make_cache_config(db, backend.id, disk_cache_enabled=True)
     # Only bypass rules
     make_cache_rule(db, cc.id, match_type="path", pattern="/api/", action="bypass", priority=0)
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -449,7 +442,6 @@ def test_memory_only_rule_not_in_disk_cache(db):
     cc = make_cache_config(db, backend.id, haproxy_enabled=True, disk_cache_enabled=True)
     # Memory-only rule
     make_cache_rule(db, cc.id, match_type="extension", pattern="jpg", action="cache", tier="memory", priority=0)
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -473,7 +465,6 @@ def test_disk_only_rule_not_in_memory_cache(db):
     cc = make_cache_config(db, backend.id, haproxy_enabled=True, disk_cache_enabled=True)
     # Disk-only rule
     make_cache_rule(db, cc.id, match_type="extension", pattern="iso", action="cache", tier="disk", priority=0)
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -497,7 +488,6 @@ def test_same_pattern_both_tiers_requires_two_rules(db):
     # Create two rules for the same pattern - one per tier
     make_cache_rule(db, cc.id, match_type="extension", pattern="png", action="cache", tier="memory", priority=0)
     make_cache_rule(db, cc.id, match_type="extension", pattern="png", action="cache", tier="disk", priority=1)
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -526,7 +516,6 @@ def test_mixed_tier_rules(db):
     make_cache_rule(db, cc.id, match_type="path", pattern="/static/", action="cache", tier="memory", priority=2)
     # Disk: downloads
     make_cache_rule(db, cc.id, match_type="path", pattern="/downloads/", action="cache", tier="disk", priority=3)
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -586,7 +575,6 @@ def test_disk_cache_eligible_var_set_for_cache_rule(db):
     make_server(db, backend.id)
     cc = make_cache_config(db, backend.id, disk_cache_enabled=True)
     make_cache_rule(db, cc.id, match_type="extension", pattern="css", action="cache", tier="disk")
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -606,7 +594,6 @@ def test_disk_cache_eligible_var_not_set_without_disk_cache(db):
     make_server(db, backend.id)
     cc = make_cache_config(db, backend.id, haproxy_enabled=True, disk_cache_enabled=False)
     make_cache_rule(db, cc.id, match_type="extension", pattern="css", action="cache", tier="memory")
-    set_setting(db, "disk_cache_enabled", "false")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -622,7 +609,6 @@ def test_disk_cache_eligible_var_includes_purge_condition(db):
     make_server(db, backend.id)
     cc = make_cache_config(db, backend.id, disk_cache_enabled=True)
     make_cache_rule(db, cc.id, match_type="extension", pattern="css", action="cache", tier="disk")
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -652,7 +638,6 @@ def test_cache_store_guarded_when_disk_cache_active(db):
     cc = make_cache_config(db, backend.id, haproxy_enabled=True, disk_cache_enabled=True)
     make_cache_rule(db, cc.id, match_type="extension", pattern="css", action="cache", tier="memory")
     make_cache_rule(db, cc.id, match_type="extension", pattern="js", action="cache", tier="disk")
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -679,7 +664,6 @@ def test_cache_store_unguarded_when_disk_cache_inactive(db):
     make_server(db, backend.id)
     cc = make_cache_config(db, backend.id, haproxy_enabled=True, disk_cache_enabled=False)
     make_cache_rule(db, cc.id, match_type="extension", pattern="css", action="cache", tier="memory")
-    set_setting(db, "disk_cache_enabled", "false")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -703,7 +687,6 @@ def test_cache_store_guarded_with_response_phase_rules(db):
     make_cache_rule(
         db, cc.id, match_type="content_type", pattern="text/html", action="cache", tier="memory", priority=1
     )
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -724,7 +707,6 @@ def test_cache_use_guarded_when_disk_cache_active(db):
     cc = make_cache_config(db, backend.id, haproxy_enabled=True, disk_cache_enabled=True)
     make_cache_rule(db, cc.id, match_type="extension", pattern="css", action="cache", tier="memory")
     make_cache_rule(db, cc.id, match_type="extension", pattern="js", action="cache", tier="disk")
-    set_setting(db, "disk_cache_enabled", "true")
     db.commit()
 
     cfg = haproxy.generate_config(db)
@@ -742,7 +724,6 @@ def test_cache_use_unguarded_when_disk_cache_inactive(db):
     make_server(db, backend.id)
     cc = make_cache_config(db, backend.id, haproxy_enabled=True, disk_cache_enabled=False)
     make_cache_rule(db, cc.id, match_type="extension", pattern="css", action="cache", tier="memory")
-    set_setting(db, "disk_cache_enabled", "false")
     db.commit()
 
     cfg = haproxy.generate_config(db)

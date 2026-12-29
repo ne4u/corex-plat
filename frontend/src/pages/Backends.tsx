@@ -473,7 +473,13 @@ export default function Backends() {
           {form.restore_client_ip && !isTcp && (
             <p className="text-xs text-amber-400">{t('pages:backends.modal.restoreClientIpWarning')}</p>
           )}
-          {form.protocol === 'http' && <CompressionFields options={form.options || {}} onChange={(options) => setForm({ ...form, options })} />}
+          {form.protocol === 'http' && (
+            <CompressionFields
+              options={form.options || {}}
+              before={items.find((b: any) => b.id === editing)?.options || {}}
+              onChange={(options) => setForm({ ...form, options })}
+            />
+          )}
           {form.protocol === 'http' && (
             <div className="border-t border-border pt-3 space-y-3">
               <h3 className="text-sm font-semibold text-secondary-foreground">{t('pages:backends.imageConversion.title')}</h3>

@@ -2543,10 +2543,13 @@ def _emit_compression_location(backend: Backend) -> list[str]:
     """The chosen algorithm, and the next best ones for browsers without it:
     Angie prefers zstd to brotli and brotli to gzip.
 
-    The form only offers all of them, with an effort. Backends from before that,
-    and the API, can have one algorithm and its level."""
+    The form only offers all of them, with an effort, which is enough to have them
+    on. Backends from before that, and the API, can have one algorithm and its level."""
     opts = backend.options or {}
-    algorithm = _safe_token(str(opts.get("compression_algorithm", ""))).lower()
+    algorithm = _safe_token(str(opts.get("compression_algorithm") or "")).lower()
+    levels = _COMPRESSION_EFFORTS.get(str(opts.get("compression_effort")))
+    if levels and algorithm != "none":
+        algorithm = "zstd"
     if algorithm in ("", "none"):
         return []
 
@@ -2557,8 +2560,7 @@ def _emit_compression_location(backend: Backend) -> list[str]:
 
     settings_of: dict[str, list[str]] = {}
     if algorithm == "zstd":
-        levels = _COMPRESSION_EFFORTS.get(str(opts.get("compression_effort"))) or (
-            max(1, min(19, level)), *_COMPRESSION_EFFORTS["balanced"][1:])
+        levels = levels or (max(1, min(19, level)), *_COMPRESSION_EFFORTS["balanced"][1:])
         settings_of = {name: [f"{name}_comp_level  {n};"] for name, n in zip(("zstd", "brotli", "gzip"), levels)}
     elif algorithm == "brotli":
         # HAProxy window was lgwin bits (10-24); nginx wants a size.

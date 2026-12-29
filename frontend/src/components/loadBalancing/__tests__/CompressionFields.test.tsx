@@ -10,7 +10,7 @@ const changed = vi.fn()
 
 function Form({ options }: { options: Record<string, unknown> }) {
   const [value, setValue] = useState(options)
-  return <CompressionFields options={value} onChange={(next) => { changed(next); setValue(next) }} />
+  return <CompressionFields options={value} before={options} onChange={(next) => { changed(next); setValue(next) }} />
 }
 const show = (options: Record<string, unknown>) => render(<Form options={options} />)
 const last = () => changed.mock.lastCall![0]
@@ -53,6 +53,23 @@ it.each([
   await userEvent.click(onOff())
   await userEvent.click(onOff())
   expect(last()).toEqual(options)
+
+  // What was chosen last counts, not what is stored.
+  await userEvent.selectOptions(effort(), 'Smallest')
+  await userEvent.click(onOff())
+  await userEvent.click(onOff())
+  expect(last()).toEqual({ compression_algorithm: 'zstd', compression_effort: 'smallest' })
+})
+
+it.each([
+  [{ compression_effort: 'fast' }, true],
+  [{ compression_algorithm: 'gzip', compression_effort: 'fast' }, true],
+  [{ compression_algorithm: 'none', compression_effort: 'fast' }, false],
+])('takes the effort from the API for %o as the proxy does', (options, on) => {
+  show(options)
+  expect(onOff()).toHaveProperty('checked', on)
+  if (on) expect(effort()).toHaveDisplayValue('Fast')
+  expect(screen.queryByRole('option', { name: /As before/ })).not.toBeInTheDocument()
 })
 
 it.each([{}, { compression_level: 3 }])('takes Zstd at its old default %o for what it is now called', (level) => {

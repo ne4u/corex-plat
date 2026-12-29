@@ -199,7 +199,7 @@
       "status": "partial",
       "consumer": "angie",
       "ui": "visible",
-      "notes": "The UI offers zstd, brotli and gzip together (compression_algorithm zstd) with compression_effort fast, balanced or smallest, which sets the level of all three. A single algorithm with its own level (compression_level for gzip/zstd, compression_quality and compression_window for brotli) still works for backends that have it and through the API; deflate and raw-deflate are gzip."
+      "notes": "The UI offers zstd, brotli and gzip together (compression_algorithm zstd) with compression_effort fast, balanced or smallest, which sets the level of all three. For the API a known effort is enough: it counts more than an algorithm and its level, except for the algorithm none. A single algorithm with its own level (compression_level for gzip/zstd, compression_quality and compression_window for brotli) still works for backends that have it and through the API; deflate and raw-deflate are gzip."
     },
     {
       "surface": "backend",
