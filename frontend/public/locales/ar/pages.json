@@ -1162,21 +1162,25 @@
     },
     "compression": {
       "title": "ضغط الاستجابة",
-      "algorithm": "الخوارزمية",
-      "algorithmNone": "لا شيء",
-      "algorithmZstd": "Zstd (موصى به)",
-      "algorithmGzip": "Gzip (أصلي)",
-      "algorithmDeflate": "Deflate (يُعرض كـ gzip)",
-      "algorithmRawDeflate": "Raw Deflate (يُعرض كـ gzip)",
-      "algorithmBrotli": "Brotli",
-      "levelQuality": "المستوى (1-19)",
-      "quality": "الجودة (0-11)",
-      "contentTypes": "أنواع المحتوى (بادئات مفصولة بفواصل، فارغ = كل الأنواع النصية)",
-      "contentTypesPlaceholder": "text/,application/json",
-      "window": "النافذة (10-24)",
-      "offload": "تفريغ (إزالة Accept-Encoding من طلب الخادم الخلفي)",
-      "levelGzip": "المستوى (1-9)",
-      "deflateCollapseNotice": "لا يوجد لـ Deflate و Raw Deflate مرشح إخراج مميز في Angie؛ وكلاهما يُصدر حالياً ضغط gzip."
+      "enable": "ضغط الاستجابات",
+      "enableHelp": "يصغّر النصوص مثل HTML وCSS وJavaScript وJSON. يحصل كل زائر على أفضل صيغة يدعمها متصفحه من بين Zstd وBrotli وGzip.",
+      "effort": "الجهد",
+      "efforts": {
+        "fast": "سريع",
+        "balanced": "متوازن (موصى به)",
+        "smallest": "أصغر حجم"
+      },
+      "effortHelp": {
+        "fast": "الأقل استهلاكًا للمعالج. تكون الاستجابات أكبر قليلًا.",
+        "balanced": "مناسب لمعظم المواقع.",
+        "smallest": "تصغر الاستجابات بنسبة قليلة، مقابل أضعاف وقت المعالج.",
+        "before": "يحتفظ الخادم الخلفي بهذا الإعداد حتى تختار غيره. أما الخيارات الأخرى فتوفّر دائمًا Zstd وBrotli وGzip."
+      },
+      "before": "كما كان: {{algorithm}}، المستوى {{level}}",
+      "contentTypes": "أنواع المحتوى",
+      "contentTypesHelp": "الأنواع أو البادئات المراد ضغطها، مفصولة بفواصل، مثل text/ أو application/json. فارغ: جميع الأنواع النصية (CSS وJavaScript وJSON وXML وSVG وغيرها). يُضغط HTML دائمًا.",
+      "offload": "ترك الضغط كله لـ coreX",
+      "offloadHelp": "يطلب من الخادم الخلفي استجابات غير مضغوطة. وإلا فإن الخادم الخلفي الذي يضغط بنفسه يحتفظ بصيغته، وغالبًا Gzip، لجميع الزوار."
     },
     "warnings": {
       "sourceRedundant": "خوارزمية 'source' توفر بالفعل تقارب عنوان IP المصدر؛ جدول التصاق 'ip' زائد عن الحاجة.",
@@ -1278,11 +1282,6 @@
       "stickTableType": "نوع المفتاح المخزّن في جدول الالتصاق (IP، كوكي، ثنائي، إلخ).",
       "resolvers": "قسم محلّل DNS المستخدم لتحليل الخادم الديناميكي.",
       "hostHeader": "ترويسة المضيف المُرسلة إلى الخادم الخلفي، تتجاوز الطلب الأصلي.",
-      "compressionAlgorithm": "خوارزمية الضغط لتطبيقها على الاستجابات المؤهلة. ينهار Deflate و Raw Deflate حالياً إلى gzip في Angie (لا مرشح إخراج deflate مميز). إذا كان الخلفية تقدّم محتوى مضغوطاً مسبقاً (رأس Content-Encoding)، فعيّن هذا إلى «لا شيء» — سيمرّر Angie ضغط الخلفية دون تغيير. المتصفحات التي لا تدعم Zstd تحصل على Brotli، والتي لا تدعم Brotli تحصل على Gzip.",
-      "compressionLevelQuality": "مستوى الضغط؛ الأعلى يعني مخرجات أصغر لكن استهلاك معالج أكبر.",
-      "compressionContentTypes": "الأنواع أو البادئات المراد ضغطها، مفصولة بفواصل، مثل text/ أو application/json. فارغ: جميع الأنواع النصية (CSS وJavaScript وJSON وXML وSVG وغيرها). يُضغط HTML دائمًا.",
-      "compressionWindow": "حجم نافذة ضغط Brotli (10-24).",
-      "compressionOffload": "إزالة `Accept-Encoding` قبل إرسال الطلب إلى الخادم الخلفي.",
       "stickySessions": "توجيه العملاء العائدين إلى نفس خادم الخلفية باستخدام كوكي.",
       "redispatch": "إرسال الطلب إلى خادم آخر بعد فشل الاتصال.",
       "stickTable": "تفعيل جدول مشترك في الذاكرة لتتبع حالة العميل.",

@@ -1162,21 +1162,25 @@
     },
     "compression": {
       "title": "响应压缩",
-      "algorithm": "算法",
-      "algorithmNone": "无",
-      "algorithmZstd": "Zstd（推荐）",
-      "algorithmGzip": "Gzip（原生）",
-      "algorithmDeflate": "Deflate（按 gzip 渲染）",
-      "algorithmRawDeflate": "Raw Deflate（按 gzip 渲染）",
-      "algorithmBrotli": "Brotli",
-      "levelQuality": "级别（1-19）",
-      "quality": "质量（0-11）",
-      "contentTypes": "内容类型（逗号分隔的前缀，留空 = 所有文本类类型）",
-      "contentTypesPlaceholder": "text/,application/json",
-      "window": "窗口（10-24）",
-      "offload": "卸载（从后端请求中移除 Accept-Encoding）",
-      "levelGzip": "级别（1-9）",
-      "deflateCollapseNotice": "Deflate 与 Raw Deflate 在 Angie 中没有独立输出过滤器；两者当前都会发出 gzip 压缩。"
+      "enable": "压缩响应",
+      "enableHelp": "缩小 HTML、CSS、JavaScript 和 JSON 等文本。每位访客都会得到其浏览器支持的 Zstd、Brotli 和 Gzip 中最好的一种。",
+      "effort": "压缩强度",
+      "efforts": {
+        "fast": "快速",
+        "balanced": "均衡（推荐）",
+        "smallest": "最小体积"
+      },
+      "effortHelp": {
+        "fast": "CPU 占用最少，响应略大。",
+        "balanced": "适合大多数网站。",
+        "smallest": "响应会再小百分之几，但 CPU 时间是原来的数倍。",
+        "before": "在您选择其他选项之前，后端会保留此设置。其他选项始终提供 Zstd、Brotli 和 Gzip。"
+      },
+      "before": "保持原设置：{{algorithm}}，级别 {{level}}",
+      "contentTypes": "内容类型",
+      "contentTypesHelp": "要压缩的类型或前缀，以逗号分隔，例如 text/ 或 application/json。留空：所有文本类类型（CSS、JavaScript、JSON、XML、SVG 等）。HTML 始终会被压缩。",
+      "offload": "全部压缩都由 coreX 完成",
+      "offloadHelp": "向后端请求未压缩的响应。否则，自行压缩的后端会对所有访客保留自己的格式，通常是 Gzip。"
     },
     "warnings": {
       "sourceRedundant": "算法 'source' 已提供源 IP 亲和性；'ip' 粘性表是冗余的。",
@@ -1278,11 +1282,6 @@
       "stickTableType": "粘性表中存储的键类型（IP、cookie、binary 等）。",
       "resolvers": "用于动态服务器解析的 DNS 解析器部分。",
       "hostHeader": "发送到后端的 Host 头，覆盖原始请求。",
-      "compressionAlgorithm": "应用于符合条件的响应的压缩算法。Deflate 与 Raw Deflate 目前在 Angie 中折叠为 gzip（没有独立的 deflate 输出过滤器）。如果后端已提供预压缩内容（Content-Encoding 头），请将其设为“无”——Angie 将原样传递后端压缩。不支持 Zstd 的浏览器会得到 Brotli，不支持 Brotli 的会得到 Gzip。",
-      "compressionLevelQuality": "压缩级别；越高输出越小但 CPU 占用越多。",
-      "compressionContentTypes": "要压缩的类型或前缀，以逗号分隔，例如 text/ 或 application/json。留空：所有文本类类型（CSS、JavaScript、JSON、XML、SVG 等）。HTML 始终会被压缩。",
-      "compressionWindow": "Brotli 压缩窗口大小（10-24）。",
-      "compressionOffload": "在将请求发送到后端之前移除 `Accept-Encoding`。",
       "stickySessions": "使用 cookie 将返回的客户端路由到同一后端服务器。",
       "redispatch": "连接失败后将请求发送到另一台服务器。",
       "stickTable": "启用共享内存表以跟踪客户端状态。",

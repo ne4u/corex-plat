@@ -9,32 +9,11 @@ import Modal from '../components/Modal'
 import { IconButton } from '../components/ui'
 import LabelWithTooltip from '../components/LabelWithTooltip'
 import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
+import CompressionFields from '../components/loadBalancing/CompressionFields'
 import HealthCheckActions from '../components/loadBalancing/HealthCheckActions'
 
 const initialBackend = { name: '', mode: 'http', protocol: 'http', algorithm: 'roundrobin', sticky_sessions: false, cookie_name: '', balance_args: '', health_check_enabled: true, health_check_interval: 2000, health_check_uri: '/', health_check_method: 'GET', health_check_expect_status: '', health_check_expect_body: '', retries: 3, redispatch: false, timeout_queue: null, timeout_check: null, timeout_tunnel: null, http_reuse: null as any, fullconn: null, stick_table: false, stick_table_size: '1m', stick_table_expire: '30m', stick_table_type: 'ip', resolvers: '', host_header: '', restore_client_ip: false, client_ip_header: 'X-Forwarded-For', upstream_tls_enabled: false, upstream_tls_verify: 'none', upstream_tls_ca_certificate_id: null as number | null, upstream_tls_sni: '', upstream_tls_client_certificate_id: null as number | null, upstream_tls_ciphers: '', upstream_tls_alpn: '', fcgi_app_id: null as number | null, options: { compression_algorithm: 'none' } as any, haproxy_options: [] as CorexOption[] }
 const initialServer = { name: '', address: '127.0.0.1', port: 80, weight: 100, maxconn: 1000, check: true, backup: false, inter: null, rise: null, fall: null, slowstart: null, maxqueue: null, ssl: false, verify: 'none', verifyhost: '', ca_certificate_id: null as number | null, client_certificate_id: null as number | null, ciphers: '', alpn: '', sni: '', check_ssl: false, check_sni: '', check_port: null, send_proxy: false, send_proxy_v2: false, resolve: false, init_addr: '', agent_check: false, agent_port: null, track: '', protocol: 'http' }
-
-/** Align compression level/quality with Angie emitter bounds and defaults. */
-function compressionLevelBounds(algo: string): { min: number; max: number; default: number; key: 'compression_level' | 'compression_quality' } | null {
-  if (algo === 'zstd') return { min: 1, max: 19, default: 3, key: 'compression_level' }
-  if (['gzip', 'deflate', 'raw-deflate'].includes(algo)) return { min: 1, max: 9, default: 3, key: 'compression_level' }
-  if (algo === 'brotli') return { min: 0, max: 11, default: 5, key: 'compression_quality' }
-  return null
-}
-
-function reconcileCompressionOptions(options: any): any {
-  const opts = { ...(options || {}), compression_algorithm: options?.compression_algorithm || 'none' }
-  const bounds = compressionLevelBounds(opts.compression_algorithm)
-  if (!bounds) return opts
-  const raw = opts[bounds.key]
-  if (raw == null || raw === '') {
-    opts[bounds.key] = bounds.default
-  } else {
-    const n = Number(raw)
-    opts[bounds.key] = Number.isFinite(n) ? Math.max(bounds.min, Math.min(bounds.max, n)) : bounds.default
-  }
-  return opts
-}
 
 export default function Backends() {
   const { t } = useTranslation(['pages', 'common'])
@@ -96,7 +75,7 @@ export default function Backends() {
     setForm({
       ...initialBackend,
       ...b,
-      options: reconcileCompressionOptions(b.options || {}),
+      options: b.options || {},
       health_check_method: b.health_check_method || 'GET',
       retries: b.retries ?? 3,
       redispatch: b.redispatch ?? false,
@@ -111,12 +90,6 @@ export default function Backends() {
       haproxy_options: b.haproxy_options || [],
     })
     setOpen(true)
-  }
-  const setCompressionAlgorithm = (algorithm: string) => {
-    setForm({
-      ...form,
-      options: reconcileCompressionOptions({ ...(form.options || {}), compression_algorithm: algorithm }),
-    })
   }
 
   const submitBackend = async (e: React.FormEvent) => {
@@ -500,94 +473,7 @@ export default function Backends() {
           {form.restore_client_ip && !isTcp && (
             <p className="text-xs text-amber-400">{t('pages:backends.modal.restoreClientIpWarning')}</p>
           )}
-          {form.protocol === 'http' && (
-            <div className="border-t border-border pt-3 space-y-3">
-              <h3 className="text-sm font-semibold text-secondary-foreground">{t('pages:backends.compression.title')}</h3>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <LabelWithTooltip tooltip={t('pages:backends.tooltips.compressionAlgorithm')}>{t('pages:backends.compression.algorithm')}</LabelWithTooltip>
-                  <select
-                    className="input"
-                    value={form.options?.compression_algorithm || 'none'}
-                    onChange={e => setCompressionAlgorithm(e.target.value)}
-                  >
-                    <option value="none">{t('pages:backends.compression.algorithmNone')}</option>
-                    <option value="zstd">{t('pages:backends.compression.algorithmZstd')}</option>
-                    <option value="gzip">{t('pages:backends.compression.algorithmGzip')}</option>
-                    <option value="deflate">{t('pages:backends.compression.algorithmDeflate')}</option>
-                    <option value="raw-deflate">{t('pages:backends.compression.algorithmRawDeflate')}</option>
-                    <option value="brotli">{t('pages:backends.compression.algorithmBrotli')}</option>
-                  </select>
-                </div>
-                <div>
-                  <LabelWithTooltip tooltip={t('pages:backends.tooltips.compressionLevelQuality')}>
-                    {(['zstd', 'gzip', 'deflate', 'raw-deflate'].includes(form.options?.compression_algorithm || '')
-                      ? (form.options?.compression_algorithm === 'zstd'
-                        ? t('pages:backends.compression.levelQuality')
-                        : t('pages:backends.compression.levelGzip'))
-                      : t('pages:backends.compression.quality'))}
-                  </LabelWithTooltip>
-                  <input
-                    type="number"
-                    className="input"
-                    min={compressionLevelBounds(form.options?.compression_algorithm || 'none')?.min ?? 0}
-                    max={compressionLevelBounds(form.options?.compression_algorithm || 'none')?.max ?? 11}
-                    value={
-                      (() => {
-                        const bounds = compressionLevelBounds(form.options?.compression_algorithm || 'none')
-                        if (!bounds) return ''
-                        return form.options?.[bounds.key] ?? bounds.default
-                      })()
-                    }
-                    onChange={e => {
-                      const bounds = compressionLevelBounds(form.options?.compression_algorithm || 'none')
-                      if (!bounds) return
-                      const n = Number(e.target.value)
-                      const clamped = Number.isFinite(n) ? Math.max(bounds.min, Math.min(bounds.max, n)) : bounds.default
-                      setForm({ ...form, options: { ...form.options, [bounds.key]: clamped } })
-                    }}
-                    disabled={!form.options?.compression_algorithm || form.options?.compression_algorithm === 'none'}
-                  />
-                </div>
-                <div className="col-span-2">
-                  <LabelWithTooltip tooltip={t('pages:backends.tooltips.compressionContentTypes')}>{t('pages:backends.compression.contentTypes')}</LabelWithTooltip>
-                  <input
-                    className="input"
-                    placeholder={t('pages:backends.compression.contentTypesPlaceholder')}
-                    value={form.options?.compression_content_types || ''}
-                    onChange={e => setForm({ ...form, options: { ...form.options, compression_content_types: e.target.value } })}
-                    disabled={!form.options?.compression_algorithm || form.options?.compression_algorithm === 'none'}
-                  />
-                </div>
-                {form.options?.compression_algorithm === 'brotli' && (
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.compressionWindow')}>{t('pages:backends.compression.window')}</LabelWithTooltip>
-                    <input
-                      type="number"
-                      className="input"
-                      min={10}
-                      max={24}
-                      value={form.options?.compression_window ?? 22}
-                      onChange={e => setForm({ ...form, options: { ...form.options, compression_window: Number(e.target.value) } })}
-                    />
-                  </div>
-                )}
-                <label className="flex items-center gap-2 col-span-2">
-                  <input
-                    type="checkbox"
-                    checked={!!form.options?.compression_offload}
-                    onChange={e => setForm({ ...form, options: { ...form.options, compression_offload: e.target.checked } })}
-                    disabled={!form.options?.compression_algorithm || form.options?.compression_algorithm === 'none'}
-                  />
-                  <span className="text-sm">{t('pages:backends.compression.offload')}</span>
-                  <InfoTooltip content={t('pages:backends.tooltips.compressionOffload')} />
-                </label>
-                {['deflate', 'raw-deflate'].includes(form.options?.compression_algorithm || '') && (
-                  <p className="col-span-2 text-xs text-amber-400">{t('pages:backends.compression.deflateCollapseNotice')}</p>
-                )}
-              </div>
-            </div>
-          )}
+          {form.protocol === 'http' && <CompressionFields options={form.options || {}} onChange={(options) => setForm({ ...form, options })} />}
           {form.protocol === 'http' && (
             <div className="border-t border-border pt-3 space-y-3">
               <h3 className="text-sm font-semibold text-secondary-foreground">{t('pages:backends.imageConversion.title')}</h3>

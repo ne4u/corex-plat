@@ -1402,21 +1402,25 @@
     },
     "compression": {
       "title": "Response Compression",
-      "algorithm": "Algorithm",
-      "algorithmNone": "None",
-      "algorithmZstd": "Zstd (recommended)",
-      "algorithmGzip": "Gzip (native)",
-      "algorithmDeflate": "Deflate (renders as gzip)",
-      "algorithmRawDeflate": "Raw Deflate (renders as gzip)",
-      "algorithmBrotli": "Brotli",
-      "levelQuality": "Level (1-19)",
-      "levelGzip": "Level (1-9)",
-      "quality": "Quality (0-11)",
-      "contentTypes": "Content Types (comma-separated prefixes, empty = all text-like types)",
-      "contentTypesPlaceholder": "text/,application/json",
-      "window": "Window (10-24)",
-      "offload": "Offload (strip Accept-Encoding from backend request)",
-      "deflateCollapseNotice": "Deflate and Raw Deflate have no distinct Angie output filter; both currently emit gzip compression."
+      "enable": "Compress responses",
+      "enableHelp": "Makes text such as HTML, CSS, JavaScript and JSON smaller. Each visitor gets the best of Zstd, Brotli and Gzip that their browser supports.",
+      "effort": "Effort",
+      "efforts": {
+        "fast": "Fast",
+        "balanced": "Balanced (recommended)",
+        "smallest": "Smallest"
+      },
+      "effortHelp": {
+        "fast": "Takes the least CPU. Responses are a little larger.",
+        "balanced": "Right for most sites.",
+        "smallest": "Responses get a few percent smaller, for several times the CPU time.",
+        "before": "The backend keeps this until you choose something else. The other choices always offer Zstd, Brotli and Gzip."
+      },
+      "before": "As before: {{algorithm}}, level {{level}}",
+      "contentTypes": "Content types",
+      "contentTypesHelp": "Comma-separated types or prefixes to compress, such as text/ or application/json. Empty: all text-like types (CSS, JavaScript, JSON, XML, SVG and more). HTML is always compressed.",
+      "offload": "Let coreX do all the compression",
+      "offloadHelp": "Asks the backend for uncompressed responses. Without this, a backend that compresses by itself keeps its own format, often Gzip, for every visitor."
     },
     "warnings": {
       "sourceRedundant": "Algorithm 'source' already provides source-IP affinity; an 'ip' stick table is redundant.",
@@ -1520,11 +1524,6 @@
       "stickTableType": "Key type stored in the stick table (IP, cookie, binary, etc.).",
       "resolvers": "DNS resolver section used for dynamic server resolution.",
       "hostHeader": "Host header sent to the backend, overriding the original request.",
-      "compressionAlgorithm": "Compression algorithm to apply to eligible responses. Deflate and Raw Deflate currently collapse to gzip in Angie (no distinct deflate output filter). If the backend already serves pre-compressed content (Content-Encoding header), set this to 'None' — Angie will pass through the backend's compression untouched. Browsers without Zstd get Brotli, and those without Brotli get Gzip.",
-      "compressionLevelQuality": "Compression level; higher means smaller output but more CPU.",
-      "compressionContentTypes": "Comma-separated types or prefixes to compress, such as text/ or application/json. Empty: all text-like types (CSS, JavaScript, JSON, XML, SVG and more). HTML is always compressed.",
-      "compressionWindow": "Brotli compression window size (10-24).",
-      "compressionOffload": "Strip `Accept-Encoding` before sending the request to the backend.",
       "stickySessions": "Route returning clients to the same backend server using a cookie.",
       "redispatch": "Send a request to another server after a connection failure.",
       "stickTable": "Enable a shared in-memory table for tracking client state.",

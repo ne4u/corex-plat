@@ -2532,9 +2532,19 @@ def _count_saved(backend: Backend, how: str) -> str:
     return f"metric  {SAVED_ZONE}  {backend.id}.{how}=${how}_saved;"
 
 
+# The levels of zstd, brotli and gzip. For a script of 1 MB, "smallest" saves 8 %
+# more than "balanced" with three times the CPU time. Higher ones hardly save any
+# more, but zstd 19 takes thirty times as long, and brotli 9 takes 40 MB of memory
+# for each long response.
+_COMPRESSION_EFFORTS = {"fast": (1, 1, 1), "balanced": (3, 4, 5), "smallest": (9, 6, 6)}
+
+
 def _emit_compression_location(backend: Backend) -> list[str]:
     """The chosen algorithm, and the next best ones for browsers without it:
-    Angie prefers zstd to brotli and brotli to gzip."""
+    Angie prefers zstd to brotli and brotli to gzip.
+
+    The form only offers all of them, with an effort. Backends from before that,
+    and the API, can have one algorithm and its level."""
     opts = backend.options or {}
     algorithm = _safe_token(str(opts.get("compression_algorithm", ""))).lower()
     if algorithm in ("", "none"):
@@ -2547,9 +2557,9 @@ def _emit_compression_location(backend: Backend) -> list[str]:
 
     settings_of: dict[str, list[str]] = {}
     if algorithm == "zstd":
-        settings_of["zstd"] = [f"zstd_comp_level  {max(1, min(19, level))};"]
-        settings_of["brotli"] = ["brotli_comp_level  4;"]
-        settings_of["gzip"] = ["gzip_comp_level  5;"]
+        levels = _COMPRESSION_EFFORTS.get(str(opts.get("compression_effort"))) or (
+            max(1, min(19, level)), *_COMPRESSION_EFFORTS["balanced"][1:])
+        settings_of = {name: [f"{name}_comp_level  {n};"] for name, n in zip(("zstd", "brotli", "gzip"), levels)}
     elif algorithm == "brotli":
         # HAProxy window was lgwin bits (10-24); nginx wants a size.
         settings_of["brotli"] = [

@@ -1162,21 +1162,25 @@
     },
     "compression": {
       "title": "Compression des réponses",
-      "algorithm": "Algorithme",
-      "algorithmNone": "Aucun",
-      "algorithmZstd": "Zstd (recommandé)",
-      "algorithmGzip": "Gzip (natif)",
-      "algorithmDeflate": "Deflate (rendu en gzip)",
-      "algorithmRawDeflate": "Raw Deflate (rendu en gzip)",
-      "algorithmBrotli": "Brotli",
-      "levelQuality": "Niveau (1-19)",
-      "quality": "Qualité (0-11)",
-      "contentTypes": "Content Types (préfixes séparés par virgules, vide = tous les types textuels)",
-      "contentTypesPlaceholder": "text/,application/json",
-      "window": "Fenêtre (10-24)",
-      "offload": "Offload (supprimer Accept-Encoding de la requête backend)",
-      "levelGzip": "Niveau (1-9)",
-      "deflateCollapseNotice": "Deflate et Raw Deflate n’ont pas de filtre de sortie distinct dans Angie ; les deux émettent actuellement une compression gzip."
+      "enable": "Compresser les réponses",
+      "enableHelp": "Réduit la taille du texte : HTML, CSS, JavaScript, JSON, etc. Chaque visiteur reçoit le meilleur format parmi Zstd, Brotli et Gzip que son navigateur prend en charge.",
+      "effort": "Effort",
+      "efforts": {
+        "fast": "Rapide",
+        "balanced": "Équilibré (recommandé)",
+        "smallest": "Taille minimale"
+      },
+      "effortHelp": {
+        "fast": "Consomme le moins de CPU. Les réponses sont un peu plus volumineuses.",
+        "balanced": "Convient à la plupart des sites.",
+        "smallest": "Les réponses sont plus petites de quelques pour cent, pour un temps CPU plusieurs fois supérieur.",
+        "before": "Le backend garde ce réglage jusqu'à ce que vous en choisissiez un autre. Les autres choix proposent toujours Zstd, Brotli et Gzip."
+      },
+      "before": "Comme avant : {{algorithm}}, niveau {{level}}",
+      "contentTypes": "Types de contenu",
+      "contentTypesHelp": "Types ou préfixes à compresser, séparés par des virgules, par exemple text/ ou application/json. Vide : tous les types textuels (CSS, JavaScript, JSON, XML, SVG et autres). Le HTML est toujours compressé.",
+      "offload": "Confier toute la compression à coreX",
+      "offloadHelp": "Demande au backend des réponses non compressées. Sinon, un backend qui compresse lui-même garde son propre format, souvent Gzip, pour tous les visiteurs."
     },
     "warnings": {
       "sourceRedundant": "L'algorithme 'source' fournit déjà une affinité par IP source ; une stick table 'ip' est redondante.",
@@ -1278,11 +1282,6 @@
       "stickTableType": "Type de clé stocké dans la stick table (IP, cookie, binaire, etc.).",
       "resolvers": "Section de résolveur DNS utilisée pour la résolution dynamique des serveurs.",
       "hostHeader": "En-tête Host envoyé au backend, remplaçant la requête originale.",
-      "compressionAlgorithm": "Algorithme de compression à appliquer aux réponses éligibles. Deflate et Raw Deflate se replient actuellement sur gzip dans Angie (pas de filtre de sortie deflate distinct). Si le backend sert déjà du contenu précompressé (en-tête Content-Encoding), choisissez « Aucun » — Angie laissera passer la compression du backend intacte. Les navigateurs sans Zstd reçoivent Brotli, et ceux sans Brotli reçoivent Gzip.",
-      "compressionLevelQuality": "Niveau de compression ; plus élevé signifie une sortie plus petite mais plus de CPU.",
-      "compressionContentTypes": "Types ou préfixes à compresser, séparés par des virgules, par exemple text/ ou application/json. Vide : tous les types textuels (CSS, JavaScript, JSON, XML, SVG et autres). Le HTML est toujours compressé.",
-      "compressionWindow": "Taille de fenêtre de compression Brotli (10-24).",
-      "compressionOffload": "Supprimer `Accept-Encoding` avant d'envoyer la requête au backend.",
       "stickySessions": "Acheminer les clients revenant vers le même serveur backend en utilisant un cookie.",
       "redispatch": "Envoyer une requête à un autre serveur après un échec de connexion.",
       "stickTable": "Activer une table partagée en mémoire pour le suivi de l'état client.",

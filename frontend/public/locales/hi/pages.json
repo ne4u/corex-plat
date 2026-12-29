@@ -1162,21 +1162,25 @@
     },
     "compression": {
       "title": "प्रतिक्रिया संपीड़न",
-      "algorithm": "एल्गोरिथम",
-      "algorithmNone": "कोई नहीं",
-      "algorithmZstd": "Zstd (अनुशंसित)",
-      "algorithmGzip": "Gzip (नेटिव)",
-      "algorithmDeflate": "Deflate (gzip के रूप में)",
-      "algorithmRawDeflate": "Raw Deflate (gzip के रूप में)",
-      "algorithmBrotli": "Brotli",
-      "levelQuality": "स्तर (1-19)",
-      "quality": "गुणवत्ता (0-11)",
-      "contentTypes": "कंटेंट प्रकार (अल्पविराम से अलग उपसर्ग, रिक्त = सभी टेक्स्ट जैसे प्रकार)",
-      "contentTypesPlaceholder": "text/,application/json",
-      "window": "विंडो (10-24)",
-      "offload": "ऑफलोड (बैकएंड अनुरोध से Accept-Encoding हटाएं)",
-      "levelGzip": "स्तर (1-9)",
-      "deflateCollapseNotice": "Deflate और Raw Deflate के लिए Angie में अलग आउटपुट फ़िल्टर नहीं है; दोनों वर्तमान में gzip संपीड़न उत्सर्जित करते हैं।"
+      "enable": "प्रतिक्रियाएं संपीड़ित करें",
+      "enableHelp": "HTML, CSS, JavaScript और JSON जैसे टेक्स्ट को छोटा करता है। हर विज़िटर को Zstd, Brotli और Gzip में से वह सबसे अच्छा प्रारूप मिलता है जिसे उसका ब्राउज़र समर्थन करता है।",
+      "effort": "प्रयास",
+      "efforts": {
+        "fast": "तेज़",
+        "balanced": "संतुलित (अनुशंसित)",
+        "smallest": "सबसे छोटा"
+      },
+      "effortHelp": {
+        "fast": "सबसे कम CPU लेता है। प्रतिक्रियाएं थोड़ी बड़ी होती हैं।",
+        "balanced": "अधिकतर साइटों के लिए सही।",
+        "smallest": "प्रतिक्रियाएं कुछ प्रतिशत छोटी होती हैं, पर CPU समय कई गुना लगता है।",
+        "before": "जब तक आप कुछ और नहीं चुनते, बैकएंड यही सेटिंग रखता है। बाकी विकल्प हमेशा Zstd, Brotli और Gzip देते हैं।"
+      },
+      "before": "पहले जैसा: {{algorithm}}, स्तर {{level}}",
+      "contentTypes": "कंटेंट प्रकार",
+      "contentTypesHelp": "संपीड़ित किए जाने वाले प्रकार या उपसर्ग, अल्पविराम से अलग, जैसे text/ या application/json। खाली: सभी टेक्स्ट जैसे प्रकार (CSS, JavaScript, JSON, XML, SVG आदि)। HTML हमेशा संपीड़ित होता है।",
+      "offload": "सारा संपीड़न coreX को करने दें",
+      "offloadHelp": "बैकएंड से असंपीड़ित प्रतिक्रियाएं मांगता है। इसके बिना, खुद संपीड़न करने वाला बैकएंड सभी विज़िटर के लिए अपना ही प्रारूप रखता है, अक्सर Gzip।"
     },
     "warnings": {
       "sourceRedundant": "एल्गोरिथम 'source' पहले से स्रोत-IP आत्मीयता प्रदान करता है; एक 'ip' स्टिक टेबल अनावश्यक है।",
@@ -1278,11 +1282,6 @@
       "stickTableType": "स्टिक टेबल में संग्रहीत कुंजी प्रकार (IP, cookie, binary, आदि)।",
       "resolvers": "DNS रिज़ॉल्वर सेक्शन जो डायनामिक सर्वर रिज़ॉल्यूशन के लिए उपयोग होता है।",
       "hostHeader": "बैकएंड को भेजा गया होस्ट हेडर, मूल अनुरोध को ओवरराइड करते हुए।",
-      "compressionAlgorithm": "पात्र प्रतिक्रियाओं पर लागू करने के लिए संपीड़न एल्गोरिथम। Deflate और Raw Deflate वर्तमान में Angie में gzip में सिमट जाते हैं (अलग deflate आउटपुट फ़िल्टर नहीं)। यदि बैकएंड पहले से पूर्व-संपीड़ित सामग्री (Content-Encoding हेडर) देता है, तो इसे \"कोई नहीं\" पर सेट करें — Angie बैकएंड संपीड़न को ज्यों का त्यों पास करेगा। जिन ब्राउज़रों में Zstd नहीं है उन्हें Brotli मिलता है, और जिनमें Brotli भी नहीं है उन्हें Gzip।",
-      "compressionLevelQuality": "संपीड़न स्तर; अधिक का अर्थ छोटा आउटपुट लेकिन अधिक CPU।",
-      "compressionContentTypes": "संपीड़ित किए जाने वाले प्रकार या उपसर्ग, अल्पविराम से अलग, जैसे text/ या application/json। खाली: सभी टेक्स्ट जैसे प्रकार (CSS, JavaScript, JSON, XML, SVG आदि)। HTML हमेशा संपीड़ित होता है।",
-      "compressionWindow": "Brotli संपीड़न विंडो आकार (10-24)।",
-      "compressionOffload": "अनुरोध को बैकएंड पर भेजने से पहले `Accept-Encoding` हटाएं।",
       "stickySessions": "कुकी का उपयोग करके वापस आने वाले क्लाइंट को उसी बैकएंड सर्वर पर रूट करें।",
       "redispatch": "कनेक्शन विफलता के बाद अनुरोध को दूसरे सर्वर पर भेजें।",
       "stickTable": "क्लाइंट स्थिति ट्रैक करने के लिए साझा इन-मेमोरी टेबल सक्षम करें।",

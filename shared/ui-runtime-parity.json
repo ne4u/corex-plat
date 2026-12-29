@@ -195,11 +195,11 @@
     },
     {
       "surface": "backend",
-      "field": "options.compression_algorithm,options.compression_quality,options.compression_level,options.compression_content_types,options.compression_window,options.compression_offload",
+      "field": "options.compression_algorithm,options.compression_effort,options.compression_quality,options.compression_level,options.compression_content_types,options.compression_window,options.compression_offload",
       "status": "partial",
       "consumer": "angie",
       "ui": "visible",
-      "notes": "gzip/brotli/zstd render with semantic differences; deflate and raw-deflate intentionally collapse to gzip on (Angie has no raw-deflate output filter). UI compression_level drives gzip/zstd; compression_quality drives brotli."
+      "notes": "The UI offers zstd, brotli and gzip together (compression_algorithm zstd) with compression_effort fast, balanced or smallest, which sets the level of all three. A single algorithm with its own level (compression_level for gzip/zstd, compression_quality and compression_window for brotli) still works for backends that have it and through the API; deflate and raw-deflate are gzip."
     },
     {
       "surface": "backend",

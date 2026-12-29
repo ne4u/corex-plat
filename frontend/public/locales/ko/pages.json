@@ -1162,21 +1162,25 @@
     },
     "compression": {
       "title": "응답 압축",
-      "algorithm": "알고리즘",
-      "algorithmNone": "없음",
-      "algorithmZstd": "Zstd (권장)",
-      "algorithmGzip": "Gzip (네이티브)",
-      "algorithmDeflate": "Deflate (gzip으로 렌더링)",
-      "algorithmRawDeflate": "Raw Deflate (gzip으로 렌더링)",
-      "algorithmBrotli": "Brotli",
-      "levelQuality": "레벨 (1-19)",
-      "quality": "품질 (0-11)",
-      "contentTypes": "콘텐츠 유형 (쉼표로 구분된 접두사, 비어 있음 = 모든 텍스트 계열)",
-      "contentTypesPlaceholder": "text/,application/json",
-      "window": "윈도우 (10-24)",
-      "offload": "오프로드 (백엔드 요청에서 Accept-Encoding 제거)",
-      "levelGzip": "레벨 (1-9)",
-      "deflateCollapseNotice": "Deflate와 Raw Deflate는 Angie에 별도 출력 필터가 없으며 현재 모두 gzip 압축을 내보냅니다."
+      "enable": "응답 압축",
+      "enableHelp": "HTML, CSS, JavaScript, JSON 같은 텍스트를 줄입니다. 방문자마다 Zstd, Brotli, Gzip 중 브라우저가 지원하는 가장 좋은 형식을 받습니다.",
+      "effort": "압축 강도",
+      "efforts": {
+        "fast": "빠름",
+        "balanced": "균형 (권장)",
+        "smallest": "최소 크기"
+      },
+      "effortHelp": {
+        "fast": "CPU를 가장 적게 사용합니다. 응답이 조금 더 큽니다.",
+        "balanced": "대부분의 사이트에 적합합니다.",
+        "smallest": "응답이 몇 퍼센트 더 작아지지만 CPU 시간이 몇 배로 늘어납니다.",
+        "before": "다른 항목을 선택할 때까지 백엔드는 이 설정을 유지합니다. 다른 항목은 항상 Zstd, Brotli, Gzip을 제공합니다."
+      },
+      "before": "이전 설정: {{algorithm}}, 레벨 {{level}}",
+      "contentTypes": "콘텐츠 유형",
+      "contentTypesHelp": "압축할 유형 또는 접두사(쉼표로 구분, 예: text/, application/json). 비어 있으면 모든 텍스트 계열 유형(CSS, JavaScript, JSON, XML, SVG 등)입니다. HTML은 항상 압축됩니다.",
+      "offload": "모든 압축을 coreX에 맡기기",
+      "offloadHelp": "백엔드에 압축되지 않은 응답을 요청합니다. 끄면 직접 압축하는 백엔드의 형식(대개 Gzip)이 모든 방문자에게 그대로 전달됩니다."
     },
     "warnings": {
       "sourceRedundant": "알고리즘 'source'가 이미 소스 IP 선호도를 제공하므로 'ip' 스틱 테이블은 중복됩니다.",
@@ -1278,11 +1282,6 @@
       "stickTableType": "스틱 테이블에 저장된 키 유형 (IP, cookie, binary 등).",
       "resolvers": "동적 서버 해석에 사용되는 DNS 리졸버 섹션입니다.",
       "hostHeader": "백엔드로 전송되는 호스트 헤더, 원래 요청을 재정의합니다.",
-      "compressionAlgorithm": "적격 응답에 적용할 압축 알고리즘입니다. Deflate와 Raw Deflate는 현재 Angie에서 gzip으로 접힙니다(별도 deflate 출력 필터 없음). 백엔드가 이미 사전 압축 콘텐츠(Content-Encoding 헤더)를 제공하면 \"없음\"으로 설정하세요 — Angie가 백엔드 압축을 그대로 전달합니다. Zstd를 지원하지 않는 브라우저는 Brotli를, Brotli도 지원하지 않으면 Gzip을 받습니다.",
-      "compressionLevelQuality": "압축 레벨; 높을수록 출력이 작지만 CPU 사용량이 많습니다.",
-      "compressionContentTypes": "압축할 유형 또는 접두사(쉼표로 구분, 예: text/, application/json). 비어 있으면 모든 텍스트 계열 유형(CSS, JavaScript, JSON, XML, SVG 등)입니다. HTML은 항상 압축됩니다.",
-      "compressionWindow": "Brotli 압축 윈도우 크기 (10-24).",
-      "compressionOffload": "요청을 백엔드로 보내기 전에 `Accept-Encoding`을 제거합니다.",
       "stickySessions": "쿠키를 사용하여 돌아오는 클라이언트를 동일한 백엔드 서버로 라우팅합니다.",
       "redispatch": "연결 실패 후 요청을 다른 서버로 전송합니다.",
       "stickTable": "클라이언트 상태 추적을 위한 공유 메모리 내 테이블을 활성화합니다.",
