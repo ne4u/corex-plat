@@ -14,7 +14,7 @@ const chip = (on: boolean) => cn(
   on ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-400' : 'border-subtle bg-muted text-muted-foreground hover:bg-subtle',
 )
 
-function CustomForm({ value, onApply }: { value: TimeWindow; onApply: (window: FixedWindow) => void }) {
+function CustomForm({ value, chart, onApply }: { value: TimeWindow; chart: boolean; onApply: (window: FixedWindow) => void }) {
   const { t } = useTranslation(['pages', 'common'])
   const { timezone } = useDateTime()
   const ids = useId()
@@ -59,7 +59,7 @@ function CustomForm({ value, onApply }: { value: TimeWindow; onApply: (window: F
       ))}
       {invalid && <p role="alert" className="text-xs text-red-400">{t('pages:metrics.window.invalid')}</p>}
       <Button type="submit" size="sm" className="w-full">{t('common:actions.apply')}</Button>
-      <p className="text-xs text-muted-foreground">{t('pages:metrics.window.hint')}</p>
+      {chart && <p className="text-xs text-muted-foreground">{t('pages:metrics.window.hint')}</p>}
     </form>
   )
 }
@@ -70,9 +70,11 @@ interface Props {
   onCustom: (window: FixedWindow) => void
   /** Back to the window before a custom one. */
   onBack?: () => void
+  /** Whether the page has a chart to select a window in. */
+  chart?: boolean
 }
 
-export default function TimeWindowPicker({ value, onPreset, onCustom, onBack }: Props) {
+export default function TimeWindowPicker({ value, onPreset, onCustom, onBack, chart = true }: Props) {
   const { t } = useTranslation('pages')
   const { timezone, formatTimeCompact, formatDateTimeCompact } = useDateTime()
   const [open, setOpen] = useState(false)
@@ -127,6 +129,7 @@ export default function TimeWindowPicker({ value, onPreset, onCustom, onBack }: 
           >
             <CustomForm
               value={value}
+              chart={chart}
               onApply={(window) => {
                 close()
                 onCustom(window)

@@ -221,3 +221,132 @@ def test_audit_events_all_includes_non_config(client, db):
     # Should include both types
     assert any(e["config_change"] is False for e in events)
     assert any(e["config_change"] is True for e in events)
+
+
+def _event(db, **over):
+    from app.models.base import utcnow
+    from app.models.models import AuditEvent
+
+    event = AuditEvent(**{
+        "action": "create_backend", "method": "POST", "path": "/api/v1/backends", "username": "alex",
+        "resource_type": "backend", "ip_address": "10.20.0.14", "status_code": 200, "config_change": True,
+        "created_at": utcnow(), **over,
+    })  # fmt: skip
+    db.add(event)
+    db.commit()
+    return event.id
+
+
+def _ids(client, **params):
+    res = client.get("/api/v1/audit-events", params=params)
+    assert res.status_code == 200
+    return [e["id"] for e in res.json()]
+
+
+def _applied(db, when):
+    from app.services.settings import set_setting
+
+    set_setting(db, "last_applied_at", when.isoformat())
+    db.commit()
+
+
+def test_exact_filters_match_the_whole_value(client, db):
+    wanted = _event(db)
+    other = _event(
+        db, username="alexandra", ip_address="10.20.0.140", action="create_backend_rule", resource_type="backend_rule"
+    )
+    for name, value in {
+        "username": "alex", "ip_address": "10.20.0.14", "action": "create_backend", "resource": "backend",
+    }.items():  # fmt: skip
+        assert _ids(client, **{name: value, "exact": "true"}) == [wanted], name
+        # Without it, a part is enough, as before.
+        assert _ids(client, **{name: value}) == [other, wanted], name
+
+
+def test_failed_filter(client, db):
+    good, refused, broken = _event(db), _event(db, status_code=422), _event(db, status_code=500)
+    assert _ids(client, failed="true") == [broken, refused]
+    assert _ids(client, failed="false") == [good]
+
+
+def test_only_changes_are_pending_or_applied(client, db):
+    from datetime import timedelta
+
+    from app.models.base import utcnow
+
+    now = utcnow()
+    ids = {}
+    for when, at in {"applied": now - timedelta(hours=2), "pending": now}.items():
+        ids[when] = _event(db, created_at=at)
+        # Nobody knows what a request changed that ended with an error of the server.
+        ids[f"{when} 500"] = _event(db, created_at=at, status_code=500)
+        ids[f"{when} refused"] = _event(db, created_at=at, status_code=422)
+        ids[f"{when} login"] = _event(db, created_at=at, action="login", config_change=False)
+    _applied(db, now - timedelta(hours=1))
+
+    states = {e["id"]: e["state"] for e in client.get("/api/v1/audit-events").json()}
+    assert {name: states[i] for name, i in ids.items()} == {
+        "applied": "applied", "applied 500": "applied", "applied refused": None, "applied login": None,
+        "pending": "pending", "pending 500": "pending", "pending refused": None, "pending login": None,
+    }  # fmt: skip
+    # The filters say the same as the field.
+    for state, has_snapshot in {"applied": "true", "pending": "false"}.items():
+        assert set(_ids(client, has_snapshot=has_snapshot)) == {ids[state], ids[f"{state} 500"]}
+
+
+def test_nothing_is_applied_before_the_first_apply(client, db):
+    pending = _event(db)
+    assert _ids(client, has_snapshot="true") == []
+    assert _ids(client, has_snapshot="false") == [pending]
+
+
+def test_events_before_a_deleted_snapshot_are_not_put_under_a_later_one(client, db):
+    import csv
+    import io
+    from datetime import timedelta
+
+    from app.models.base import utcnow
+    from app.models.tasks import ConfigSnapshot
+
+    now = utcnow()
+    old, same, new = (_event(db, created_at=now - timedelta(hours=hours)) for hours in (5, 3, 2))
+    for number, hours in {7: 3, 8: 1}.items():
+        db.add(ConfigSnapshot(id=number, snapshot_path=f"/tmp/{number}.json", created_at=now - timedelta(hours=hours)))
+    _applied(db, now - timedelta(hours=1))
+
+    events = {e["id"]: e for e in client.get("/api/v1/audit-events").json()}
+    assert events[new]["snapshot_id"] == 8
+    # All that are gone are older than 7, so none of them can be the first after an event of that moment.
+    assert events[same]["snapshot_id"] == 7
+    # Snapshots 1 to 6 are gone. One of them may have been the first after it.
+    assert events[old]["snapshot_id"] is None
+    assert events[old]["state"] == "applied"
+
+    rows = csv.DictReader(io.StringIO(client.get("/api/v1/audit-events/export").text))
+    assert {int(row["id"]): row["snapshot_id"] for row in rows} == {old: "", same: "7", new: "8"}
+
+
+def test_export_uses_the_same_filters_as_the_list(client, db):
+    import csv
+    import io
+
+    _event(db, username="alexandra")
+    _event(db, status_code=422)
+    wanted = _event(db)
+    params = {"username": "alex", "exact": "true", "failed": "false", "has_snapshot": "false"}
+    res = client.get("/api/v1/audit-events/export", params=params)
+    assert [int(row["id"]) for row in csv.DictReader(io.StringIO(res.text))] == [wanted] == _ids(client, **params)
+
+
+def test_a_sign_in_says_who_it_was(client, db):
+    from app.core.security import get_password_hash
+    from app.models.models import User
+
+    db.add(User(username="sam", hashed_password=get_password_hash("Correct-horse-9"), role="admin"))
+    db.commit()
+    for password in ("wrong", "Correct-horse-9"):
+        client.post("/api/v1/auth/token", data={"username": "sam", "password": password})
+    events = client.get("/api/v1/audit-events", params={"action": "login"}).json()
+    # The name of a failed one is not recorded: people type passwords there.
+    assert [(e["status_code"], e["username"]) for e in events] == [(200, "sam"), (401, None)]
+    assert all(e["payload"] is None for e in events)

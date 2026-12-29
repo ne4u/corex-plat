@@ -511,6 +511,7 @@ export interface AuditEventFilters {
   resource?: string
   ip?: string
   hasSnapshot?: boolean
+  failed?: boolean
 }
 
 export interface AuditEventFilterOptions {
@@ -537,36 +538,22 @@ export interface AuditEvent {
   config_change: boolean
   snapshot_comment: string | null
   snapshot_created_at: string | null
+  /** Null for what needs no apply, such as a sign-in or a refused request. */
+  state: 'pending' | 'applied' | null
 }
 
+const auditParams = (filters: AuditEventFilters, from: string, to: string) => ({
+  username: filters.username, action: filters.action, resource: filters.resource, ip_address: filters.ip,
+  // The filters are chosen from lists: "alex" is not "alexandra".
+  exact: true, has_snapshot: filters.hasSnapshot, failed: filters.failed, from, to,
+})
+
 export const auditEvents = {
-  list: (limit = 100, filters?: AuditEventFilters, fromDate?: string, toDate?: string) =>
-    api.get('/audit-events', {
-      params: {
-        limit,
-        username: filters?.username,
-        action: filters?.action,
-        resource: filters?.resource,
-        ip_address: filters?.ip,
-        has_snapshot: filters?.hasSnapshot,
-        from: fromDate,
-        to: toDate,
-      },
-    }),
-  filterOptions: () => api.get('/audit-events/filters'),
-  export: (fromDate?: string, toDate?: string, filters?: AuditEventFilters) =>
-    api.get('/audit-events/export', {
-      params: {
-        from: fromDate,
-        to: toDate,
-        username: filters?.username,
-        action: filters?.action,
-        resource: filters?.resource,
-        ip_address: filters?.ip,
-        has_snapshot: filters?.hasSnapshot,
-      },
-      responseType: 'blob',
-    }),
+  list: (limit: number, filters: AuditEventFilters, from: string, to: string) =>
+    api.get<AuditEvent[]>('/audit-events', { params: { limit, ...auditParams(filters, from, to) } }),
+  filterOptions: () => api.get<AuditEventFilterOptions>('/audit-events/filters'),
+  export: (from: string, to: string, filters: AuditEventFilters) =>
+    api.get<Blob>('/audit-events/export', { params: auditParams(filters, from, to), responseType: 'blob' }),
 }
 
 export const systemBackup = {

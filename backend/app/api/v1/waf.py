@@ -606,7 +606,7 @@ def _event_result(event: dict[str, Any], module: str) -> str:
 
 
 def _event_has(event: dict[str, Any], module: str, text: str) -> bool:
-    """As the search in frontend/src/components/waf/EventsTab.tsx."""
+    """As the search in frontend/src/components/logging/EventsTab.tsx."""
     signatures = (event.get("rules") or [event]) if module == "waf" else []
     values = [event.get(k) for k in ("client", "uri", "host", "unique_id", "msg", "ja4")]
     values += [one.get(k) for one in signatures for k in ("rule_id", "msg", "target", "severity")]

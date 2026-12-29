@@ -1,13 +1,13 @@
 import { ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useSearchParams } from 'react-router-dom'
-import { Download, FileText, Library, Plus, Shield, ShieldAlert, ShieldOff, Upload, WandSparkles, Zap } from 'lucide-react'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import { Download, FileText, Library, Plus, Shield, ShieldOff, Upload, WandSparkles, Zap } from 'lucide-react'
 import { LoadState } from '../components/apiArmor/shared'
 import { Button, Tabs } from '../components/ui'
 import CrsTab from '../components/waf/CrsTab'
-import EventsTab, { EventFilter } from '../components/waf/EventsTab'
 import ExceptionDialog from '../components/waf/ExceptionDialog'
 import ExceptionsTab from '../components/waf/ExceptionsTab'
+import { loadWafData } from '../components/waf/loadData'
 import PoliciesTab, { Health } from '../components/waf/PoliciesTab'
 import PolicyDialog, { PolicyFields } from '../components/waf/PolicyDialog'
 import VersionsDialog from '../components/waf/VersionsDialog'
@@ -19,50 +19,43 @@ import useConfirmedDelete from '../hooks/useConfirmedDelete'
 import useLoad from '../hooks/useLoad'
 import { notifyConfigChanged } from '../lib/configStatus'
 import { moveRule } from '../lib/securityRules'
-import { exceptionFor, ExceptionFields, WafData, WafEvent, WafException, WafPolicy } from '../lib/waf'
-import { backends, listeners, waf, wafExceptions, wafRules } from '../services/api'
+import { ExceptionFields, WafException, WafPolicy } from '../lib/waf'
+import { waf, wafExceptions, wafRules } from '../services/api'
 
 const TABS = [
   { id: 'policies', icon: FileText },
   { id: 'exceptions', icon: ShieldOff },
-  { id: 'events', icon: ShieldAlert },
   { id: 'crs', icon: Library },
   { id: 'vpatches', icon: Zap },
 ] as const
 
 type Dialog =
   | { kind: 'policy'; policy?: WafPolicy; start?: Partial<WafPolicy>; isNew: boolean }
-  | { kind: 'exception'; exception?: WafException | ExceptionFields; id?: number; event?: WafEvent; isNew: boolean }
+  | { kind: 'exception'; exception?: WafException | ExceptionFields; id?: number; isNew: boolean }
   | { kind: 'versions'; policy: WafPolicy }
-
-async function loadData(): Promise<WafData> {
-  const [policies, exceptions, edges, pools, crs] = await Promise.all([
-    wafRules.list(), wafExceptions.list(), listeners.list(), backends.list(),
-    // The page works without it.
-    waf.crs.status().then(({ data }) => data, () => null),
-  ])
-  return { policies: policies.data, exceptions: exceptions.data, listeners: edges.data, backends: pools.data, crs }
-}
 
 // Asks the agent, so the page does not wait for it.
 const loadHealth = (): Promise<Health | null> => waf.health().then(({ data }) => data, () => null)
 
 export default function Waf() {
+  const [params] = useSearchParams()
+  // The events of all protections are on the Logging page now. Bookmarks still point here.
+  return params.get('tab') === 'events' ? <Navigate to={`/logs?${params}`} replace /> : <WafSignatures />
+}
+
+function WafSignatures() {
   const { t } = useTranslation(['pages', 'common'])
   const [params, setParams] = useSearchParams()
   const { addNotification } = useNotifications()
   const confirmDelete = useConfirmedDelete()
   const { busy, run } = useAction()
-  const { data, error, reload } = useLoad(loadData)
+  const { data, error, reload } = useLoad(loadWafData)
   const { data: health } = useLoad(loadHealth)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [wizard, setWizard] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const tab = TABS.find(({ id }) => id === params.get('tab'))?.id ?? 'policies'
-  const filter: EventFilter = { module: params.get('module') ?? '', result: params.get('result') ?? '', listener: params.get('listener') ?? '', search: params.get('search') ?? '', view: params.get('view') ?? '' }
-  const setFilter = (change: Partial<EventFilter>) =>
-    setParams({ tab: 'events', ...Object.fromEntries(Object.entries({ ...filter, ...change }).filter(([, value]) => value)) }, { replace: true })
 
   const changed = async () => {
     await reload()
@@ -163,7 +156,9 @@ export default function Waf() {
             : tab === 'policies' && <Button icon={Plus} disabled={!data} onClick={() => addPolicy()}>{t('pages:waf.addPolicy')}</Button>}
         </div>
       </div>
-      <p className="max-w-3xl text-sm text-muted-foreground">{t('pages:waf.description')}</p>
+      <p className="max-w-3xl text-sm text-muted-foreground">
+        {t('pages:waf.description')} <Link to="/logs?tab=events&module=waf" className="text-primary hover:underline">{t('pages:waf.toEvents')}</Link>
+      </p>
 
       <Tabs
         tabs={TABS.map(({ id, icon }) => ({ id, icon, label: t(`pages:waf.tabs.${id}`) }))}
@@ -213,14 +208,6 @@ export default function Waf() {
           onRemove={(exception) => void confirmDelete(t('pages:waf.exceptions.confirmDelete', { name: exception.name }), () => wafExceptions.remove(exception.id), changed)}
         />
       )}
-      {data && tab === 'events' && (
-        <EventsTab
-          data={data}
-          filter={filter}
-          onFilter={setFilter}
-          onException={(event, signature) => setDialog({ kind: 'exception', exception: exceptionFor(event, signature, data.policies, data.listeners), event, isNew: true })}
-        />
-      )}
       {tab === 'crs' && <CrsTab onChanged={changed} />}
       {data && tab === 'vpatches' && <VirtualPatchesTab data={data} />}
 
@@ -228,7 +215,7 @@ export default function Waf() {
         <PolicyDialog data={data} policy={dialog.policy} start={dialog.start} isNew={dialog.isNew} onSave={savePolicy} onClose={() => setDialog(null)} />
       )}
       {data && dialog?.kind === 'exception' && (
-        <ExceptionDialog data={data} exception={dialog.exception} event={dialog.event} isNew={dialog.isNew} onSave={saveException} onClose={() => setDialog(null)} />
+        <ExceptionDialog data={data} exception={dialog.exception} isNew={dialog.isNew} onSave={saveException} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === 'versions' && <VersionsDialog policy={dialog.policy} onRestored={changed} onClose={() => setDialog(null)} />}
       {wizard && <ProtectSiteWizard onClose={() => setWizard(false)} onDone={() => void changed()} />}

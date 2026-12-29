@@ -1,367 +1,229 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ClipboardList, ChevronDown, ChevronRight, Clock, CheckCircle, Package, Activity } from 'lucide-react'
-import { auditEvents, type AuditEvent, type AuditEventFilters, type AuditEventFilterOptions } from '../services/api'
-import useApiList from '../hooks/useApiList'
+import { useSearchParams } from 'react-router-dom'
+import { ChevronRight, ClipboardList, Download, PackageCheck, RefreshCw } from 'lucide-react'
+import { LoadState } from '../components/apiArmor/shared'
+import TimeWindowPicker from '../components/metrics/TimeWindowPicker'
+import { EmptyRow, SecondLine, TableCard, Th } from '../components/pageProtect/layout'
+import { Badge, Button } from '../components/ui'
 import { useDateTime } from '../contexts/DateTimeContext'
-import { toDatetimeLocalInTz, fromDatetimeLocalToUtc } from '../lib/dateTime'
+import useLoad from '../hooks/useLoad'
+import { type Apply, failed, payloadOf, readable, subjectOf, timeline } from '../lib/audit'
+import { isFixed, resolveWindow, type TimeWindow, windowParams } from '../lib/timeWindow'
+import { cn } from '../lib/utils'
+import { auditEvents, type AuditEvent, type AuditEventFilterOptions, type AuditEventFilters } from '../services/api'
 
-const emptyFilters: AuditEventFilters = { username: '', action: '', resource: '', ip: '' }
+const SIZE = 100
+const DAY = 86_400
+const REFRESH = 30_000
+const FILTERS = ['state', 'result', 'user', 'action', 'resource', 'ip'] as const
+type Filter = (typeof FILTERS)[number]
 
-interface SnapshotGroup {
-  snapshotId: number | null  // null = "Earlier applies" (snapshot pruned)
-  comment: string | null
-  createdAt: string | null
-  events: AuditEvent[]
+const loadOptions = (): Promise<AuditEventFilterOptions> => auditEvents.filterOptions().then(({ data }) => data)
+
+function Details({ event }: { event: AuditEvent }) {
+  const { t } = useTranslation('pages')
+  const payload = payloadOf(event)
+  return (
+    <dl className="grid gap-x-6 gap-y-2 text-xs sm:grid-cols-[max-content_1fr]">
+      <dt className="text-muted-foreground">{t('auditLogs.request')}</dt>
+      <dd><code dir="ltr" className="[overflow-wrap:anywhere]">{event.method} {event.path}</code></dd>
+      <dt className="text-muted-foreground">{t('auditLogs.statusCode')}</dt>
+      <dd className="font-mono">{event.status_code ?? '–'}</dd>
+      <dt className="text-muted-foreground">{t('auditLogs.data')}</dt>
+      <dd className="min-w-0 space-y-1">
+        {payload
+          ? <pre dir="ltr" className="max-h-80 overflow-auto whitespace-pre-wrap rounded border border-border bg-background p-3 [overflow-wrap:anywhere]">{payload.text}</pre>
+          : <span className="text-muted-foreground">{t('auditLogs.noData')}</span>}
+        {payload?.size && <p className="text-muted-foreground">{t('auditLogs.cut', { size: Math.ceil(payload.size / 1024).toLocaleString() })}</p>}
+      </dd>
+    </dl>
+  )
 }
 
+function EventRow({ event }: { event: AuditEvent }) {
+  const { t } = useTranslation(['pages', 'common'])
+  const { formatDateTime } = useDateTime()
+  const [open, setOpen] = useState(false)
+  const time = formatDateTime(event.created_at)
+  const subject = subjectOf(event)
+  return (
+    <>
+      <tr className={cn('align-top', !open && 'border-b border-border last:border-0')}>
+        <td className="whitespace-nowrap py-2.5 pe-4 ps-3 text-muted-foreground">
+          <button type="button" className="flex items-center gap-1 hover:text-foreground" aria-expanded={open} aria-label={`${t('common:actions.details')}: ${time}`} onClick={() => setOpen(!open)}>
+            <ChevronRight className={cn('h-4 w-4 shrink-0 transition-transform', open ? 'rotate-90' : 'rtl:rotate-180')} /> <bdi dir="ltr">{time}</bdi>
+          </button>
+        </td>
+        <td className="py-2.5 pe-4 [overflow-wrap:anywhere]">
+          <span className="font-medium">{readable(event.action)}</span> {subject && <bdi className="text-muted-foreground">{subject}</bdi>}
+        </td>
+        <td className="py-2.5 pe-4 [overflow-wrap:anywhere]">
+          {event.username ?? <span className="text-muted-foreground">{t('common:status.unknown')}</span>}
+          {event.ip_address && <SecondLine className="font-mono">{event.ip_address}</SecondLine>}
+        </td>
+        <td className="py-2.5 pe-4">
+          <div className="flex flex-wrap gap-1.5">
+            {failed(event)
+              ? <Badge size="sm" variant="error">{t('pages:auditLogs.failedWith', { status: event.status_code })}</Badge>
+              : event.state !== 'pending' && <span className="text-muted-foreground">{t('pages:auditLogs.succeeded')}</span>}
+            {event.state === 'pending' && <Badge size="sm" variant="warning">{t('pages:auditLogs.notApplied')}</Badge>}
+          </div>
+        </td>
+      </tr>
+      {open && (
+        <tr className="border-b border-border last:border-0">
+          <td colSpan={4} className="px-4 pb-4 ps-8"><Details event={event} /></td>
+        </tr>
+      )}
+    </>
+  )
+}
+
+function ApplyRow({ apply }: { apply: Apply }) {
+  const { t } = useTranslation('pages')
+  const { formatDateTime } = useDateTime()
+  return (
+    <tr className="border-b border-border bg-muted/40">
+      <th scope="rowgroup" colSpan={4} className="px-3 py-2 text-start font-normal">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <PackageCheck className="h-4 w-4 shrink-0 text-green-400" />
+          <span className="font-medium">{apply.id === null ? t('auditLogs.appliedEarlier') : t('auditLogs.applied', { id: apply.id })}</span>
+          {apply.comment && <bdi className="min-w-0 text-secondary-foreground [overflow-wrap:anywhere]">{apply.comment}</bdi>}
+          {apply.id !== null && <span className="ms-auto text-xs text-muted-foreground"><bdi dir="ltr">{formatDateTime(apply.time)}</bdi></span>}
+        </div>
+      </th>
+    </tr>
+  )
+}
+
+/** Who changed what, and whether it is applied. */
 export default function AuditLogs() {
   const { t } = useTranslation(['pages', 'common'])
-  const { formatDateTime, timezone } = useDateTime()
-  const [limit, setLimit] = useState(100)
-  const [start, setStart] = useState('')
-  const [end, setEnd] = useState('')
-  const [filterInputs, setFilterInputs] = useState<AuditEventFilters>(emptyFilters)
-  const [filters, setFilters] = useState<AuditEventFilters>(emptyFilters)
-  const [snapshotFilter, setSnapshotFilter] = useState<'all' | 'pending' | 'applied'>('all')
-  const [expandedPayload, setExpandedPayload] = useState<number | null>(null)
-  const [expandedGroups, setExpandedGroups] = useState<Set<number>>(new Set())
-  const [filterOptions, setFilterOptions] = useState<AuditEventFilterOptions>({ usernames: [], actions: [], resource_types: [], ip_addresses: [] })
+  const text = (key: string, values: Record<string, unknown> = {}) => t(`pages:auditLogs.${key}`, values)
+  const [params, setParams] = useSearchParams()
+  const { data: options } = useLoad(loadOptions)
+  // The last one is on. Below it are those to go back to.
+  const [windows, setWindows] = useState<TimeWindow[]>([{ seconds: DAY }])
+  const [limit, setLimit] = useState(SIZE)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
 
+  const timeWindow = windows[windows.length - 1]
+  const [state, result, user, action, resource, ip] = FILTERS.map((name) => params.get(name) ?? '')
+  const filtered = FILTERS.some((name) => params.get(name))
+
+  const filters = useCallback((): [AuditEventFilters, string, string] => {
+    const { from, to } = windowParams(timeWindow)
+    return [{
+      username: user || undefined, action: action || undefined, resource: resource || undefined, ip: ip || undefined,
+      hasSnapshot: state === 'pending' ? false : state === 'applied' ? true : undefined,
+      failed: result === 'failed' ? true : result === 'succeeded' ? false : undefined,
+    }, from, to]
+  }, [timeWindow, state, result, user, action, resource, ip])
+
+  // One more than is shown tells whether there are more.
+  const load = useCallback(
+    (): Promise<{ events: AuditEvent[]; more: boolean }> => auditEvents.list(limit + 1, ...filters()).then(({ data }) => ({ events: data.slice(0, limit), more: data.length > limit })),
+    [limit, filters],
+  )
+  const { data: list, error, reload } = useLoad(load)
   useEffect(() => {
-    const now = new Date()
-    const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000)
-    setEnd(toDatetimeLocalInTz(now, timezone))
-    setStart(toDatetimeLocalInTz(yesterday, timezone))
-  }, [timezone])
+    if (isFixed(timeWindow)) return
+    const timer = setInterval(() => { if (!document.hidden) void reload() }, REFRESH)
+    return () => clearInterval(timer)
+  }, [timeWindow, reload])
 
-  useEffect(() => {
-    auditEvents.filterOptions()
-      .then(res => setFilterOptions(res.data))
-      .catch(() => {})
-  }, [])
-
-  const fetcherFilters = useMemo<AuditEventFilters>(() => ({
-    ...filters,
-    hasSnapshot: snapshotFilter === 'pending' ? false : snapshotFilter === 'applied' ? true : undefined,
-  }), [filters, snapshotFilter])
-
-  const fetcher = useCallback(() => {
-    const fromIso = start ? fromDatetimeLocalToUtc(start, timezone).toISOString() : undefined
-    const toIso = end ? fromDatetimeLocalToUtc(end, timezone).toISOString() : undefined
-    return auditEvents.list(limit, fetcherFilters, fromIso, toIso)
-  }, [limit, fetcherFilters, start, end, timezone])
-  const { items, reload, loading } = useApiList<AuditEvent>(fetcher)
-
-  const applyFilters = () => setFilters({ ...filterInputs })
-  const clearFilters = () => {
-    setFilterInputs(emptyFilters)
-    setFilters(emptyFilters)
+  const choose = (next: TimeWindow[]) => { setWindows(next); setLimit(SIZE) }
+  const filter = (name: Filter, value: string) => {
+    setParams((now) => {
+      if (value) now.set(name, value)
+      else now.delete(name)
+      return now
+    }, { replace: true })
+    setLimit(SIZE)
   }
 
   const exportCsv = async () => {
+    setExporting(true)
+    setExportError('')
     try {
-      const res = await auditEvents.export(
-        start ? fromDatetimeLocalToUtc(start, timezone).toISOString() : undefined,
-        end ? fromDatetimeLocalToUtc(end, timezone).toISOString() : undefined,
-        filters,
-      )
-      const blob = new Blob([res.data], { type: 'text/csv' })
-      const url = window.URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      const startName = start ? start.replace('T', ' ') : 'start'
-      const endName = end ? end.replace('T', ' ') : 'end'
-      a.download = `audit-events ${startName} to ${endName}.csv`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      window.URL.revokeObjectURL(url)
-    } catch (e) {
-      console.error(e)
-      alert(t('pages:auditLogs.exportFailed'))
+      const [chosen, from, to] = filters()
+      const { data } = await auditEvents.export(from, to, chosen)
+      const url = URL.createObjectURL(new Blob([data], { type: 'text/csv' }))
+      const link = document.createElement('a')
+      link.href = url
+      const range = resolveWindow(timeWindow)
+      link.download = `audit-events-${[range.from, range.to].map((time) => new Date(time).toISOString().slice(0, 16).replace(':', '')).join('-to-')}.csv`
+      link.click()
+      URL.revokeObjectURL(url)
+    } catch {
+      setExportError(text('exportFailed'))
+    } finally {
+      setExporting(false)
     }
   }
 
-  const toggleGroup = (snapshotId: number | null) => {
-    const key = snapshotId ?? -1
-    setExpandedGroups(prev => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
-
-  // Split events into pending (no snapshot, config-affecting), other (no
-  // snapshot, non-config), and grouped by snapshot (applied).
-  // Applied events with snapshot_id are grouped by snapshot.
-  // Applied events without snapshot_id (snapshot pruned) go to "Earlier applies".
-  const { pendingEvents, otherEvents, snapshotGroups } = useMemo(() => {
-    const pending: AuditEvent[] = []
-    const other: AuditEvent[] = []
-    const groupsMap = new Map<number, SnapshotGroup>()
-    let earlierGroup: SnapshotGroup | null = null
-    for (const event of items) {
-      if (event.snapshot_created_at == null) {
-        // Not applied — split into pending vs other by config_change
-        if (event.config_change === false) {
-          other.push(event)
-        } else {
-          pending.push(event)
-        }
-      } else if (event.snapshot_id != null) {
-        // Applied with a known snapshot — group by snapshot ID
-        let group = groupsMap.get(event.snapshot_id)
-        if (!group) {
-          group = {
-            snapshotId: event.snapshot_id,
-            comment: event.snapshot_comment,
-            createdAt: event.snapshot_created_at,
-            events: [],
-          }
-          groupsMap.set(event.snapshot_id, group)
-        }
-        group.events.push(event)
-      } else {
-        // Applied but snapshot record was pruned — "Earlier applies" bucket
-        if (!earlierGroup) {
-          earlierGroup = {
-            snapshotId: null,
-            comment: null,
-            createdAt: event.snapshot_created_at,
-            events: [],
-          }
-        }
-        earlierGroup.events.push(event)
-      }
-    }
-    // Sort groups by snapshot created_at descending; earlier group goes last
-    const groups = Array.from(groupsMap.values()).sort((a, b) => {
-      const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0
-      const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0
-      return bTime - aTime
-    })
-    if (earlierGroup) {
-      groups.push(earlierGroup)
-    }
-    return { pendingEvents: pending, otherEvents: other, snapshotGroups: groups }
-  }, [items])
-
-  const renderPayload = (event: AuditEvent) => {
-    if (!event.payload) return null
-    const isExpanded = expandedPayload === event.id
-    const payloadStr = JSON.stringify(event.payload, null, 2)
-    const isTruncated = !!(event.payload as Record<string, unknown>)?._truncated
-    return (
-      <div className="mt-1">
-        <button
-          onClick={() => setExpandedPayload(isExpanded ? null : event.id)}
-          className="text-xs text-primary hover:underline"
-        >
-          {isExpanded ? 'Hide' : 'Show'} payload{isTruncated ? ' (truncated)' : ''}
-        </button>
-        {isExpanded && (
-          <pre className="mt-1 p-2 bg-card rounded text-xs overflow-x-auto max-h-64 overflow-y-auto">
-            {payloadStr}
-          </pre>
-        )}
-      </div>
-    )
-  }
-
-  const renderEventRow = (event: AuditEvent) => (
-    <div key={event.id} className="border-b border-border last:border-0 py-2 px-3">
-      <div className="flex items-center gap-3 text-sm flex-wrap">
-        <span className="text-muted-foreground whitespace-nowrap">{formatDateTime(event.created_at)}</span>
-        <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-subtle text-secondary-foreground">{event.method}</span>
-        <span className="font-medium text-primary">{event.action}</span>
-        {event.resource_type && (
-          <span className="text-secondary-foreground">
-            {event.resource_type}{event.resource_id ? ` #${event.resource_id}` : ''}
-          </span>
-        )}
-        <span className="text-muted-foreground font-mono text-xs flex-1 truncate">{event.path}</span>
-        <span className={`text-xs font-mono ${event.status_code && event.status_code < 400 ? 'text-green-400' : 'text-red-400'}`}>
-          {event.status_code}
-        </span>
-        <span className="text-muted-foreground text-xs">{event.ip_address || '-'}</span>
-        <span className="text-secondary-foreground text-xs">{event.username || 'anonymous'}</span>
-      </div>
-      {renderPayload(event)}
-    </div>
+  const picker = (name: Filter, value: string, all: string, choices: [string, string][]) => (
+    <select className="input !w-auto max-w-full sm:max-w-60" aria-label={text(`filters.${name}`)} value={value} onChange={(e) => filter(name, e.target.value)}>
+      <option value="">{all}</option>
+      {/* A link can ask for what never happened. */}
+      {(value && !choices.some(([key]) => key === value) ? [[value, value], ...choices] : choices).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+    </select>
   )
+  const named = (names: string[] = []) => names.map((name): [string, string] => [name, readable(name)]).sort(([, a], [, b]) => a.localeCompare(b))
+  const same = (names: string[] = []) => names.map((name): [string, string] => [name, name])
 
   return (
     <div className="space-y-4">
-      <h2 className="text-2xl font-bold flex items-center gap-2"><ClipboardList className="h-5 w-5 text-primary" /> {t('pages:auditLogs.title')}</h2>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-        {/* Filter form */}
-        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3">
-          <h3 className="text-sm font-semibold text-secondary-foreground">{t('pages:auditLogs.filters.title')}</h3>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="text-sm text-muted-foreground">{t('pages:auditLogs.filters.username')}</label>
-            <select
-              className="input py-1 w-36"
-              value={filterInputs.username || ''}
-              onChange={e => setFilterInputs({ ...filterInputs, username: e.target.value })}
-            >
-              <option value="">{t('pages:auditLogs.filters.any')}</option>
-              {filterOptions.usernames.map(u => <option key={u} value={u}>{u}</option>)}
-            </select>
-            <label className="text-sm text-muted-foreground">{t('pages:auditLogs.filters.action')}</label>
-            <select
-              className="input py-1 w-44"
-              value={filterInputs.action || ''}
-              onChange={e => setFilterInputs({ ...filterInputs, action: e.target.value })}
-            >
-              <option value="">{t('pages:auditLogs.filters.any')}</option>
-              {filterOptions.actions.map(a => <option key={a} value={a}>{a}</option>)}
-            </select>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="text-sm text-muted-foreground">{t('pages:auditLogs.filters.resource')}</label>
-            <select
-              className="input py-1 w-36"
-              value={filterInputs.resource || ''}
-              onChange={e => setFilterInputs({ ...filterInputs, resource: e.target.value })}
-            >
-              <option value="">{t('pages:auditLogs.filters.any')}</option>
-              {filterOptions.resource_types.map(r => <option key={r} value={r}>{r}</option>)}
-            </select>
-            <label className="text-sm text-muted-foreground">{t('pages:auditLogs.filters.ipAddress')}</label>
-            <select
-              className="input py-1 w-36"
-              value={filterInputs.ip || ''}
-              onChange={e => setFilterInputs({ ...filterInputs, ip: e.target.value })}
-            >
-              <option value="">{t('pages:auditLogs.filters.any')}</option>
-              {filterOptions.ip_addresses.map(ip => <option key={ip} value={ip}>{ip}</option>)}
-            </select>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="text-sm text-muted-foreground">{t('pages:auditLogs.filters.status')}</label>
-            <select
-              className="input py-1"
-              value={snapshotFilter}
-              onChange={e => setSnapshotFilter(e.target.value as 'all' | 'pending' | 'applied')}
-            >
-              <option value="all">{t('pages:auditLogs.filters.statusAll')}</option>
-              <option value="pending">{t('pages:auditLogs.filters.statusPending')}</option>
-              <option value="applied">{t('pages:auditLogs.filters.statusApplied')}</option>
-            </select>
-            <button onClick={applyFilters} className="btn-primary">{t('common:actions.apply')}</button>
-            <button onClick={clearFilters} className="btn-secondary">{t('pages:auditLogs.filters.clear')}</button>
-          </div>
-        </div>
-        {/* Export form */}
-        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3">
-          <h3 className="text-sm font-semibold text-secondary-foreground">{t('pages:auditLogs.exportCsv')}</h3>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="text-sm text-muted-foreground">{t('pages:auditLogs.filters.limit')}</label>
-            <select className="input py-1 w-24" value={limit} onChange={e => setLimit(Number(e.target.value))}>
-              <option value={50}>50</option>
-              <option value={100}>100</option>
-              <option value={250}>250</option>
-              <option value={500}>500</option>
-            </select>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="text-sm text-muted-foreground">{t('pages:auditLogs.filters.from')}</label>
-            <input
-              type="datetime-local"
-              className="input py-1"
-              value={start}
-              onChange={e => setStart(e.target.value)}
-            />
-            <label className="text-sm text-muted-foreground">{t('pages:auditLogs.filters.to')}</label>
-            <input
-              type="datetime-local"
-              className="input py-1"
-              value={end}
-              onChange={e => setEnd(e.target.value)}
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button onClick={exportCsv} className="btn-primary">{t('pages:auditLogs.exportCsv')}</button>
-            <button onClick={reload} className="btn-secondary">{t('common:actions.refresh')}</button>
-          </div>
+      <h2 className="flex items-center gap-2 text-2xl font-bold"><ClipboardList className="h-5 w-5 text-primary" /> {text('title')}</h2>
+      <p className="max-w-3xl text-sm text-muted-foreground">{text('description')}</p>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <TimeWindowPicker value={timeWindow} chart={false} onPreset={(preset) => choose([preset])} onCustom={(window) => choose([...windows, window])} onBack={windows.length > 1 ? () => choose(windows.slice(0, -1)) : undefined} />
+        <div className="flex flex-wrap items-center gap-1">
+          {!isFixed(timeWindow) && <Button size="sm" variant="ghost" icon={RefreshCw} onClick={() => void reload()}>{t('common:actions.refresh')}</Button>}
+          <Button size="sm" variant="secondary" icon={Download} disabled={exporting || !list?.events.length} onClick={() => void exportCsv()}>{text('exportCsv')}</Button>
         </div>
       </div>
-      {loading ? (
-        <p>{t('pages:auditLogs.loading')}</p>
-      ) : items.length === 0 ? (
-        <p className="text-muted-foreground">{t('pages:auditLogs.noEvents')}</p>
-      ) : (
-        <div className="space-y-4">
-          {/* Pending changes (not yet applied) */}
-          {(snapshotFilter === 'all' || snapshotFilter === 'pending') && pendingEvents.length > 0 && (
-            <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
-              <div className="flex items-center gap-2 px-4 py-3 border-b border-border bg-amber-900/20">
-                <Clock className="h-4 w-4 text-amber-400" />
-                <h3 className="font-semibold text-amber-300">{t('pages:auditLogs.pendingChanges')}</h3>
-                <span className="text-xs text-amber-400/70">{t('pages:auditLogs.pendingChanges')}</span>
-                <span className="ms-auto text-sm text-muted-foreground">{pendingEvents.length} event{pendingEvents.length !== 1 ? 's' : ''}</span>
-              </div>
-              <div>
-                {pendingEvents.map(renderEventRow)}
-              </div>
-            </div>
-          )}
+      {exportError && <p role="alert" className="text-sm text-red-400">{exportError}</p>}
 
-          {/* Other activity (non-config, no snapshot) */}
-          {snapshotFilter === 'all' && otherEvents.length > 0 && (
-            <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
-              <div className="flex items-center gap-2 px-4 py-3 border-b border-border bg-muted/40">
-                <Activity className="h-4 w-4 text-muted-foreground" />
-                <h3 className="font-semibold text-secondary-foreground">{t('pages:auditLogs.otherActivity')}</h3>
-                <span className="ms-auto text-sm text-muted-foreground">{otherEvents.length} event{otherEvents.length !== 1 ? 's' : ''}</span>
-              </div>
-              <div>
-                {otherEvents.map(renderEventRow)}
-              </div>
-            </div>
-          )}
+      <div className="flex flex-wrap items-center gap-2">
+        {picker('state', state, text('all.state'), [['pending', text('pendingChanges')], ['applied', text('appliedChanges')]])}
+        {picker('result', result, text('all.result'), [['succeeded', text('succeeded')], ['failed', text('failed')]])}
+        {picker('user', user, text('all.user'), same(options?.usernames))}
+        {picker('action', action, text('all.action'), named(options?.actions))}
+        {picker('resource', resource, text('all.resource'), named(options?.resource_types))}
+        {picker('ip', ip, text('all.ip'), same(options?.ip_addresses))}
+        {filtered && <Button size="sm" variant="ghost" onClick={() => { setParams({}, { replace: true }); setLimit(SIZE) }}>{text('clearFilters')}</Button>}
+      </div>
 
-          {/* Applied changes grouped by snapshot */}
-          {(snapshotFilter === 'all' || snapshotFilter === 'applied') && snapshotGroups.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-muted-foreground text-sm">
-                <CheckCircle className="h-4 w-4 text-green-400" />
-                {t('pages:auditLogs.appliedChanges')}
-              </div>
-              {snapshotGroups.map(group => {
-                const groupKey = group.snapshotId ?? -1
-                const isExpanded = expandedGroups.has(groupKey)
-                const isEarlier = group.snapshotId == null
-                return (
-                  <div key={groupKey} className="rounded-lg border border-border bg-card p-6 shadow-sm">
-                    <button
-                      onClick={() => toggleGroup(group.snapshotId)}
-                      className="flex items-center gap-2 w-full px-4 py-3 border-b border-border hover:bg-muted/50"
-                    >
-                      {isExpanded ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
-                      <Package className="h-4 w-4 text-primary" />
-                      <span className="font-semibold text-secondary-foreground">
-                        {isEarlier
-                          ? t('pages:auditLogs.earlierApplies')
-                          : t('pages:auditLogs.snapshotGroup', { id: group.snapshotId, comment: group.comment || t('pages:auditLogs.noComment') })}
-                      </span>
-                      <span className="ms-auto text-sm text-muted-foreground">
-                        {group.createdAt ? formatDateTime(group.createdAt) : ''}
-                      </span>
-                      <span className="text-xs text-muted-foreground ms-3">{group.events.length} event{group.events.length !== 1 ? 's' : ''}</span>
-                    </button>
-                    {isExpanded && (
-                      <div>
-                        {group.events.map(renderEventRow)}
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
+      <LoadState loaded={!!list} error={error} onRetry={() => void reload()} />
+      {list && (
+        <TableCard className="min-w-[44rem]">
+          <thead className="border-b border-border text-muted-foreground">
+            <tr>
+              <Th className="w-52 ps-4 text-start">{text('time')}</Th>
+              <Th className="text-start">{text('filters.action')}</Th>
+              <Th className="w-48 text-start">{text('filters.user')}</Th>
+              <Th className="w-48 text-start">{text('filters.result')}</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.events.length === 0 && <EmptyRow colSpan={4}>{text(filtered ? 'noMatches' : 'noEvents')}</EmptyRow>}
+            {timeline(list.events).map(({ event, apply }) => (
+              <Fragment key={event.id}>
+                {apply && <ApplyRow apply={apply} />}
+                <EventRow event={event} />
+              </Fragment>
+            ))}
+          </tbody>
+        </TableCard>
+      )}
+      {list?.more && (
+        <div className="flex flex-wrap items-center justify-center gap-3 text-sm text-muted-foreground">
+          {text('latest', { number: list.events.length.toLocaleString() })}
+          <Button size="sm" variant="secondary" onClick={() => setLimit(list.events.length + SIZE)}>{text('showMore')}</Button>
         </div>
       )}
     </div>

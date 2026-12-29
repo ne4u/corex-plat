@@ -40,7 +40,7 @@ const LINKS: Record<string, string> = {
   script_new: '/page-armor?tab=inventory&status=new',
   feed_failing: '/security-lists?tab=feeds',
   admin_without_2fa: '/system?tab=users',
-  failed_logins: '/audit-logs',
+  failed_logins: '/audit-logs?action=login&result=failed',
 }
 
 export const riskLink = (kind: string) => LINKS[kind] ?? '/'

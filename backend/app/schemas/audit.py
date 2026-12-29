@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -21,6 +21,8 @@ class AuditEventResponse(BaseModel):
     config_change: bool = True
     snapshot_comment: str | None = None
     snapshot_created_at: datetime | None = None
+    # None for what needs no apply: sign-ins, refused requests, and so on.
+    state: Literal["pending", "applied"] | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
