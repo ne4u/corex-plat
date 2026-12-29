@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  CACHE_PROFILES, cacheableBackends, cachingRules, cachingSteps, loadCachingExisting, profileAvailable,
-  validateCachingInput,
+  CACHE_PROFILES, cacheableBackends, cachingRules, cachingSteps, loadCachingExisting, validateCachingInput,
 } from '../../wizards/caching'
 import type { CacheProfile, CachingExisting, CachingInput } from '../../wizards/caching'
 import Wizard, { ChoiceGroup } from './Wizard'
 
 export default function CachingWizard({ onClose, onDone }: { onClose: () => void; onDone?: () => void }) {
   const { t } = useTranslation('pages')
-  const [existing, setExisting] = useState<CachingExisting>({ backends: [], configs: [], rules: [], diskGloballyEnabled: false })
+  const [existing, setExisting] = useState<CachingExisting>({ backends: [], configs: [], rules: [] })
   const [backendId, setBackendId] = useState<number>(0)
   const [profile, setProfile] = useState<CacheProfile>('static')
   const [bypass, setBypass] = useState(true)
@@ -60,10 +59,7 @@ export default function CachingWizard({ onClose, onDone }: { onClose: () => void
                 options={CACHE_PROFILES.map((value) => ({
                   value,
                   label: t(`pages:wizards.caching.profiles.${value}`),
-                  description: profileAvailable(value, existing.diskGloballyEnabled)
-                    ? t(`pages:wizards.caching.profileHelp.${value}`)
-                    : t('pages:wizards.caching.diskOff'),
-                  disabled: !profileAvailable(value, existing.diskGloballyEnabled),
+                  description: t(`pages:wizards.caching.profileHelp.${value}`),
                 }))}
               />
             </div>

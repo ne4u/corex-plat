@@ -373,8 +373,8 @@ def preview_config(db: Session) -> str:
 def preview_all_configs(db: Session) -> dict[str, str]:
     """Return all generated config files as {label: content}.
 
-    Only includes configs that are actually generated (e.g. Varnish VCL
-    only if disk cache is enabled, MCP bundle only if MCP gateway is enabled).
+    Only includes configs that are actually generated (the MCP bundle only if
+    the MCP gateway is enabled).
     """
     cfg = get_settings()
     configs: dict[str, str] = {}

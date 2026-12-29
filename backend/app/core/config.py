@@ -257,12 +257,6 @@ class Settings(BaseSettings):
     SERVER_TIMING_METRICS_ENABLED: bool = False
 
     # Response compression (toggled via Global Options GUI; stored in DB settings).
-    # Disk cache (toggled via Global Options GUI; stored in DB settings).
-    # When enabled, the disk cache (file-backed) option becomes available
-    # per-backend in the Caching page. Memory cache (HAProxy native) is always
-    # available and does not require this toggle.
-    DISK_CACHE_ENABLED: bool = False
-
     # Response transforms (toggled via Global Options GUI; stored in DB settings).
     # When enabled, the haproxy-resp-transform Rust Lua module is loaded
     # (via the combined modules.lua loader) and replace/inject/mask rules

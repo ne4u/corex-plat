@@ -856,16 +856,6 @@
       },
       "requiredByApiArmor": "Requis par API Armor."
     },
-    "diskCache": {
-      "title": "Cache disque",
-      "description": "Active la mise en cache disque basée sur des fichiers pour les objets volumineux. Lorsqu'activé, l'option de cache disque devient disponible par backend sur la page Caching. Le cache mémoire (coreX natif) est toujours disponible et ne nécessite pas ce commutateur.",
-      "enable": "Activer le cache disque pour la mise en cache de fichiers volumineux",
-      "save": "Enregistrer le paramètre de cache disque",
-      "enabled": "Cache disque activé.",
-      "disabled": "Cache disque désactivé.",
-      "failedToSave": "Échec de l'enregistrement du paramètre de cache disque.",
-      "hint": "Cette bascule seule ne change rien — activez aussi le cache disque par backend dans la page Caching."
-    },
     "respTransform": {
       "title": "Transformations de réponse",
       "description": "Active la réécriture, l'injection et le masquage/démasquage bidirectionnel du corps de réponse dans l'agent de politique. Lorsqu'activé, les règles de transformation deviennent configurables par backend sur la page Transformations de réponse. Le mode masquage utilise Valkey (tokenisation) ou AES-256-GCM (chiffrement) pour la protection des données sensibles.",

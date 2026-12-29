@@ -9,7 +9,7 @@ import { NotificationProvider } from '../../contexts/NotificationProvider'
 import Caching from '../Caching'
 
 const api = vi.hoisted(() => ({
-  listConfigs: vi.fn(), createConfig: vi.fn(), updateConfig: vi.fn(), removeConfig: vi.fn(), status: vi.fn(),
+  listConfigs: vi.fn(), createConfig: vi.fn(), updateConfig: vi.fn(), removeConfig: vi.fn(),
   clearAll: vi.fn(), clearBackend: vi.fn(), metrics: vi.fn(),
   listRules: vi.fn(), createRule: vi.fn(), updateRule: vi.fn(), removeRule: vi.fn(), reorderRules: vi.fn(),
 }))
@@ -56,7 +56,6 @@ const tile = (label: string) => screen.getAllByText(label).find((e) => e.tagName
 beforeEach(() => {
   vi.clearAllMocks()
   api.listConfigs.mockResolvedValue({ data: [SHOP, BLOG] })
-  api.status.mockResolvedValue({ data: { disk_cache_globally_enabled: true } })
   api.metrics.mockResolvedValue(answer(80))
   api.updateConfig.mockResolvedValue({ data: SHOP })
   api.listRules.mockResolvedValue({ data: [rule(1, 'png'), rule(2, 'css'), rule(3, 'js')] })
@@ -158,23 +157,24 @@ describe('Cache settings', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     expect(api.updateConfig).toHaveBeenCalledWith(1, {
       haproxy_enabled: true, haproxy_total_max_size: 100, haproxy_process_vary: true, haproxy_rfc7234_compliance: false,
-      disk_cache_ttl: 10800, disk_cache_grace: 600,
+      disk_cache_enabled: true, disk_cache_ttl: 10800, disk_cache_grace: 600,
     })
     await waitFor(() => expect(notifyConfigChanged).toHaveBeenCalled())
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('can be saved while the disk cache is off in Global Options', async () => {
-    api.status.mockResolvedValue({ data: { disk_cache_globally_enabled: false } })
-    const dialog = await edit('shop')
+  it('turns the disk cache of a backend on and off', async () => {
+    const dialog = await edit('blog')
     expect(within(dialog).getByLabelText('Keep responses for')).toHaveValue(5) // minutes, of the memory cache
+    await userEvent.click(within(dialog).getByLabelText('Disk Cache'))
+    expect(within(dialog).getByLabelText('Keep responses for')).toHaveValue(2) // hours, of the disk cache
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    expect(api.updateConfig.mock.lastCall![1]).not.toHaveProperty('disk_cache_enabled')
+    expect(api.updateConfig).toHaveBeenLastCalledWith(2, expect.objectContaining({ disk_cache_enabled: true, disk_cache_ttl: 7200 }))
 
     await userEvent.click(within(await row('shop')).getByRole('button', { name: 'Edit' }))
     await userEvent.click(screen.getByLabelText('Disk Cache'))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(api.updateConfig.mock.lastCall![1]).toMatchObject({ disk_cache_enabled: false })
+    expect(api.updateConfig).toHaveBeenLastCalledWith(1, expect.objectContaining({ disk_cache_enabled: false, haproxy_max_age: 300 }))
   })
 
   it('goes on with the rules after adding a cache', async () => {

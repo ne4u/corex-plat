@@ -856,16 +856,6 @@
       },
       "requiredByApiArmor": "API Armor 所需。"
     },
-    "diskCache": {
-      "title": "磁盘缓存",
-      "description": "为大型对象启用基于文件的磁盘缓存。启用后，可在 Caching 页面中按后端使用磁盘缓存选项。内存缓存（coreX 原生）始终可用，不需要此开关。",
-      "enable": "启用磁盘缓存以缓存大文件",
-      "save": "保存磁盘缓存设置",
-      "enabled": "磁盘缓存已启用。",
-      "disabled": "磁盘缓存已禁用。",
-      "failedToSave": "保存磁盘缓存设置失败。",
-      "hint": "仅打开此开关不会改变任何内容 — 还需在 Caching 页面为每个后端单独启用磁盘缓存。"
-    },
     "respTransform": {
       "title": "响应转换",
       "description": "在策略代理内启用响应正文重写、注入和双向掩码/解掩。启用后，可在 Response Transforms 页面按后端配置转换规则。掩码模式使用 Valkey（令牌化）或 AES-256-GCM（加密）保护敏感数据。",

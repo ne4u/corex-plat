@@ -856,16 +856,6 @@
       },
       "requiredByApiArmor": "Requerido por API Armor."
     },
-    "diskCache": {
-      "title": "Caché de disco",
-      "description": "Activa el almacenamiento en caché de disco respaldado por archivos para objetos grandes. Cuando se activa, la opción de caché de disco está disponible por backend en la página de Caching. La caché de memoria (coreX nativa) siempre está disponible y no requiere este interruptor.",
-      "enable": "Activar caché de disco para almacenamiento en caché de archivos grandes",
-      "save": "Guardar ajuste de caché de disco",
-      "enabled": "Caché de disco activada.",
-      "disabled": "Caché de disco desactivada.",
-      "failedToSave": "Error al guardar el ajuste de caché de disco.",
-      "hint": "Este interruptor por sí solo no cambia nada — active también la caché en disco por backend en la página Caching."
-    },
     "respTransform": {
       "title": "Transformaciones de respuesta",
       "description": "Activa la reescritura, inyección y enmascaramiento/desenmascaramiento bidireccional del cuerpo de respuesta dentro del agente de políticas. Cuando se activa, las reglas de transformación se vuelven configurables por backend en la página de Transformaciones de respuesta. El modo de enmascaramiento utiliza Valkey (tokenización) o AES-256-GCM (cifrado) para la protección de datos sensibles.",

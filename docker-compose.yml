@@ -45,9 +45,6 @@ services:
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
       - POLICY_STATE_SHARED=${POLICY_STATE_SHARED:-auto}
-      # proxy_cache replaces Varnish/disk_cache; cache zone params move to
-      # the generated angie.conf (Phase 4).
-      - DISK_CACHE_ENABLED=${DISK_CACHE_ENABLED:-false}
       - MCP_GATEWAY_ENABLED=${MCP_GATEWAY_ENABLED:-false}
       - MCP_SELF_REGISTER=${MCP_SELF_REGISTER:-true}
       - MCP_CONFIG_PATH=/app/data/mcp/config.json

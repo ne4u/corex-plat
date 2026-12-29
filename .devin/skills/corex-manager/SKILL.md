@@ -121,7 +121,7 @@ unapplied changes exist. Applies can be asynchronous; if the response includes a
 5. `list_backends` — upstream pools and servers; use `get_backend` for details.
 6. `list_backend_rules` — listener-to-backend routing conditions.
 7. `config_status` and `config_diff` — pending changes and exact artifact differences.
-8. Domain health as needed: `get_waf_health`, `get_cache_status`, `get_logs_health`,
+8. Domain health as needed: `get_waf_health`, `get_cache_metrics`, `get_logs_health`,
    `get_ha_health`, `get_pipeline`, `get_page_protect_stats`, `get_captcha_settings`.
 
 ### Make a traffic/configuration change
@@ -246,7 +246,7 @@ families:
 
 ### Cache and response processing
 
-- Cache: `get_cache_status`, `get_cache_metrics`, `list_cache_configs`,
+- Cache: `get_cache_metrics`, `list_cache_configs`,
   `create_cache_config`, `get_cache_config`, `update_cache_config`, `delete_cache_config`.
 - Cache rules: `list_cache_rules`, `create_cache_rule`, `update_cache_rule`,
   `delete_cache_rule`, `reorder_cache_rules`.

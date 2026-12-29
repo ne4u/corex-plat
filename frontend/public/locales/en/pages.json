@@ -1053,16 +1053,6 @@
         "failedToSave": "Failed to save enforcement setting."
       }
     },
-    "diskCache": {
-      "title": "Disk Cache",
-      "description": "Enables file-backed disk caching for large objects. When enabled, the disk cache option becomes available per-backend in the Caching page. Memory cache (coreX native) is always available and does not require this toggle.",
-      "enable": "Enable disk cache for large file caching",
-      "save": "Save Disk Cache Setting",
-      "enabled": "Disk cache enabled.",
-      "disabled": "Disk cache disabled.",
-      "failedToSave": "Failed to save disk cache setting.",
-      "hint": "The toggle alone doesn't change anything — also enable Disk Cache for each backend on the Caching page."
-    },
     "respTransform": {
       "title": "Response Transforms",
       "description": "Adds the Response Transforms page: hide personal data in responses, replace a text or insert one. The policy agent does the work. Page Protect needs this to insert its script into pages.",
@@ -1711,7 +1701,6 @@
     },
     "off": "Off",
     "tcpBackend": "TCP backends cannot be cached",
-    "diskOff": "Disk cache is off in Global Options",
     "nothingCached": "No rules, nothing is cached",
     "rulesWarning": "Caching is enabled but no rules are defined, so nothing will be cached. Add a rule to start caching.",
     "activeRules_one": "{{count}} active",
@@ -1765,9 +1754,7 @@
       },
       "disk": {
         "title": "Disk Cache",
-        "help": "A large cache, for big files and long times. It can take 1 GB or more.",
-        "off": "Disk cache is off in Global Options.",
-        "turnOn": "Turn it on there"
+        "help": "A large cache, for big files and long times. It can take 1 GB or more."
       },
       "both": "Both share one cache, and the times below apply to all of it.",
       "neither": "Nothing is cached while both are off. The rules are kept.",
@@ -7110,7 +7097,6 @@
         "html": "HTML pages in memory for 60 seconds.",
         "downloads": "Archives and installers on disk for a day."
       },
-      "diskOff": "Needs the disk cache, which is turned off in Settings.",
       "rulesTitle": "Rules",
       "bypass": "Never cache writes, admin pages, or ?nocache requests",
       "bypassHelp": "Adds bypass rules for POST, /admin/, and the nocache query string before the cache rules.",
@@ -7122,8 +7108,7 @@
       "rulesNote": "Rules that already exist on the backend are kept and not added again.",
       "errors": {
         "backendRequired": "Choose a backend.",
-        "backendTcp": "Caching is not supported for TCP backends.",
-        "diskDisabled": "Turn on the disk cache in Settings first, or choose a memory profile."
+        "backendTcp": "Caching is not supported for TCP backends."
       }
     },
     "certificate": {

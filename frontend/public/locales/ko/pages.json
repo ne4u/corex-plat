@@ -856,16 +856,6 @@
       },
       "requiredByApiArmor": "Required by API Armor. Disabling will also prevent API Armor from being enabled."
     },
-    "diskCache": {
-      "title": "디스크 캐시",
-      "description": "대용량 객체를 위한 파일 기반 디스크 캐싱을 활성화합니다. 활성화된 경우, Caching 페이지에서 백엔드별로 디스크 캐시 옵션을 사용할 수 있습니다. 메모리 캐시(coreX 네이티브)는 항상 사용 가능하며 이 토글이 필요하지 않습니다.",
-      "enable": "대용량 파일 캐싱을 위해 디스크 캐시 활성화",
-      "save": "디스크 캐시 설정 저장",
-      "enabled": "디스크 캐시가 활성화되었습니다.",
-      "disabled": "디스크 캐시가 비활성화되었습니다.",
-      "failedToSave": "디스크 캐시 설정 저장에 실패했습니다.",
-      "hint": "이 토글만으로는 아무것도 변경되지 않습니다. 캐싱 페이지에서 백엔드별로 디스크 캐시도 활성화하세요."
-    },
     "respTransform": {
       "title": "응답 변환",
       "description": "정책 에이전트 내에서 응답 본문 재작성, 주입, 양방향 마스크/언마스크를 활성화합니다. 활성화되면 Response Transforms 페이지에서 백엔드별로 변환 규칙을 구성할 수 있습니다. 마스크 모드는 민감한 데이터 보호를 위해 Valkey (토큰화) 또는 AES-256-GCM (암호화)를 사용합니다.",

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Fingerprint, FileText, HardDrive, Wand2, ShieldCheck, ShieldAlert, Network, UserCog } from 'lucide-react'
+import { Fingerprint, FileText, Wand2, ShieldCheck, ShieldAlert, Network, UserCog } from 'lucide-react'
 import { settings, apiArmor, agents, getErrorDetail } from '../services/api'
 import { notifyConfigChanged } from '../lib/configStatus'
 
@@ -133,9 +133,6 @@ export default function FeatureFlags() {
   const [reqFpEnforceMaxBodyMessage, setReqFpEnforceMaxBodyMessage] = useState('')
 
 
-  const [diskCacheEnabled, setDiskCacheEnabled] = useState(false)
-  const [diskCacheSaving, setDiskCacheSaving] = useState(false)
-  const [diskCacheMessage, setDiskCacheMessage] = useState('')
 
   const [respTransformEnabled, setRespTransformEnabled] = useState(false)
   const [respTransformSaving, setRespTransformSaving] = useState(false)
@@ -174,9 +171,6 @@ export default function FeatureFlags() {
     settings.get('req_fp_enforce_max_body')
       .then((r) => setReqFpEnforceMaxBody((r.data.value || 'false').toLowerCase() === 'true'))
       .catch(() => setReqFpEnforceMaxBody(false))
-    settings.get('disk_cache_enabled')
-      .then((r) => setDiskCacheEnabled((r.data.value || 'false').toLowerCase() === 'true'))
-      .catch(() => setDiskCacheEnabled(false))
     settings.get('resp_transform_enabled')
       .then((r) => setRespTransformEnabled((r.data.value || 'false').toLowerCase() === 'true'))
       .catch(() => setRespTransformEnabled(false))
@@ -261,20 +255,6 @@ export default function FeatureFlags() {
       setReqFpEnforceMaxBodyMessage(err?.response?.data?.detail || t('pages:globalOptions.reqFp.enforceMaxBody.failedToSave'))
     } finally {
       setReqFpEnforceMaxBodySaving(false)
-    }
-  }
-
-  const saveDiskCache = async () => {
-    setDiskCacheSaving(true)
-    setDiskCacheMessage('')
-    try {
-      await settings.update('disk_cache_enabled', { value: String(diskCacheEnabled) })
-      setDiskCacheMessage(diskCacheEnabled ? t('pages:globalOptions.diskCache.enabled') : t('pages:globalOptions.diskCache.disabled'))
-      void notifyConfigChanged()
-    } catch (err: any) {
-      setDiskCacheMessage(err?.response?.data?.detail || t('pages:globalOptions.diskCache.failedToSave'))
-    } finally {
-      setDiskCacheSaving(false)
     }
   }
 
@@ -484,36 +464,6 @@ export default function FeatureFlags() {
       </div>
 
       <div className="space-y-6 min-w-0">
-        <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-          <h2 className="text-lg font-semibold flex items-center gap-2"><HardDrive className="h-5 w-5 text-primary" /> {t('pages:globalOptions.diskCache.title')}</h2>
-          <p className="text-sm text-muted-foreground">
-            {t('pages:globalOptions.diskCache.description')}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {t('pages:globalOptions.diskCache.hint')}
-          </p>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={diskCacheEnabled}
-              onChange={(e) => setDiskCacheEnabled(e.target.checked)}
-            />
-            <span className="text-sm">{t('pages:globalOptions.diskCache.enable')}</span>
-          </label>
-          <button
-            className="btn-primary"
-            onClick={saveDiskCache}
-            disabled={diskCacheSaving}
-          >
-            {diskCacheSaving ? t('common:actions.saving') : t('pages:globalOptions.diskCache.save')}
-          </button>
-          {diskCacheMessage && (
-            <p className={`text-sm ${diskCacheMessage === t('pages:globalOptions.diskCache.enabled') || diskCacheMessage === t('pages:globalOptions.diskCache.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-              {diskCacheMessage}
-            </p>
-          )}
-        </div>
-
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
           <h2 className="text-lg font-semibold flex items-center gap-2"><Wand2 className="h-5 w-5 text-primary" /> {t('pages:globalOptions.respTransform.title')}</h2>
           <p className="text-sm text-muted-foreground">

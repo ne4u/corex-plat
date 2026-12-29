@@ -91,6 +91,9 @@ _KEPT_SETTINGS = (
     "policy_agent_bundle_version",
 )
 
+# A saved state or an export with this key is from after the disk cache lost its global switch.
+DISK_CACHE_MARK = "disk_cache_without_switch"
+
 
 def _snapshot_path() -> str:
     return os.path.join(os.path.dirname(settings.ANGIE_CONFIG_PATH), "config_snapshot.json")
@@ -125,7 +128,7 @@ def _build_db_snapshot(db: Session) -> dict[str, list[dict[str, Any]]]:
 def _write_db_snapshot(snapshot: dict[str, list[dict[str, Any]]], path: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        json.dump({**snapshot, waf_before_limits.MARK: True}, f, indent=2, default=str)
+        json.dump({**snapshot, waf_before_limits.MARK: True, DISK_CACHE_MARK: True}, f, indent=2, default=str)
 
 
 def _max_snapshots(db: Session) -> int:
@@ -378,6 +381,21 @@ def slow_start_in_seconds(snapshot: dict[str, list[dict[str, Any]]]) -> None:
             row["slowstart"] = min(max(row["slowstart"] // 1000, 1), MAX_SLOWSTART)
 
 
+def drop_disk_cache_switch(snapshot: dict[str, Any]) -> None:
+    """Convert a state from when a global setting allowed the disk cache, as the
+    migration did with the one in the database. Without a value in the state,
+    the environment decided, which is not known: the backends stay as they are."""
+    switch = next((row for row in snapshot.get("settings", []) if row["key"] == "disk_cache_enabled"), None)
+    if not switch:
+        return
+    snapshot["settings"].remove(switch)
+    # Something like Terraform can still set it, but it has no effect any more.
+    if snapshot.get(DISK_CACHE_MARK) or str(switch["value"]).lower() in ("true", "1", "yes"):
+        return
+    for row in snapshot.get("cache_configs", []):
+        row["disk_cache_enabled"] = False
+
+
 def load_config_snapshot(db: Session, path: str | None = None) -> None:
     """Restore configuration tables from a saved JSON snapshot."""
     path = path or _snapshot_path()
@@ -390,6 +408,7 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
     _keep_current_settings(db, snapshot)
     _keep_current_agent_tokens(db, snapshot)
     slow_start_in_seconds(snapshot)
+    drop_disk_cache_switch(snapshot)
     waf_before_limits.keep_idle(snapshot)
     waf_versions = _waf_versions_to_keep(db, snapshot)
     sorted_tables = list(Base.metadata.sorted_tables)

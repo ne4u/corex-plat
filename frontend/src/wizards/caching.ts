@@ -27,12 +27,6 @@ export interface CachingExisting {
   backends: any[]
   configs: any[]
   rules: any[]
-  diskGloballyEnabled: boolean
-}
-
-export function profileAvailable(profile: CacheProfile, diskGloballyEnabled: boolean): boolean {
-  const p: any = presets.caching.profiles[profile]
-  return !p.requires_disk || diskGloballyEnabled
 }
 
 export function cacheableBackends(backends: any[]): any[] {
@@ -70,11 +64,10 @@ export function bypassFirstOrder(rules: any[], bypass: CacheRuleSpec[]): number[
   return order.every((id, i) => id === rules[i].id) ? null : order
 }
 
-export function validateCachingInput(input: CachingInput, existing: Pick<CachingExisting, 'backends' | 'diskGloballyEnabled'>): string | null {
+export function validateCachingInput(input: CachingInput, existing: Pick<CachingExisting, 'backends'>): string | null {
   const backend = existing.backends.find((b) => b.id === input.backendId)
   if (!backend) return 'backendRequired'
   if (backend.protocol === 'tcp') return 'backendTcp'
-  if (!profileAvailable(input.profile, existing.diskGloballyEnabled)) return 'diskDisabled'
   return null
 }
 
@@ -129,7 +122,7 @@ export function cachingSteps(input: CachingInput, existing: CachingExisting): Wi
 }
 
 export async function loadCachingExisting(backendId?: number): Promise<CachingExisting> {
-  const [be, cfg, st] = await Promise.all([backends.list(), cache.listConfigs(), cache.status()])
+  const [be, cfg] = await Promise.all([backends.list(), cache.listConfigs()])
   const configs = cfg.data || []
   const rules = backendId && configs.some((c: any) => c.backend_id === backendId)
     ? (await cache.listRules(backendId)).data || []
@@ -138,6 +131,5 @@ export async function loadCachingExisting(backendId?: number): Promise<CachingEx
     backends: be.data || [],
     configs,
     rules,
-    diskGloballyEnabled: !!st.data?.disk_cache_globally_enabled,
   }
 }

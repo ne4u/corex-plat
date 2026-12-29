@@ -843,7 +843,6 @@ export async function streamChat(
 }
 
 export const cache = {
-  status: () => api.get('/cache/status'),
   listConfigs: () => api.get('/cache/configs'),
   createConfig: (data: Record<string, unknown>) => api.post('/cache/configs', data),
   getConfig: (backendId: number) => api.get(`/cache/configs/${backendId}`),

@@ -28,8 +28,10 @@ from ..services.angie import apply_config as apply_angie_config
 from ..services.backend_names import refuse_restored_name_clashes
 from ..services.secret_settings import SECRET_SETTING_KEYS as _SHARED_SECRET_SETTING_KEYS
 from ..services.snapshots import (
+    DISK_CACHE_MARK,
     _parse_value,
     _serialize_row,
+    drop_disk_cache_switch,
     slow_start_in_seconds,
 )
 
@@ -173,7 +175,7 @@ def _stream_db_json_to_zip(
     # installs with large tables — reserve the ZIP64 field up front since the
     # entry size isn't known until the stream closes.
     with zf.open("db.json", "w", force_zip64=True) as f:
-        f.write(f'{{"{waf_before_limits.MARK}":true'.encode())
+        f.write(f'{{"{waf_before_limits.MARK}":true,"{DISK_CACHE_MARK}":true'.encode())
         for table in tables:
             name = table.name
             if name in SECRET_TABLES and not include_secrets:
@@ -267,6 +269,7 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
     from . import dns_registrars, revocations
 
     slow_start_in_seconds(snapshot)
+    drop_disk_cache_switch(snapshot)
     waf_before_limits.keep_idle(snapshot)
     added_only = {
         revocations.CredentialRevocation.__tablename__: revocations.restore,

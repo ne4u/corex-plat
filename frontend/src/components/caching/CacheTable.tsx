@@ -10,7 +10,6 @@ interface Props {
   metrics?: CacheMetrics['backends']
   /** The time that the hit rate is for. */
   range: string
-  diskAllowed: boolean
   isTcp: (backendId: number) => boolean
   onEdit: (config: CacheConfig) => void
   onRules: (config: CacheConfig) => void
@@ -20,12 +19,11 @@ interface Props {
 
 const NONE = <span className="text-muted-foreground">—</span>
 
-export default function CacheTable({ configs, metrics, range, diskAllowed, isTcp, onEdit, onRules, onClear, onDelete }: Props) {
+export default function CacheTable({ configs, metrics, range, isTcp, onEdit, onRules, onClear, onDelete }: Props) {
   const { t, i18n } = useTranslation(['pages', 'common'])
 
   const row = (config: CacheConfig) => {
-    const onDisk = config.disk_cache_enabled && diskAllowed
-    const active = (config.haproxy_enabled || onDisk) && !isTcp(config.backend_id)
+    const active = (config.haproxy_enabled || config.disk_cache_enabled) && !isTcp(config.backend_id)
     const seen = active ? metrics?.find((m) => m.backend_id === config.backend_id) : undefined
     const requests = seen ? seen.hits + seen.misses : 0
     const usage = (['memory', 'disk'] as const).flatMap((tier) => {
@@ -42,12 +40,11 @@ export default function CacheTable({ configs, metrics, range, diskAllowed, isTcp
         <td className="py-3 pe-4">
           <div className="flex gap-1">
             {config.haproxy_enabled && <Badge size="sm" variant="info">{t('pages:caching.tierLabels.memory')}</Badge>}
-            {config.disk_cache_enabled && <Badge size="sm" variant={diskAllowed ? 'success' : 'warning'}>{t('pages:caching.tierLabels.disk')}</Badge>}
+            {config.disk_cache_enabled && <Badge size="sm" variant="success">{t('pages:caching.tierLabels.disk')}</Badge>}
             {!config.haproxy_enabled && !config.disk_cache_enabled && <span className="text-muted-foreground">{t('pages:caching.off')}</span>}
           </div>
-          {config.disk_cache_enabled && !diskAllowed && <SecondLine className="text-amber-400">{t('pages:caching.diskOff')}</SecondLine>}
         </td>
-        <td className="whitespace-nowrap py-3 pe-4">{active ? formatSeconds(keptFor(config, onDisk), i18n.language) : NONE}</td>
+        <td className="whitespace-nowrap py-3 pe-4">{active ? formatSeconds(keptFor(config, config.disk_cache_enabled), i18n.language) : NONE}</td>
         <td className="py-3 pe-4">
           {active && config.rule_count === 0 ? (
             <button type="button" className="inline-flex items-center gap-1 text-start text-amber-400 hover:underline" title={t('pages:caching.rulesWarning')} onClick={() => onRules(config)}>

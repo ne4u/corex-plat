@@ -89,7 +89,6 @@ services:
       - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:?COREX_MCP_TOKEN is required}
       - AI_SECRETS_KEY=${AI_SECRETS_KEY:-}
       - POLICY_STATE_SHARED=${POLICY_STATE_SHARED:-auto}
-      - DISK_CACHE_ENABLED=${DISK_CACHE_ENABLED:-false}
       - HA_ENABLED=${HA_ENABLED:-false}
       - SWARM_MODE=true
       - HAPROXY_INSTANCES=${HAPROXY_INSTANCES:-angie=http://angie:9100}

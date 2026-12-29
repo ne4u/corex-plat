@@ -856,16 +856,6 @@
       },
       "requiredByApiArmor": "Required by API Armor. Disabling will also prevent API Armor from being enabled."
     },
-    "diskCache": {
-      "title": "ディスクキャッシュ",
-      "description": "大きなオブジェクトのファイルベースのディスクキャッシュを有効にします。有効な場合、Cachingページでバックエンドごとにディスクキャッシュオプションが利用可能になります。メモリキャッシュ（coreXネイティブ）は常に利用可能であり、このトグルを必要としません。",
-      "enable": "大きなファイルキャッシュのためにディスクキャッシュを有効化",
-      "save": "ディスクキャッシュ設定を保存",
-      "enabled": "ディスクキャッシュが有効になりました。",
-      "disabled": "ディスクキャッシュが無効になりました。",
-      "failedToSave": "ディスクキャッシュ設定の保存に失敗しました。",
-      "hint": "このトグルだけでは何も変わりません。Cachingページでバックエンドごとにディスクキャッシュも有効にしてください。"
-    },
     "respTransform": {
       "title": "レスポンス変換",
       "description": "ポリシーエージェント内でのレスポンスボディの書き換え、注入、双方向マスク/アンマスクを有効にします。有効にすると、Response Transformsページでバックエンドごとに変換ルールを設定できます。マスクモードは機密データ保護にValkey (トークン化) またはAES-256-GCM (暗号化) を使用します。",

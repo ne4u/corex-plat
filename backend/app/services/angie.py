@@ -1855,8 +1855,6 @@ class _GenCtx:
     """Feature toggles + precomputed lookup tables for one generation."""
 
     def __init__(self, db: Session):
-        self.disk_cache_enabled = _truthy(
-            _get_setting(db, "disk_cache_enabled", settings.DISK_CACHE_ENABLED))
         self.backends = {b.id: b for b in db.query(Backend).all()}
         # A backend switched to TCP keeps its cache config, but has no cache.
         self.cache_configs = {
@@ -1867,7 +1865,7 @@ class _GenCtx:
         self.cache_zones: set[str] = set()
         for cc in self.cache_configs.values():
             be = self.backends.get(cc.backend_id)
-            if be and (cc.haproxy_enabled or (cc.disk_cache_enabled and self.disk_cache_enabled)):
+            if be and (cc.haproxy_enabled or cc.disk_cache_enabled):
                 self.cache_zones.add(_cache_zone(be.name))
         # http-context `map` blocks collected while server blocks
         # generate (rewrite guards, conditional header values) —
@@ -2360,7 +2358,7 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
         if not backend or backend.protocol == "tcp":
             continue
         mem_on = bool(cc.haproxy_enabled)
-        disk_on = bool(cc.disk_cache_enabled) and ctx.disk_cache_enabled
+        disk_on = bool(cc.disk_cache_enabled)
         if not (mem_on or disk_on):
             continue
 
@@ -2426,7 +2424,7 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx) -> list[str]:
     if not cc:
         return []
     mem_on = bool(cc.haproxy_enabled)
-    disk_on = bool(cc.disk_cache_enabled) and ctx.disk_cache_enabled
+    disk_on = bool(cc.disk_cache_enabled)
     if not (mem_on or disk_on):
         return []
     zone = _cache_zone(backend.name)

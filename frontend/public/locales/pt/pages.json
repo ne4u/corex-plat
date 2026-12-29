@@ -856,16 +856,6 @@
       },
       "requiredByApiArmor": "Requerido por API Armor."
     },
-    "diskCache": {
-      "title": "Cache em Disco",
-      "description": "Ativa cache em disco baseado em arquivo para objetos grandes. Quando ativado, a opção de cache em disco torna-se disponível por backend na página Caching. O cache em memória (nativo coreX) está sempre disponível e não requer este interruptor.",
-      "enable": "Ativar cache em disco para cache de arquivos grandes",
-      "save": "Salvar Configuração de Cache em Disco",
-      "enabled": "Cache em disco ativado.",
-      "disabled": "Cache em disco desativado.",
-      "failedToSave": "Falha ao salvar configuração de cache em disco.",
-      "hint": "Este toggle sozinho não muda nada — ative também o cache em disco por backend na página Caching."
-    },
     "respTransform": {
       "title": "Transformações de Resposta",
       "description": "Ativa a reescrita, injeção e mascaramento/desmascaramento bidirecional do corpo de resposta dentro do policy agent. Quando ativado, as regras de transformação tornam-se configuráveis por backend na página Response Transforms. O modo mask usa Valkey (tokenize) ou AES-256-GCM (encrypt) para proteção de dados sensíveis.",

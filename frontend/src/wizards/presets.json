@@ -313,7 +313,6 @@
       },
       "downloads": {
         "tier": "disk",
-        "requires_disk": true,
         "config": {
           "disk_cache_enabled": true,
           "disk_cache_ttl": 86400,

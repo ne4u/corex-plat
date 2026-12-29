@@ -27,7 +27,7 @@ class CacheConfig(Base):
     # 7234 and a request with Cache-Control: no-cache bypasses the cache.
     haproxy_rfc7234_compliance = Column(Boolean, default=False)
 
-    # Disk cache (file-backed, gated by global disk_cache_enabled setting)
+    # Disk cache (file-backed)
     disk_cache_enabled = Column(Boolean, default=False)
     disk_cache_ttl = Column(Integer, default=120)  # seconds
     disk_cache_grace = Column(Integer, default=600)  # seconds
