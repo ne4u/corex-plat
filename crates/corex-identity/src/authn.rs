@@ -308,6 +308,10 @@ impl AuthCache {
 /// only runs for a PAT with the prefix of an identity. While the address is
 /// locked, each such prefix therefore has failures of its own to use up. After
 /// that, only a PAT that was right before still gets in with that prefix.
+///
+/// So somebody at the same address who knows a prefix can still keep out its
+/// owner, if that PAT was not used since the start. That is on purpose: without
+/// the limit, a known prefix would buy any amount of bcrypt time.
 pub async fn authenticate(
     token: &str,
     src: &AuthSource<'_>,

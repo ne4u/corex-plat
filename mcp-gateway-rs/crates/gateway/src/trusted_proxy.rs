@@ -21,7 +21,9 @@ use parking_lot::RwLock;
 const REFRESH: Duration = Duration::from_secs(5);
 /// How soon a request from an unknown address may cause another lookup.
 const RETRY: Duration = Duration::from_secs(1);
-/// How long the last answer counts while DNS does not give a new one.
+/// How long the last answer counts while DNS does not give a new one. Not
+/// forever: Docker also gives none for a container that is gone, and another
+/// one can have its address by then.
 const KEEP: Duration = Duration::from_secs(30);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -44,6 +46,8 @@ pub struct Client {
 struct Known {
     names: HashMap<String, (Vec<IpAddr>, Instant)>,
     asked: Option<Instant>,
+    /// The last lookup ran into `LOOKUP_TIMEOUT`.
+    stalled: bool,
 }
 
 pub struct TrustedProxies {
@@ -131,8 +135,9 @@ impl TrustedProxies {
         if self.names.is_empty() {
             return false;
         }
-        if !self.is_known(ip) {
-            // Angie may just have been created again.
+        // Angie may just have been created again. While DNS does not answer,
+        // only the lookups in the background wait for it.
+        if !self.is_known(ip) && !self.known.read().stalled {
             self.look_up(RETRY).await;
         }
         self.is_known(ip)
@@ -154,16 +159,17 @@ impl TrustedProxies {
         }
         let answers = futures::future::join_all(self.names.iter().map(|name| async move {
             let answer = tokio::time::timeout(LOOKUP_TIMEOUT, (self.resolver)(name.clone())).await;
-            (name, answer.ok().and_then(Result::ok))
+            (name, answer)
         }))
         .await;
 
         let now = Instant::now();
         let mut known = self.known.write();
         let first = known.asked.replace(now).is_none();
+        known.stalled = answers.iter().any(|(_, answer)| answer.is_err());
         for (name, answer) in answers {
             let before = known.names.get(name).map(|(ips, _)| ips.clone());
-            match answer {
+            match answer.ok().and_then(Result::ok) {
                 Some(mut ips) => {
                     ips.sort();
                     ips.dedup();
@@ -178,6 +184,10 @@ impl TrustedProxies {
             if first || before.as_ref() != after {
                 match after {
                     Some(ips) => tracing::info!("Trusted proxy {name} has the address {ips:?}"),
+                    None if before.is_some() => tracing::error!(
+                        "Trusted proxy {name} is no longer in DNS, or DNS does not answer: \
+                         until it is, all its clients share its address for rate limits and lockouts"
+                    ),
                     None => tracing::warn!("Trusted proxy {name} is not in DNS"),
                 }
             }
@@ -335,6 +345,36 @@ pub(crate) mod tests {
             Instant::now().checked_sub(KEEP).unwrap();
         p.look_up(Duration::ZERO).await;
         assert!(!p.is_known(ip("172.20.0.8")));
+    }
+
+    #[tokio::test]
+    async fn requests_do_not_wait_for_a_dns_that_is_silent() {
+        let (_, dns, lookups) = proxies("", 0);
+        let (d, n) = (dns.clone(), lookups.clone());
+        let resolver: Resolver = Box::new(move |name| {
+            n.fetch_add(1, Ordering::SeqCst);
+            let answer = d.read().get(&name).cloned();
+            Box::pin(async move {
+                match answer {
+                    Some(ips) => Ok(ips),
+                    None => std::future::pending().await,
+                }
+            })
+        });
+        let p = TrustedProxies::new("angie", 0, resolver);
+        p.look_up(Duration::ZERO).await;
+        p.known.write().asked = Instant::now().checked_sub(RETRY);
+        let headers = xff("203.0.113.9");
+        let c = p.client(&headers, peer("172.20.0.8")).await;
+        assert_eq!(c.ip, "172.20.0.8");
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+
+        // The next lookup in the background finds it again.
+        dns.write().insert("angie".into(), vec![ip("172.20.0.8")]);
+        p.look_up(Duration::ZERO).await;
+        let c = p.client(&headers, peer("172.20.0.8")).await;
+        assert_eq!(c.ip, "203.0.113.9");
+        assert!(!p.known.read().stalled);
     }
 
     #[test]
