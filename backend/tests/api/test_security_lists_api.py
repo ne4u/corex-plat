@@ -773,7 +773,7 @@ def test_delete_network_list_referenced_by_setting_returns_409(client, db):
     res = client.delete(f"/api/v1/security-lists/network/{nl.id}")
     assert res.status_code == 409
     assert "in use" in res.json()["detail"].lower()
-    assert "Restore Client IP" in res.json()["detail"]
+    assert "Trusted proxies" in res.json()["detail"]
 
     # force=true should NOT override the setting reference (hard block)
     res = client.delete(f"/api/v1/security-lists/network/{nl.id}?force=true")

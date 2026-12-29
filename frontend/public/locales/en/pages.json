@@ -832,33 +832,23 @@
   },
   "snapshots": {
     "title": "Config Snapshots",
-    "createSnapshot": "Create Snapshot",
     "tableHeaders": {
-      "id": "ID",
       "comment": "Comment",
       "createdAt": "Created At",
-      "actions": "Actions",
       "createdBy": "By"
-    },
-    "modal": {
-      "createTitle": "Create Snapshot",
-      "editTitle": "Edit Snapshot",
-      "comment": "Comment",
-      "commentPlaceholder": "Describe this snapshot..."
     },
     "revert": "Revert",
     "review": "Review",
     "noSnapshots": "No snapshots yet.",
     "confirmRevert": "Revert to this snapshot? This will replace the current configuration.",
-    "confirmDelete": "Delete this snapshot?",
     "revertedSuccessfully": "Snapshot reverted successfully.",
-    "snapshotDeleted": "Snapshot deleted.",
     "revertStarted": "Rollback started...",
     "revertFailed": "Rollback failed",
     "modalTitle": "Snapshot {{date}}",
     "noDiff": "No diff recorded",
     "revertToThis": "Rollback to this snapshot",
-    "snapshotPruned": "Snapshot file no longer available (pruned)"
+    "snapshotPruned": "Snapshot file no longer available (pruned)",
+    "description": "A snapshot is taken each time the configuration is applied. See what changed, or go back to an earlier one."
   },
   "users": {
     "title": "Users",
@@ -866,33 +856,45 @@
     "tableHeaders": {
       "username": "Username",
       "role": "Role",
-      "createdAt": "Created At",
-      "actions": "Actions",
       "email": "Email",
-      "organization": "Organization",
-      "lastLogin": "Last Login"
+      "lastLogin": "Last Login",
+      "twoFactor": "Two-factor sign-in"
     },
     "modal": {
       "editTitle": "Edit User",
       "addTitle": "Add User",
       "username": "Username",
       "password": "Password",
-      "newPassword": "New Password (leave blank to keep)",
-      "passwordPlaceholder": "Leave blank to keep existing",
+      "newPassword": "New password",
       "passwordRequired": "Password is required for new users",
       "role": "Role",
-      "roleAdmin": "Admin",
-      "roleUser": "User",
       "firstName": "First Name",
       "lastName": "Last Name",
       "email": "Email",
       "organization": "Organization",
-      "fieldRequired": "{{field}} is required."
+      "fieldRequired": "{{field}} is required.",
+      "keepPassword": "Leave blank to keep the current one.",
+      "ownRole": "You cannot change your own role."
     },
     "confirmDelete": "Delete user \"{{username}}\"?",
-    "userDeleted": "User deleted.",
-    "userSaved": "User saved.",
-    "noUsers": "No users yet."
+    "description": "Everyone who can sign in here, and what they may do.",
+    "you": "You",
+    "ownTwoFactor": "Set it up in your profile",
+    "adminTwoFactor": "Administrators should use it",
+    "roles": {
+      "admin": {
+        "label": "Administrator",
+        "help": "Can do everything, including users and system settings."
+      },
+      "operator": {
+        "label": "Operator",
+        "help": "Can change the configuration, but not users or system settings."
+      },
+      "viewer": {
+        "label": "Viewer",
+        "help": "Can look at everything that is not reserved for administrators, but change nothing."
+      }
+    }
   },
   "customResponsePages": {
     "title": "Custom Response Pages",
@@ -900,29 +902,29 @@
     "tableHeaders": {
       "code": "Code",
       "contentType": "Content-Type",
-      "description": "Description",
-      "actions": "Actions",
-      "listener": "Listener",
-      "length": "Length"
+      "listeners": "Listeners",
+      "usedBy": "Used by"
     },
     "modal": {
       "editTitle": "Edit Response Page",
       "addTitle": "Add Response Page",
       "code": "HTTP Status Code",
       "contentType": "Content-Type",
-      "description": "Description",
-      "body": "Body (HTML)",
       "bodyPlaceholder": "<html><body><h1>Access Denied</h1></body></html>",
-      "listenersNoneAll": "Listeners (none = all)",
-      "htmlContent": "HTML Content",
-      "all": "All"
+      "codeHelp": "The page is shown for responses with this code.",
+      "codeInvalid": "Enter a status code from 200 to 599.",
+      "contentTypeMissing": "Enter a content type.",
+      "listenersMissing": "Choose at least one listener.",
+      "contentMissing": "Enter the content.",
+      "listenersHelp": "If several pages have the same code, a listener shows the oldest one.",
+      "noListeners": "No listeners yet.",
+      "content": "Content"
     },
-    "confirmDelete": "Delete this response page?",
+    "confirmDelete": "Delete the response page {{name}}?",
     "noPages": "No custom response pages yet.",
     "templateVars": {
       "title": "Using template variables",
-      "description": "Custom response page content supports {{placeholder}} placeholders. coreX replaces them with live request values when the page is served. For example, adding {{requestId}} to a WAF or other block page lets you correlate the event with the full coreX log.",
-      "common": "Common variables:",
+      "description": "Click a name to insert it. When the page is shown, it is replaced with the value of the request. With {{requestId}}, for example, a visitor can tell you which request was blocked, and you find it in the log.",
       "vars": {
         "requestId": "unique request ID",
         "wafUniqueId": "unique WAF event ID (alias of request_id)",
@@ -947,146 +949,26 @@
     },
     "actions": {
       "preview": "Preview"
-    }
+    },
+    "description": "What visitors see when a request is blocked or fails, instead of the default page of the proxy.",
+    "stillUsed": "Still used by: {{names}}. Choose another page there first.",
+    "replaced": "Never shown: {{name}} is older and covers the same listeners.",
+    "previewNote": "Shown with example values."
   },
   "globalOptions": {
     "title": "Global Options",
     "tabs": {
-      "features": "Feature Flags",
-      "advanced": "Advanced coreX Options",
+      "features": "Features",
+      "advanced": "Advanced options",
       "ciphers": "Ciphers",
-      "customPages": "Custom Pages",
-      "performance": "Performance & limits"
-    },
-    "saveSettings": "Save Settings",
-    "settingsSaved": "Settings saved.",
-    "failedToSaveSettings": "Failed to save settings.",
-    "couldNotLoad": "Could not load coreX global options.",
-    "sections": {
-      "general": "General",
-      "compression": "Compression",
-      "ssl": "SSL/TLS",
-      "performance": "Performance",
-      "logging": "Logging",
-      "dns": "DNS",
-      "advanced": "Advanced"
-    },
-    "fields": {
-      "maxconn": "Max Connections",
-      "timeoutConnect": "Connect Timeout (ms)",
-      "timeoutClient": "Client Timeout (ms)",
-      "timeoutServer": "Server Timeout (ms)",
-      "timeoutHttpRequest": "HTTP Request Timeout (ms)",
-      "timeoutQueue": "Queue Timeout (ms)",
-      "timeoutTunnel": "Tunnel Timeout (ms)",
-      "compressionEnabled": "Compression Enabled",
-      "compressionAlgorithm": "Compression Algorithm",
-      "sslMinVersion": "Minimum TLS Version",
-      "statsEnabled": "Stats Enabled",
-      "statsUri": "Stats URI",
-      "statsAuth": "Stats Auth",
-      "dnsResolvers": "DNS Resolvers",
-      "nbthread": "Number of Threads",
-      "tuneSslLifetime": "SSL Session Lifetime (seconds)",
-      "tuneBufSize": "Buffer Size (bytes)",
-      "tuneMaxRewrite": "Max Rewrite Buffer (bytes)",
-      "logFormat": "Log Format"
-    },
-    "ja4": {
-      "title": "JA4 TLS Fingerprinting",
-      "description": "Computes JA4 TLS client fingerprints from the ClientHello. Used by Security Rules referencing <code>http.request.ja4</code>. Disabling will automatically disable any security rules and rate limits that reference JA4; re-enabling will turn them back on.",
-      "enable": "Enable JA4 fingerprinting",
-      "save": "Save JA4 Setting",
-      "enabled": "JA4 fingerprinting enabled.",
-      "disabled": "JA4 fingerprinting disabled.",
-      "failedToSave": "Failed to save JA4 setting."
-    },
-    "fingerprints": {
-      "title": "Client Fingerprints",
-      "description": "Additional client fingerprints captured by the data plane and exposed to Security Rules and Risk Scoring. Each is off until enabled here, because it adds per-connection or per-request parsing on every listener. Rules that reference a disabled fingerprint are disabled automatically, and enabling it turns them back on.",
-      "save": "Save",
-      "saved": "Saved.",
-      "failedToSave": "Failed to save fingerprint setting.",
-      "ja4h": {
-        "label": "JA4H HTTP request fingerprints",
-        "hint": "Per-request fingerprint of method, version, headers and cookies — <code>http.request.ja4h</code>."
-      },
-      "ja4t": {
-        "label": "JA4T TCP SYN fingerprints",
-        "hint": "Client TCP stack fingerprint from the saved SYN (Linux) — <code>http.request.ja4t</code>."
-      },
-      "h2fp": {
-        "label": "HTTP/2 and HTTP/3 fingerprints",
-        "hint": "Akamai-format h2 and five-part h3 fingerprints, including pseudo-header order — <code>http.request.h2fp</code>, <code>http.request.h3fp</code>. Required by the UA/pseudo-header-order mismatch risk rules."
-      }
-    },
-    "reqFp": {
-      "title": "HTTP Request Fingerprinting",
-      "description": "Computes a 15-field HTTP request fingerprint exposed as the <code>$xngin_req_fp</code> variable for use in custom log formats and headers.",
-      "enable": "Enable request fingerprinting",
-      "requiredByApiArmor": "Required by API Armor. Disabling will also prevent API Armor from being enabled.",
-      "save": "Save Request Fingerprinting Setting",
-      "enabled": "Request fingerprinting enabled.",
-      "disabled": "Request fingerprinting disabled.",
-      "failedToSave": "Failed to save request fingerprinting setting.",
-      "parseBody": {
-        "enable": "Parse request bodies for fingerprint params",
-        "description": "When enabled, form-urlencoded and JSON request bodies are parsed to extract parameter keys, types, and lengths into the fingerprint's param fields. If no other feature already inspects request bodies, this also enables body capture for the policy agent. When API Armor is enabled on a listener, it parses bodies automatically and this setting has no additional effect. Bodies larger than the configured max inspection size are either rejected with HTTP 413 (if enforcement is enabled) or skip body parsing; query-string parameters are still included in the fingerprint and the request proceeds normally.",
-        "save": "Save Body Parsing Setting",
-        "enabled": "Body parsing enabled.",
-        "disabled": "Body parsing disabled.",
-        "failedToSave": "Failed to save body parsing setting."
-      },
-      "maxBodyBytes": {
-        "label": "Max body inspection size",
-        "description": "Maximum request body size (in bytes) that will be parsed for fingerprint params. Bodies larger than this are either rejected (if enforcement is enabled) or skip body parsing. This is not a general request-size limit and does not affect WAF or API Armor inspection limits. Default is 1048576 (1 MB); 0 means unlimited.",
-        "save": "Save Max Body Size",
-        "saved": "Max body size saved.",
-        "failedToSave": "Failed to save max body size."
-      },
-      "enforceMaxBody": {
-        "enable": "Enforce max body inspection size",
-        "description": "When enabled, JSON and form-urlencoded requests with bodies larger than the max inspection size are rejected with HTTP 413. When disabled, oversized bodies skip body parsing and the request proceeds normally. Enforcement is inactive while body parsing is disabled.",
-        "save": "Save Enforcement Setting",
-        "enabled": "Enforcement enabled — oversized bodies are rejected with 413.",
-        "disabled": "Enforcement disabled — oversized bodies skip body parsing.",
-        "failedToSave": "Failed to save enforcement setting."
-      }
-    },
-    "respTransform": {
-      "title": "Response Transforms",
-      "description": "Adds the Response Transforms page: hide personal data in responses, replace a text or insert one. The policy agent does the work. Page Protect needs this to insert its script into pages.",
-      "enable": "Enable response transforms module",
-      "save": "Save Response Transforms Setting",
-      "enabled": "Response Transforms module enabled.",
-      "disabled": "Response Transforms module disabled.",
-      "failedToSave": "Failed to save response transforms setting."
-    },
-    "apiArmor": {
-      "title": "API Armor",
-      "description": "Enables API & GraphQL protection: GraphQL query parsing, JSON schema validation, JWT/API-key auth validation, and multi-dimensional behavioral profiling. When enabled, conditional body buffering is activated on API Armor-enabled listeners, and req_fp v2 parses request bodies (merging body params into the fingerprint). Configure per-listener via the listener's API Armor option. Full settings available on the API Armor page.",
-      "enable": "Enable API Armor module",
-      "save": "Save API Armor Setting",
-      "enabled": "API Armor enabled.",
-      "disabled": "API Armor disabled.",
-      "failedToSave": "Failed to save API Armor setting."
-    },
-    "serverTimingMetrics": {
-      "title": "Server-Timing Metrics",
-      "description": "Add connect, response, and total timing metrics (in milliseconds) to the Server-Timing response header on all responses. Visible in browser DevTools and via the Resource Timing API. When Page Protect beacon trust is also enabled, the cxid and timing metrics are combined in a single Server-Timing header on HTML responses.",
-      "enable": "Enable Server-Timing Metrics",
-      "save": "Save",
-      "enabledMsg": "Server-Timing metrics enabled.",
-      "disabledMsg": "Server-Timing metrics disabled.",
-      "saveFailed": "Failed to save Server-Timing metrics setting."
+      "performance": "Performance & limits",
+      "client": "Client identification",
+      "pages": "Response pages"
     },
     "performance": {
       "title": "Performance & limits",
       "description": "Deployment-wide Angie tuning for timeouts, retries, buffers and sockets. The defaults are safe; change a value only if you have measured a problem. Saved changes take effect after you apply the configuration.",
       "saved": "Saved. Apply the configuration to activate the changes.",
-      "saveFailed": "Failed to save settings.",
-      "loadFailed": "Could not load performance settings.",
-      "save": "Save",
       "resetToDefaults": "Reset to defaults",
       "noDefault": "Not set",
       "defaultHint": "Default: {{value}}.",
@@ -1147,13 +1029,13 @@
         "omitted": "This directive is currently omitted (saved as blank). Enter a value, or use Reset to defaults to restore it."
       },
       "tooltips": {
-        "proxyConnectTimeout": "How long Angie waits to open a connection to the backend. Default is 5s.",
-        "proxyReadTimeout": "How long Angie waits between two successive reads from the backend. Default is 60s.",
-        "proxySendTimeout": "How long Angie waits between two successive writes to the backend. Default is 60s.",
-        "clientHeaderTimeout": "How long Angie waits for the client to send the full request header. Default is 10s.",
-        "clientBodyTimeout": "How long Angie waits between successive reads of the client request body. Default is 30s.",
-        "sendTimeout": "How long Angie waits between successive writes of the response to the client. Default is 60s.",
-        "keepaliveRequests": "Maximum requests served on one client keepalive connection before it is closed. Default is 1000.",
+        "proxyConnectTimeout": "How long Angie waits to open a connection to the backend.",
+        "proxyReadTimeout": "How long Angie waits between two successive reads from the backend.",
+        "proxySendTimeout": "How long Angie waits between two successive writes to the backend.",
+        "clientHeaderTimeout": "How long Angie waits for the client to send the full request header.",
+        "clientBodyTimeout": "How long Angie waits between successive reads of the client request body.",
+        "sendTimeout": "How long Angie waits between successive writes of the response to the client.",
+        "keepaliveRequests": "Maximum requests served on one client keepalive connection before it is closed.",
         "largeClientHeaderBuffers": "Count and size of buffers for large client request headers, for example 4 16k.",
         "proxyBuffers": "Count and size of buffers used to read the backend response, for example 8 16k."
       },
@@ -1167,6 +1049,99 @@
         "bufferCount": "Response buffers need at least 2 buffers.",
         "buffersTooSmall": "Response buffers are too small: (count - 1) x size must be at least {{min}}. Add buffers or raise their size.",
         "busyRange": "Busy buffers size must be between {{min}} and {{max}} with these buffer settings."
+      },
+      "sectionHelp": {
+        "upstream": "How long the proxy waits for your servers.",
+        "retries": "When a request goes to another server.",
+        "clientLimits": "How long the proxy waits for visitors, and how much it accepts from them.",
+        "buffers": "How much of a response is held in memory or on disk.",
+        "sockets": "How the proxy uses the machine it runs on."
+      }
+    },
+    "description": "Settings that apply to all listeners and backends.",
+    "adminOnly": "Only administrators can open “{{name}}”.",
+    "advanced": {
+      "description": "Directives for the http block of Angie, for what has no setting of its own. The configuration is checked before it is applied."
+    },
+    "features": {
+      "description": "Switch on what you need. Each switch is saved at once. What it changes in the proxy takes effect when you apply the configuration.",
+      "setUp": "Set up",
+      "groups": {
+        "protection": "Protection",
+        "delivery": "Delivery",
+        "ai": "AI agents",
+        "diagnostics": "Diagnostics"
+      },
+      "apiArmor": {
+        "title": "API Armor",
+        "description": "Protects APIs and GraphQL: checks queries, JSON schemas and API keys, and learns how each endpoint is normally used. You choose the listeners.",
+        "needsFingerprint": "Needs request fingerprinting. Switch it on first:"
+      },
+      "crowdsec": {
+        "title": "CrowdSec",
+        "description": "Uses the bans and reputation data of CrowdSec in security rules and risk scoring."
+      },
+      "respTransform": {
+        "title": "Response Transforms",
+        "description": "Changes responses on their way out: hide personal data, replace a text or insert one. Page Protect needs it to add its script to pages."
+      },
+      "mcpGateway": {
+        "title": "MCP Gateway",
+        "description": "One place through which AI agents reach MCP servers, with identities, policies and guardrails."
+      },
+      "agentGovernance": {
+        "title": "Agent Governance",
+        "description": "One identity and one set of rules for AI agents, across APIs and MCP tools, with approvals and budgets.",
+        "confirmOn": "Switch on Agent Governance? The MCP gateway enforces it at once. The listeners and backends chosen in its settings follow when you apply the configuration.",
+        "confirmOff": "Switch off Agent Governance? The MCP gateway stops checking agents at once."
+      },
+      "serverTiming": {
+        "title": "Server-Timing header",
+        "description": "Adds connect, response and total times to every response. The developer tools of a browser show them."
+      }
+    },
+    "client": {
+      "description": "How coreX finds out who a visitor is: the real address, and what their software gives away.",
+      "trusted": {
+        "title": "Trusted proxies",
+        "help": "CDNs and proxies in front of coreX. Only they are believed when they pass on the address or protocol of a visitor.",
+        "lists": "Network lists",
+        "noLists": "There are no network lists yet. Create one with the addresses of your CDN first:",
+        "missing": "missing",
+        "none": "Nothing is selected. For backends that restore the client IP, anyone can claim any address. PROXY protocol headers and X-Forwarded-Proto are only believed from private networks."
+      },
+      "fingerprints": {
+        "title": "Fingerprints",
+        "help": "Recognize software by the way it connects, for security rules and risk scoring. Each one costs a little time per connection or request. Rules that use one are switched off and on together with it.",
+        "ja4": {
+          "label": "JA4 – TLS",
+          "help": "How the client sets up encryption."
+        },
+        "ja4h": {
+          "label": "JA4H – HTTP request",
+          "help": "Method, version, headers and cookies of each request."
+        },
+        "ja4t": {
+          "label": "JA4T – TCP",
+          "help": "How the operating system of the client opens a connection. Only on Linux, and empty behind another proxy."
+        },
+        "h2fp": {
+          "label": "HTTP/2 and HTTP/3",
+          "help": "Protocol settings and the order of headers. Needed by the risk rules that compare this order with the browser name."
+        }
+      },
+      "request": {
+        "title": "Request fingerprint",
+        "help": "One value per request in the variable $xngin_req_fp, for log formats and headers.",
+        "enable": "Fingerprint requests",
+        "enableHelp": "Combines 15 properties of a request into one value. API Armor and Risk Scoring need it.",
+        "usedByApiArmor": "API Armor is on and needs this.",
+        "parseBody": "Include the body",
+        "parseBodyHelp": "Also uses the names, types and lengths of the parameters in form and JSON bodies. API Armor does this by itself on its listeners.",
+        "maxBody": "Largest body to read (bytes)",
+        "maxBodyHelp": "Default: 1048576 (1 MB). 0 means no limit. This does not limit what the WAF or API Armor check.",
+        "enforce": "Reject larger bodies",
+        "enforceHelp": "Answers larger form and JSON requests with error 413. Otherwise they pass, and only their body is left out of the fingerprint."
       }
     }
   },
@@ -2129,10 +2104,10 @@
       "response": "Response"
     },
     "fieldHints": {
-      "ja4": "Requires JA4 TLS Fingerprinting (Feature Flags).",
-      "ja4h": "Requires JA4H HTTP request fingerprints (Feature Flags > Client Fingerprints).",
-      "ja4t": "Requires JA4T TCP SYN fingerprints (Feature Flags > Client Fingerprints). Linux only; absent behind an L4 proxy.",
-      "h2fp": "Requires HTTP/2 and HTTP/3 fingerprints (Feature Flags > Client Fingerprints). Empty for HTTP/1.x clients.",
+      "ja4": "Requires the JA4 fingerprint (Global Options → Client identification).",
+      "ja4h": "Requires the JA4H fingerprint (Global Options → Client identification).",
+      "ja4t": "Requires the JA4T fingerprint (Global Options → Client identification). Linux only; absent behind an L4 proxy.",
+      "h2fp": "Requires the HTTP/2 and HTTP/3 fingerprints (Global Options → Client identification). Empty for HTTP/1.x clients.",
       "bot": "Set by Verified Bots — only enabled bot entries are evaluated.",
       "botPending": "True while a first-time rDNS or key-directory lookup for a claimed bot is still running, or as long as an IP list of the bot is not loaded and DNS cannot settle it. The request is not verified yet, but the claim has not failed either.",
       "crowdsec": "Set by CrowdSec. Empty while it is off or not connected."
@@ -2820,31 +2795,54 @@
   "ciphers": {
     "title": "Cipher Suites",
     "addCipherSuite": "Add Cipher Suite",
-    "loading": "Loading...",
     "tableHeaders": {
       "name": "Name",
       "baseline": "Baseline",
       "minTls": "Min TLS",
-      "quantumSafe": "Quantum Safe"
+      "quantumSafe": "Quantum Safe",
+      "usedBy": "Used by"
     },
     "modal": {
       "editTitle": "Edit Cipher Suite",
       "addTitle": "Add Cipher Suite",
       "name": "Name",
       "baseline": "Baseline",
-      "baselineModern": "Modern",
-      "baselineFips": "FIPS",
-      "baselineFedramp": "FedRAMP",
-      "baselinePci": "PCI",
-      "baselineCustom": "Custom",
       "minTls": "Min TLS Version",
       "ciphers": "Ciphers (ssl_ciphers)",
       "ciphersHint": "Colon-separated OpenSSL cipher-list entries for TLS ≤ 1.2. TLS 1.3 suites and IANA/GnuTLS TLS_* names are not configurable on this build and are rejected.",
       "ciphersInvalid": "Use colon-separated OpenSSL TLS 1.2-or-lower cipher-list syntax. TLS_* / IANA / GnuTLS names, whitespace, empty entries, quotes, semicolons, and braces are not accepted.",
-      "saveFailed": "Failed to save cipher suite.",
       "quantumSafe": "Quantum-safe key exchange (ssl_ecdh_curve)",
-      "notes": "TLS session tickets are disabled globally (ssl_session_tickets off).",
-      "save": "Save"
+      "nameMissing": "Enter a name.",
+      "oldTls": "TLS 1.0 and 1.1 are outdated and insecure. Only very old devices need them.",
+      "minTlsHelp": "Clients that only support older versions cannot connect.",
+      "quantumSafeHelp": "Protects recorded traffic against future quantum computers. Clients without support for it use the usual key exchange."
+    },
+    "description": "The encryption that a listener offers. You choose a suite in the settings of the listener.",
+    "confirmDelete": "Delete the cipher suite “{{name}}”?",
+    "confirmDeleteUsed": "Delete the cipher suite “{{name}}”? These listeners will use the default ciphers instead: {{listeners}}",
+    "empty": "No cipher suites yet. Listeners use the default ciphers.",
+    "unused": "Not used",
+    "baselines": {
+      "modern": {
+        "label": "Modern",
+        "help": "For current browsers and devices."
+      },
+      "fips": {
+        "label": "FIPS",
+        "help": "AES-GCM for listeners with RSA certificates."
+      },
+      "fedramp": {
+        "label": "FedRAMP",
+        "help": "Only AES-GCM with forward secrecy."
+      },
+      "pci": {
+        "label": "PCI",
+        "help": "AES-GCM, including two older ciphers without forward secrecy."
+      },
+      "custom": {
+        "label": "Custom",
+        "help": "Your own list."
+      }
     }
   },
   "fastcgi": {
@@ -3164,8 +3162,8 @@
     "keyHints": {
       "src": "Visitors in the same network, such as an office, often share one address.",
       "asn": "One counter for each network operator. Needs the ASN database.",
-      "ja4": "One counter for all clients with the same TLS fingerprint. Needs JA4 under Feature Flags.",
-      "ja4t": "One counter for all clients with the same TCP fingerprint. Needs JA4T under Feature Flags, and doesn't work behind an L4 proxy.",
+      "ja4": "One counter for all clients with the same TLS fingerprint. Needs JA4 under Global Options.",
+      "ja4t": "One counter for all clients with the same TCP fingerprint. Needs JA4T under Global Options, and doesn't work behind an L4 proxy.",
       "login": "One counter for each user. Needs a login under Business Logic.",
       "principal": "One counter for each agent that Agent Governance has verified.",
       "api_key": "One counter for each API key that API Armor has checked.",
@@ -5834,19 +5832,15 @@
   "system": {
     "title": "System",
     "tabs": {
-      "settings": "Settings",
-      "users": "Users",
-      "features": "Feature Flags",
-      "snapshots": "Snapshots",
-      "tables": "Stick Tables",
-      "policyAgent": "Policy Agent",
+      "users": "Users & sign-in",
       "hostDefense": "Host Defense",
-      "valkey": "Valkey",
       "ha": "High Availability",
-      "ai": "AI"
+      "ai": "AI",
+      "services": "External services",
+      "backup": "Backup & restore",
+      "diagnostics": "Diagnostics"
     },
     "ai": {
-      "title": "AI Assistant",
       "description": "Connect AI providers for the in-app assistant and Page Protect script analysis. Keys are encrypted at rest.",
       "chatEnabled": "Enable AI chat",
       "chatEnabledHelp": "Shows the assistant to every user. Viewers get read-only tools; operators and admins must confirm each change.",
@@ -5870,8 +5864,26 @@
       "baseUrlHelp": "OpenAI-compatible endpoint, including Azure OpenAI deployments (…/openai/deployments/<name>).",
       "lastUsed": "Last used",
       "testTitle": "Key test",
-      "testFailed": "Key test failed",
-      "confirmDelete": "Delete this key? Chat and analysis settings that use it are cleared."
+      "confirmDelete": "Delete the key “{{name}}”? Chat and analysis settings that use it are cleared.",
+      "chatTitle": "Assistant",
+      "analysisTitle": "Reviews",
+      "analysisHelp": "Page Protect uses this key to review scripts and policies.",
+      "noUsableKey": "The assistant is on, but there is no active key that it could use.",
+      "keyMissing": "Enter the API key.",
+      "baseUrlMissing": "Enter the base URL.",
+      "labelHelp": "Tells several keys of one provider apart.",
+      "modelHelp": "Leave blank for the default of the provider.",
+      "enabled": "Active",
+      "enabledHelp": "A key that is not active stays stored, but is not used."
+    },
+    "description": "Users, connected services, backups and the health of the platform itself.",
+    "views": {
+      "snapshots": "Snapshots",
+      "archive": "Full backup",
+      "terraform": "Terraform",
+      "policyAgent": "Policy agent",
+      "tables": "State tables",
+      "valkey": "Valkey"
     }
   },
   "aiChat": {
@@ -5905,8 +5917,7 @@
   },
   "systemPolicyAgent": {
     "title": "Policy Agent",
-    "description": "Live debug stats from the XNAP policy agent — bundle load, ban/rate tables, active checks, and protocol counters. Ban and rate-limit key details are under Stick Tables (agent:*).",
-    "autoRefresh": "Auto-refresh",
+    "description": "The policy agent decides which requests the proxy lets through. See what it has loaded and how it is doing.",
     "unavailable": "Policy agent debug API is unreachable",
     "online": "Online",
     "overview": "Overview",
@@ -5950,12 +5961,10 @@
     "up": "up",
     "down": "down",
     "sharedState": "Shared state",
-    "reloads": "Bundle reloads",
     "reloadsOk": "Reloads",
     "reloadErrors": "Reload errors",
     "runningSha": "Running bundle",
     "pendingBadSha": "Rejected bundle",
-    "lastReloadError": "Last error",
     "reloadFailedHint": "A bundle failed to load. The agent is still running the previous one.",
     "events": "Event log",
     "eventsWritten": "Written",
@@ -5973,19 +5982,16 @@
     "tapLeakHits": "Leak hits (taps)",
     "heldLeakHits": "Leak hits (held)",
     "heldLeakDenies": "Leak denies",
-    "tablesHint": "Inspect individual ban, rate-limit, and beacon-trust entries under System → Stick Tables (agent:bans, agent:rate_limits, agent:beacon_trust).",
     "xdp": {
       "title": "XDP host defense",
       "description": "Drops banned IPs, CIDR lists and bad JA4T fingerprints in the kernel before they reach Angie. Runs as the optional xdp-guard sidecar; policy-agent keeps its maps in sync.",
       "ready": "Ready",
       "notReady": "Not ready",
       "disabled": "Disabled",
-      "preflight": "Preflight",
-      "warning": "Warning",
+      "preflight": "Requirements",
       "realipNote": "A Backend restores the client IP from a header, so IP bans are not mirrored into XDP (the packet source is the CDN/LB, not the client). JA4T and CIDR entries still apply.",
       "interfaces": "Interfaces",
       "iface": "Interface",
-      "mode": "Mode",
       "attachMode": "Attach",
       "native": "native",
       "generic": "generic",
@@ -6005,8 +6011,6 @@
       "map": "Map",
       "used": "Used",
       "lastError": "Last error",
-      "none": "none",
-      "settings": "Settings",
       "enable": "Enable XDP host defense",
       "ipMode": "IP / CIDR mode",
       "ja4tMode": "JA4T mode",
@@ -6023,24 +6027,18 @@
       "mirrorRate": "Mirror rate-limit blocks",
       "cidrLists": "CIDR lists",
       "ja4tLists": "JA4T lists",
-      "listsHint": "CIDR denies use Network lists. JA4T denies use JA4 lists that contain JA4T fingerprints (Security Lists → JA4 / JA4H / JA4T).",
       "allowCidrs": "Never drop these addresses",
       "allowCidrsHint": "One IP address or CIDR per line. Add the addresses you manage this host from before you switch to Enforce. Takes effect when you apply the configuration.",
-      "listsNone": "None selected",
       "listsEmptyNetwork": "No Network lists yet. Create one under Security Lists.",
       "listsEmptyJa4": "No JA4 lists yet. Create one under Security Lists and add JA4T fingerprints.",
       "listMissing": "missing",
       "ja4tCount": "{{count}} JA4T",
-      "enforceBlocked": "Enforce needs a ready preflight.",
-      "save": "Save XDP settings",
-      "saved": "XDP settings saved",
       "restart": "Restart xdp-guard",
       "restarted": "xdp-guard restarted",
       "tooltips": {
-        "enable": "Turns on kernel-side drops for banned IPs, selected CIDR lists, and JA4T fingerprints. Leave this off until preflight is ready.",
-        "ipMode": "How XDP handles banned IPs and CIDR list entries. Off ignores them, Monitor counts matches, Enforce drops the packets. Enforce requires a ready preflight.",
+        "enable": "Turns on kernel-side drops for banned IPs, selected CIDR lists, and JA4T fingerprints. Leave this off until the requirements are met.",
+        "ipMode": "How XDP handles banned IPs and CIDR list entries. Off ignores them, Monitor counts matches, Enforce drops the packets. Enforce needs the requirements to be met.",
         "ja4tMode": "How XDP handles JA4T TCP fingerprints from bans, rate limits, and selected JA4 lists. JA4T is Linux-only and empty behind an L4 proxy. Start in Monitor: a JA4T value describes a TCP stack, not one program.",
-        "ports": "Packets to the selected listener ports are inspected. Listener ports start selected. Port 22 is never guarded so SSH stays reachable.",
         "maxTtl": "Longest time a mirrored ban or list entry stays in the kernel maps. Allowed range is 60 seconds to 7 days.",
         "sampleRate": "Logs 1 in N dropped packets. 0 turns sampled drop logging off. Maximum is 100000.",
         "mirrorRate": "When a rate limit trips, also install a matching IP or JA4T ban in XDP so later packets are dropped before they reach Angie.",
@@ -6050,48 +6048,28 @@
         "mirrorCrowdsec": "Pushes the bans that CrowdSec knows into the kernel deny maps, after the CIDR lists and as far as there is room. They follow the IP / CIDR mode. No rule can let a dropped address through; add exceptions under \"Never drop these addresses\"."
       },
       "mirrorCrowdsec": "Drop addresses that CrowdSec bans",
-      "mirroredCrowdsec": "Of these, only from CrowdSec"
-    }
-  },
-  "featureFlags": {
-    "crowdsec": {
-      "title": "CrowdSec",
-      "description": "Enable or disable the CrowdSec integration UI. When enabled, the CrowdSec page appears in the navigation menu for connecting to an external LAPI/CTI and using crowdsec.* signals in Security Rules and Risk Scoring. Apply configuration after changing this flag.",
-      "enable": "Enable CrowdSec",
-      "save": "Save",
-      "enabledMsg": "CrowdSec feature enabled.",
-      "disabledMsg": "CrowdSec feature disabled.",
-      "saveFailed": "Failed to save CrowdSec feature setting."
+      "mirroredCrowdsec": "Of these, only from CrowdSec",
+      "preflightHelp": "Must be met before packets can be dropped.",
+      "general": "General",
+      "generalHelp": "Whether the kernel filters, and on which ports.",
+      "addresses": "Addresses",
+      "addressesHelp": "Drops packets from banned addresses and from lists.",
+      "fingerprints": "JA4T fingerprints",
+      "fingerprintsHelp": "Drops connections by the way a client opens them.",
+      "limits": "Entries and logging",
+      "limitsHelp": "What else gets into the kernel, how long it stays there, and what is logged.",
+      "counters": "Activity",
+      "countersHelp": "What is loaded into the kernel, and what has happened to packets."
     },
-    "mcpGateway": {
-      "title": "MCP Gateway",
-      "description": "Enable or disable the MCP Gateway management UI. When enabled, the MCP Gateway page appears in the navigation menu for configuring server federation, identities, policies, DLP rules, guardrails, and skills.",
-      "enable": "Enable MCP Gateway",
-      "save": "Save",
-      "enabledMsg": "MCP Gateway enabled.",
-      "disabledMsg": "MCP Gateway disabled.",
-      "saveFailed": "Failed to save MCP Gateway setting."
-    },
-    "restoreClientIp": {
-      "title": "Restore Client IP — Trusted Proxy/CDN Sources",
-      "description": "When a backend pool has Restore Client IP enabled, the restore is only applied to connections from these trusted CDN/proxy edge IP/CIDRs. Leave empty to apply unconditionally (not recommended — a direct client could spoof the header). Multiple lists are OR'd together. The same lists decide whose PROXY protocol headers and X-Forwarded-Proto are believed. For these two, empty means private networks only.",
-      "trustedNetworkLists": "Trusted Network Lists",
-      "noNetworkLists": "No Network lists created yet. Create one in Security Lists first.",
-      "noTrustedWarning": "No trusted lists selected: any client can supply the header and influence source-IP-based rules. Create Network lists of your CDN/proxy edge ranges and select them.",
-      "save": "Save",
-      "savedMsg": "Trusted source lists saved.",
-      "clearedMsg": "Trusted source lists cleared — restore is now ungated.",
-      "saveFailed": "Failed to save trusted source lists."
-    },
-    "agentGovernance": {
-      "title": "Agent Governance",
-      "description": "One agent identity (Web Bot Auth, PAT or OIDC) and one policy across HTTP APIs and MCP tools: per-endpoint and per-tool scopes, delegation chains, human approval for destructive actions and token/cost budgets. Turning this on also starts enforcement on the MCP gateway and on the HTTP listeners and backends chosen in Agent Governance settings.",
-      "enable": "Enable agent governance",
-      "save": "Save agent governance",
-      "enabledMsg": "Agent governance enabled.",
-      "disabledMsg": "Agent governance disabled.",
-      "saveFailed": "Failed to save agent governance setting."
-    }
+    "overviewHelp": "The process that is running now.",
+    "bundleHelp": "The rules in effect, as they were last applied.",
+    "blocked": "Bans and limits",
+    "blockedHelp": "What is blocked or counted at the moment.",
+    "showTables": "Show the entries",
+    "activeChecksHelp": "How the servers of your backends answer.",
+    "xnapHelp": "The connection between the proxy and the policy agent.",
+    "responseTapsHelp": "Responses that are checked for personal data and leaks on their way out.",
+    "eventsHelp": "Security events on their way to the log."
   },
   "ssllabs": {
     "title": "SSL Labs Scan",
@@ -6274,99 +6252,66 @@
   },
   "systemTables": {
     "title": "Edge State Tables",
-    "description": "View and manage edge state tables (rate-limit counters, beacon trust, session affinity). Large tables are paginated and cached server-side.",
+    "description": "Counters and bans that the proxy and the policy agent hold in memory, such as rate limits and beacon trust. Open a table to find an entry or clear it.",
     "tableName": "Table",
     "type": "Type",
     "size": "Size",
     "used": "Entries",
     "key": "Key",
     "use": "Use",
-    "exp": "Expire",
-    "actions": "Actions",
     "searchPlaceholder": "Search by key...",
-    "clearSearch": "Clear search",
-    "page": "page",
-    "autoRefresh": "Auto-refresh",
     "clearAll": "Clear all",
     "clearEntry": "Clear entry",
     "confirmClearEntry": "Clear entry \"{{key}}\" from table {{name}}?",
     "confirmClearAll": "Remove all entries from table \"{{name}}\"? This cannot be undone.",
-    "entryCleared": "Entry cleared.",
     "tableCleared": "Table cleared.",
-    "clearFailed": "Failed to clear entry.",
     "noEntries": "No entries in this table.",
     "noTables": "No state tables found. Angie or the policy agent may not be running.",
-    "showing": "Showing {{from}}-{{to}} of {{total}}",
-    "pageOf": "Page {{page}} of {{total}}",
     "expiresAt": "Expires at"
   },
   "systemValkey": {
     "title": "Valkey Inspector",
-    "description": "Browse Valkey (Redis-compatible) keys grouped by namespace prefix. View key type, TTL, size, and value preview. Admins can delete a single key.",
+    "description": "The store that the parts of the platform share. Keys are grouped by how their name starts. Open a group to look at a key or delete it.",
     "namespace": "Namespace",
     "keys": "Keys",
     "sample": "Sample",
-    "key": "Key",
     "type": "Type",
-    "ttl": "TTL",
     "expiresAt": "Expires at",
     "persistent": "persistent",
     "missing": "missing",
     "size": "Size",
     "preview": "Preview",
-    "searchPlaceholder": "Search by key...",
-    "clearSearch": "Clear search",
-    "page": "page",
-    "autoRefresh": "Auto-refresh",
     "deleteKey": "Delete key",
     "confirmDeleteKey": "Delete key \"{{key}}\"? This cannot be undone.",
-    "keyDeleted": "Key deleted.",
-    "deleteFailed": "Failed to delete key.",
     "noKeys": "No keys in this namespace.",
     "noNamespaces": "No namespaces found. Valkey may not be running or is unavailable.",
-    "showing": "Showing {{from}}-{{to}} of {{total}}",
-    "pageOf": "Page {{page}} of {{total}}",
-    "serverInfo": "Server Info",
     "version": "Version",
-    "role": "Role",
-    "uptime": "Uptime",
     "connectedClients": "Clients",
     "usedMemory": "Used memory",
     "peakMemory": "Peak memory",
     "memoryLimit": "Memory limit",
     "noMemoryLimit": "none",
     "totalKeys": "Total keys",
-    "databases": "Databases",
-    "unavailable": "Valkey is not available.",
-    "actions": "Actions"
+    "unavailable": "Valkey is not available."
   },
   "systemHa": {
     "title": "High Availability",
     "disabled": "HA is not enabled.",
     "disabledHint": "Set HA_ENABLED=true in your .env and redeploy with the HA override to enable high availability.",
-    "autoRefresh": "Auto-refresh",
     "apply": "Apply Config",
     "applying": "Applying…",
     "applySuccess": "Configuration applied to all instances.",
     "applyFailed": "Config apply failed on one or more instances.",
-    "configSaved": "HA configuration saved.",
-    "haproxyInstances": "Angie Instances",
-    "valkeyNodes": "Valkey Nodes",
-    "agentInstances": "Policy-Agent Instances",
-    "noInstances": "No Angie instances configured.",
-    "noValkeyNodes": "No Valkey nodes found.",
-    "noAgentInstances": "No policy-agent instances found.",
     "connections": "Connections",
     "configEditor": "Configuration",
     "topology": "Topology",
-    "peerPort": "Peer Port",
     "haproxyReplicas": "Angie Replicas",
     "valkeyReplicas": "Valkey Replicas",
     "agentReplicas": "Policy-Agent Replicas",
-    "sentinelEnabled": "Enable Valkey Sentinel",
+    "sentinelEnabled": "Connect through Sentinel",
     "sentinelService": "Sentinel Service Name",
     "sentinelHosts": "Sentinel Hosts",
-    "instanceEditor": "Angie Instances (receiver API)",
+    "instanceEditor": "Angie nodes",
     "keepalived": "Keepalived",
     "vip": "Virtual IP (VIP)",
     "interface": "Interface",
@@ -6375,17 +6320,50 @@
     "advertInt": "Advert Interval (s)",
     "authPassword": "Auth Password",
     "instancePassword": "Password for {{name}}",
-    "passwordKept": "saved",
     "passwordKeep": "Leave blank to keep the saved password",
     "passwordRemove": "Remove password",
     "passwordRemoved": "Will be removed when you save",
     "passwordKeepAction": "Keep password",
     "peerAddresses": "Peer Addresses",
     "trackScript": "Track Script",
-    "preempt": "Preempt",
-    "swarmMode": "Swarm Mode",
+    "preempt": "Take the address back",
     "swarmVip": "Swarm VIP",
-    "swarmModeHint": "Keepalived is not used in Swarm mode — the Swarm ingress mesh provides VIP and failover."
+    "swarmModeHint": "Keepalived is not used in Swarm mode — the Swarm ingress mesh provides VIP and failover.",
+    "description": "Several nodes that stand in for each other: how each one is doing, and which one takes over.",
+    "node": "Node",
+    "kind": "Type",
+    "kinds": {
+      "edge": "Angie",
+      "agent": "Policy agent",
+      "valkey": "Valkey"
+    },
+    "noNodes": "No nodes found.",
+    "configHelp": "Saved changes reach the nodes when you choose “{{apply}}”.",
+    "instancesHelp": "The nodes that receive the configuration, with the address of their receiver API.",
+    "url": "Address",
+    "user": "User",
+    "addInstance": "Add node",
+    "removeInstance": "Remove node {{name}}",
+    "keepalivedHelp": "Moves a virtual IP address to another node when one fails.",
+    "vipHelp": "The address that visitors connect to.",
+    "interfaceHelp": "The network interface that carries the virtual address.",
+    "priorityHelp": "The node with the highest number holds the address.",
+    "vridHelp": "The same on all nodes, and different from other groups in the network.",
+    "advertIntHelp": "How often the nodes report to each other. The same on all nodes.",
+    "peerAddressesHelp": "The other nodes. Only needed where multicast does not work.",
+    "trackScriptHelp": "The node gives the address away when this script fails.",
+    "preemptHelp": "A node with a higher priority takes the address back once it has recovered (preempt).",
+    "sentinel": "Valkey Sentinel",
+    "sentinelHelp": "Watches the Valkey nodes and names a new primary when the current one fails.",
+    "sentinelEnabledHelp": "coreX asks Sentinel which Valkey node is the primary.",
+    "sentinelHostsHelp": "Host and port of each Sentinel.",
+    "deployment": "Deployment",
+    "deploymentHelp": "Only describes your deployment. How many containers run is set in Compose, Swarm or Helm.",
+    "topologies": {
+      "single": "One node",
+      "single-host": "Several nodes on one host",
+      "multi-host": "Several hosts"
+    }
   },
   "multiValue": {
     "loading": "Loading…",

@@ -92,3 +92,18 @@ def test_passwords_can_be_replaced_and_removed(client, saved):
     body = client.put("/api/v1/ha/config", json={"keepalived": {"auth_password": ""}}).json()
     assert body["keepalived"]["auth_password_set"] is False
     assert saved().vrrp == ""
+
+
+@pytest.mark.parametrize("vip", ["10.0.0.100", "10.0.0.100/24", "2001:db8::1/64", "10.0.0.100/24 dev eth0", ""])
+def test_a_virtual_ip_is_saved(client, saved, vip):
+    resp = client.put("/api/v1/ha/config", json={"keepalived": {"vip": vip}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["keepalived"]["vip"] == vip
+
+
+@pytest.mark.parametrize("vip", ["not an ip", "10.0.0.300", "10.0.0.1\n}", "10.0.0.1 }\nvrrp_script x {"])
+def test_a_virtual_ip_that_is_none_is_refused(client, saved, vip):
+    before = client.get("/api/v1/ha/config").json()["keepalived"]["vip"]
+    resp = client.put("/api/v1/ha/config", json={"keepalived": {"vip": vip}})
+    assert resp.status_code == 422
+    assert client.get("/api/v1/ha/config").json()["keepalived"]["vip"] == before

@@ -409,7 +409,7 @@ CATALOG: list[dict[str, Any]] = [
         "id": "cloudflare_ips",
         "name": "Cloudflare edge IPs",
         "category": "trusted",
-        "description": "Cloudflare proxy egress ranges. Also suitable as the Restore Client IP trusted network list.",
+        "description": "Cloudflare proxy egress ranges. Also suitable as a trusted proxy list in Global Options.",
         "list_type": "network",
         "source": "url",
         "urls": ["https://www.cloudflare.com/ips-v4", "https://www.cloudflare.com/ips-v6"],
@@ -559,7 +559,7 @@ CATALOG: list[dict[str, Any]] = [
         "category": "ja4",
         "description": (
             "TCP SYN (JA4T) fingerprints of scanning and attack tooling from the FoxIO JA4+ mapping file. "
-            "Consumed by the XDP guard (System → Policy Agent → XDP host defense); starter rules do not apply."
+            "Consumed by the XDP guard (System → Host Defense); starter rules do not apply."
         ),
         "list_type": "ja4",
         "source": "url",

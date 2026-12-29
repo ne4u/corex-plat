@@ -899,7 +899,7 @@ _LIST_TYPE_NAMES = {"network": ("network", "ip"), "geo": ("geo", "country"), "ja
 # Settings with the names of lists: a JSON list, or names with commas between.
 _LIST_SETTINGS = {
     "network": {
-        "restore_client_ip_trusted_network_list": "Restore Client IP trusted-source setting (Global Options)",
+        "restore_client_ip_trusted_network_list": "Trusted proxies (Global Options → Client identification)",
         "xdp_cidr_lists": "Host Defense, CIDR lists",
     },
     "ja4": {"xdp_ja4t_lists": "Host Defense, JA4T lists"},
@@ -1001,7 +1001,7 @@ def find_list_references(db: Session, list_type: str, list_id: int) -> dict[str,
       - ``rule_refs``: list of human-readable strings naming the rules, limits,
         policies and bots that read this list.
       - ``setting_refs``: list of human-readable strings for setting-based
-        references (e.g. the Restore Client IP trusted-source setting).
+        references (e.g. the trusted proxies in Global Options).
 
     The feed reference is force-bypassable; rule/setting references are not.
     """

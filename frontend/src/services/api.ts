@@ -83,6 +83,9 @@ export const restartService = (service: string) => api.post(`/system/services/${
 export const snapshots = {
   list: () => api.get('/config/snapshots'),
   rollback: (id: number) => api.post(`/config/snapshots/${id}/rollback`),
+  /** How many are kept. */
+  getMax: () => api.get('/config/snapshots/max'),
+  updateMax: (max: number) => api.put('/config/snapshots/max', { value: String(max) }),
 }
 export const getStats = () => api.get('/stats')
 /** Structured live Angie status (peers, zones, shared memory, caches, alerts). */
@@ -558,14 +561,11 @@ export const auditEvents = {
 
 export const systemBackup = {
   export: (includeSecrets: boolean, includeMetrics: boolean, password?: string) =>
-    api.get('/system/export', {
-      params: {
-        include_secrets: includeSecrets,
-        include_metrics: includeMetrics,
-        password: password || undefined,
-      },
-      responseType: 'blob',
-    }),
+    api.post<Blob>(
+      '/system/export',
+      { include_secrets: includeSecrets, include_metrics: includeMetrics, password: password || null },
+      { responseType: 'blob' },
+    ),
   restore: (file: File, password?: string) => {
     const formData = new FormData()
     formData.append('file', file)
@@ -582,7 +582,7 @@ export const systemBackup = {
       includeSystemSecrets?: boolean
     },
   ) =>
-    api.get('/system/export-terraform', {
+    api.get<Blob>('/system/export-terraform', {
       params: {
         include_secrets: includeSecrets,
         include_certs: options?.includeCerts ?? false,

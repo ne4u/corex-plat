@@ -1,174 +1,62 @@
-import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { SlidersHorizontal, Wrench, KeyRound, FileText, Timer, Gauge } from 'lucide-react'
-import { edge, getConfigStatus, auth, settings } from '../services/api'
-import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
-import RestoreClientIpCard from '../components/RestoreClientIpCard'
+import { useSearchParams } from 'react-router-dom'
+import { FileText, Fingerprint, Gauge, KeyRound, SlidersHorizontal, ToggleRight, Wrench } from 'lucide-react'
+import { LoadState } from '../components/apiArmor/shared'
+import CiphersTab from '../components/globalOptions/CiphersTab'
+import ClientTab from '../components/globalOptions/ClientTab'
+import DirectivesTab from '../components/globalOptions/DirectivesTab'
+import FeaturesTab from '../components/globalOptions/FeaturesTab'
+import PerformanceTab from '../components/globalOptions/PerformanceTab'
+import ResponsePagesTab from '../components/globalOptions/ResponsePagesTab'
+import { Warning } from '../components/pageProtect/layout'
 import { Tabs } from '../components/ui'
-import Ciphers from './Ciphers'
-import CustomResponsePages from './CustomResponsePages'
-import GlobalPerformance from './GlobalPerformance'
+import useLoad from '../hooks/useLoad'
+import { auth } from '../services/api'
 
-type GlobalOptionsTab = 'advanced' | 'performance' | 'ciphers' | 'customPages'
+const TABS = [
+  { id: 'features', icon: ToggleRight, admin: true },
+  { id: 'client', icon: Fingerprint, admin: true },
+  { id: 'performance', icon: Gauge, admin: true },
+  { id: 'ciphers', icon: KeyRound, admin: false },
+  { id: 'pages', icon: FileText, admin: false },
+  { id: 'advanced', icon: Wrench, admin: true },
+] as const
 
+const loadIsAdmin = (): Promise<boolean> => auth.me().then(({ data }) => data.role === 'admin' || data.is_admin === true)
+
+/** How traffic is handled, for all listeners and backends. */
 export default function GlobalOptions() {
-  const { t } = useTranslation(['pages', 'common'])
-  const [options, setOptions] = useState<CorexOption[]>([])
-  const [loading, setLoading] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [message, setMessage] = useState('')
-  const [isAdmin, setIsAdmin] = useState(false)
-
-  const [serverTimingMetricsEnabled, setServerTimingMetricsEnabled] = useState(false)
-  const [serverTimingMetricsSaving, setServerTimingMetricsSaving] = useState(false)
-  const [serverTimingMetricsMessage, setServerTimingMetricsMessage] = useState('')
-
-  const [tab, setTab] = useState<GlobalOptionsTab>('advanced')
-
-  useEffect(() => {
-    auth.me()
-      .then((r) => {
-        const admin = r.data.role === 'admin' || r.data.is_admin === true
-        setIsAdmin(admin)
-        // If the user is not an admin, default to the first visible tab
-        // (ciphers) since the Advanced tab is hidden.
-        if (!admin) setTab('ciphers')
-      })
-      .catch(() => setIsAdmin(false))
-  }, [])
-
-  useEffect(() => {
-    setLoading(true)
-    edge.globalOptions()
-      .then((r) => setOptions(Array.isArray(r.data) ? r.data : []))
-      .catch(() => setMessage(t('pages:globalOptions.couldNotLoad')))
-      .finally(() => setLoading(false))
-    settings.get('server_timing_metrics_enabled')
-      .then((r) => setServerTimingMetricsEnabled((r.data.value || 'false').toLowerCase() === 'true'))
-      .catch(() => setServerTimingMetricsEnabled(false))
-  }, [t])
-
-  const save = async () => {
-    setSaving(true)
-    setMessage('')
-    try {
-      await edge.updateGlobalOptions(options as any[])
-      setMessage(t('pages:globalOptions.settingsSaved'))
-      // Fetch config status immediately and pass the result to Layout via
-      // event detail so the banner appears without waiting for polling and
-      // without a race between the event handler and the 10s interval.
-      let unapplied = true
-      try {
-        const sr = await getConfigStatus()
-        unapplied = sr.data.unapplied
-      } catch {
-        // If the status check fails, assume unapplied so the banner shows.
-        unapplied = true
-      }
-      window.dispatchEvent(new CustomEvent('config-status-changed', { detail: { unapplied } }))
-    } catch (err: any) {
-      setMessage(err?.response?.data?.detail || t('pages:globalOptions.failedToSaveSettings'))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const saveServerTimingMetrics = async () => {
-    setServerTimingMetricsSaving(true)
-    setServerTimingMetricsMessage('')
-    try {
-      await settings.update('server_timing_metrics_enabled', { value: String(serverTimingMetricsEnabled) })
-      setServerTimingMetricsMessage(serverTimingMetricsEnabled ? t('pages:globalOptions.serverTimingMetrics.enabledMsg') : t('pages:globalOptions.serverTimingMetrics.disabledMsg'))
-      let unapplied = true
-      try {
-        const sr = await getConfigStatus()
-        unapplied = sr.data.unapplied
-      } catch {
-        unapplied = true
-      }
-      window.dispatchEvent(new CustomEvent('config-status-changed', { detail: { unapplied } }))
-    } catch (err: any) {
-      setServerTimingMetricsMessage(err?.response?.data?.detail || t('pages:globalOptions.serverTimingMetrics.saveFailed'))
-    } finally {
-      setServerTimingMetricsSaving(false)
-    }
-  }
+  const { t } = useTranslation('pages')
+  const [params, setParams] = useSearchParams()
+  const { data: isAdmin, error, reload } = useLoad(loadIsAdmin)
+  const tabs = TABS.filter(({ admin }) => isAdmin || !admin)
+  const asked = TABS.find(({ id }) => id === params.get('tab'))
+  const refused = isAdmin === false && !!asked?.admin
+  const tab = asked && !refused ? asked.id : tabs[0].id
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-bold flex items-center gap-2"><SlidersHorizontal className="h-5 w-5 text-primary" /> {t('pages:globalOptions.title')}</h1>
+    <div className="space-y-4">
+      <h2 className="flex items-center gap-2 text-2xl font-bold"><SlidersHorizontal className="h-5 w-5 text-primary" /> {t('globalOptions.title')}</h2>
+      <p className="max-w-3xl text-sm text-muted-foreground">{t('globalOptions.description')}</p>
 
-      <Tabs
-        tabs={[
-          ...(isAdmin ? [{ id: 'advanced' as const, label: t('pages:globalOptions.tabs.advanced'), icon: Wrench }] : []),
-          ...(isAdmin ? [{ id: 'performance' as const, label: t('pages:globalOptions.tabs.performance'), icon: Gauge }] : []),
-          { id: 'ciphers', label: t('pages:globalOptions.tabs.ciphers'), icon: KeyRound },
-          { id: 'customPages', label: t('pages:globalOptions.tabs.customPages'), icon: FileText },
-        ]}
-        active={tab}
-        onChange={(id) => setTab(id as GlobalOptionsTab)}
-      />
+      <LoadState loaded={isAdmin !== null} error={error} onRetry={() => void reload()} />
+      {isAdmin !== null && (
+        <>
+          <Tabs
+            tabs={tabs.map(({ id, icon }) => ({ id, icon, label: t(`globalOptions.tabs.${id}`) }))}
+            active={tab}
+            onChange={(id) => setParams(id === tabs[0].id ? {} : { tab: id }, { replace: true })}
+          />
+          {refused && <Warning>{t('globalOptions.adminOnly', { name: t(`globalOptions.tabs.${asked.id}`) })}</Warning>}
 
-      {tab === 'advanced' && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
-          <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 min-w-0">
-            <OptionsEditor
-              scope="global"
-              value={options}
-              onChange={setOptions}
-            />
-            <button
-              className="btn-primary"
-              onClick={save}
-              disabled={saving || loading}
-            >
-              {saving ? t('common:actions.saving') : t('pages:globalOptions.saveSettings')}
-            </button>
-            {message && (
-              <p className={`text-sm ${message === t('pages:globalOptions.settingsSaved') ? 'text-green-400' : 'text-red-400'}`}>
-                {message}
-              </p>
-            )}
-          </div>
-
-          <div className="space-y-6 min-w-0">
-            <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
-              <h2 className="text-lg font-semibold flex items-center gap-2"><Timer className="h-5 w-5 text-primary" /> {t('pages:globalOptions.serverTimingMetrics.title')}</h2>
-              <p className="text-sm text-muted-foreground">
-                {t('pages:globalOptions.serverTimingMetrics.description')}
-              </p>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={serverTimingMetricsEnabled}
-                  onChange={(e) => setServerTimingMetricsEnabled(e.target.checked)}
-                />
-                <span className="text-sm">{t('pages:globalOptions.serverTimingMetrics.enable')}</span>
-              </label>
-              <button
-                className="btn-primary"
-                onClick={saveServerTimingMetrics}
-                disabled={serverTimingMetricsSaving}
-              >
-                {serverTimingMetricsSaving ? t('common:actions.saving') : t('pages:globalOptions.serverTimingMetrics.save')}
-              </button>
-              {serverTimingMetricsMessage && (
-                <p className={`text-sm ${serverTimingMetricsMessage === t('pages:globalOptions.serverTimingMetrics.enabledMsg') || serverTimingMetricsMessage === t('pages:globalOptions.serverTimingMetrics.disabledMsg') ? 'text-green-400' : 'text-red-400'}`}>
-                  {serverTimingMetricsMessage}
-                </p>
-              )}
-            </div>
-
-            <RestoreClientIpCard />
-          </div>
-        </div>
+          {tab === 'features' && <FeaturesTab />}
+          {tab === 'client' && <ClientTab />}
+          {tab === 'performance' && <PerformanceTab />}
+          {tab === 'ciphers' && <CiphersTab />}
+          {tab === 'pages' && <ResponsePagesTab />}
+          {tab === 'advanced' && <DirectivesTab />}
+        </>
       )}
-
-      {tab === 'performance' && isAdmin && <GlobalPerformance />}
-
-      {tab === 'ciphers' && <Ciphers />}
-
-      {tab === 'customPages' && <CustomResponsePages />}
     </div>
   )
 }

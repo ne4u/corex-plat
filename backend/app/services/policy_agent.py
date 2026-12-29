@@ -1396,7 +1396,7 @@ def reload_and_wait() -> tuple[str | None, str | None]:
 
     trigger_reload()
     path = Path(settings.POLICY_AGENT_CONFIG_PATH)
-    unknown = "so it is not known whether it uses the new configuration. The System → Policy Agent page shows that."
+    unknown = "so it is not known whether it uses the new configuration. System → Diagnostics shows that."
     delay = 0.05
     start = answered = time.monotonic()
     while time.monotonic() < min(start + _LOAD_TIMEOUT_SECONDS, answered + _SILENCE_SECONDS):

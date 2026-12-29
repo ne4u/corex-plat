@@ -1,4 +1,4 @@
-"""Aggregate policy-agent debug/stats for the System → Policy Agent UI.
+"""Aggregate policy-agent debug/stats for the System → Diagnostics UI.
 
 Proxies the agent's authenticated ``/debug/*`` surface so the browser never
 talks to ``POLICY_AGENT_DEBUG_URL`` directly (token stays server-side).

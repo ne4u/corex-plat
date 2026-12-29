@@ -654,33 +654,23 @@
   },
   "snapshots": {
     "title": "設定スナップショット",
-    "createSnapshot": "スナップショットを作成",
     "tableHeaders": {
-      "id": "ID",
       "comment": "コメント",
       "createdAt": "作成日時",
-      "actions": "アクション",
       "createdBy": "作成者"
-    },
-    "modal": {
-      "createTitle": "スナップショットを作成",
-      "editTitle": "スナップショットを編集",
-      "comment": "コメント",
-      "commentPlaceholder": "このスナップショットの説明..."
     },
     "revert": "ロールバック",
     "review": "確認",
     "noSnapshots": "スナップショットはまだありません。",
     "confirmRevert": "このスナップショットにロールバックしますか？現在の設定が置き換えられます。",
-    "confirmDelete": "このスナップショットを削除しますか？",
     "revertedSuccessfully": "スナップショットのロールバックが成功しました。",
-    "snapshotDeleted": "スナップショットが削除されました。",
     "revertStarted": "ロールバックを開始しました...",
     "revertFailed": "ロールバックに失敗",
     "modalTitle": "スナップショット {{date}}",
     "noDiff": "差分は記録されていません",
     "revertToThis": "このスナップショットにロールバック",
-    "snapshotPruned": "Snapshot file no longer available (pruned)"
+    "snapshotPruned": "スナップショットファイルはもうありません (整理により削除済み)",
+    "description": "スナップショットは設定を適用するたびに作成されます。変更内容を確認したり、以前の状態に戻したりできます。"
   },
   "users": {
     "title": "ユーザー",
@@ -688,33 +678,45 @@
     "tableHeaders": {
       "username": "ユーザー名",
       "role": "ロール",
-      "createdAt": "作成日時",
-      "actions": "アクション",
-      "email": "Email",
-      "organization": "Organization",
-      "lastLogin": "最終ログイン"
+      "email": "メール",
+      "lastLogin": "最終ログイン",
+      "twoFactor": "二要素認証"
     },
     "modal": {
       "editTitle": "ユーザーを編集",
       "addTitle": "ユーザーを追加",
       "username": "ユーザー名",
       "password": "パスワード",
-      "newPassword": "新しいパスワード（空白で変更なし）",
-      "passwordPlaceholder": "空白で既存のパスワードを維持",
+      "newPassword": "新しいパスワード",
       "passwordRequired": "新規ユーザーにはパスワードが必要です",
       "role": "ロール",
-      "roleAdmin": "管理者",
-      "roleUser": "ユーザー",
-      "firstName": "First Name",
-      "lastName": "Last Name",
-      "email": "Email",
-      "organization": "Organization",
-      "fieldRequired": "{{field}} is required."
+      "firstName": "名",
+      "lastName": "姓",
+      "email": "メール",
+      "organization": "組織",
+      "fieldRequired": "{{field}}は必須です。",
+      "keepPassword": "現在のパスワードを維持する場合は空欄のままにします。",
+      "ownRole": "自分の役割は変更できません。"
     },
     "confirmDelete": "ユーザー「{{username}}」を削除しますか？",
-    "userDeleted": "ユーザーが削除されました。",
-    "userSaved": "ユーザーが保存されました。",
-    "noUsers": "ユーザーはまだいません。"
+    "description": "ここにサインインできるすべてのユーザーと、それぞれに許可された操作です。",
+    "you": "あなた",
+    "ownTwoFactor": "プロフィールで設定してください",
+    "adminTwoFactor": "管理者には使用を推奨します",
+    "roles": {
+      "admin": {
+        "label": "管理者",
+        "help": "ユーザーとシステム設定を含め、すべての操作ができます。"
+      },
+      "operator": {
+        "label": "オペレーター",
+        "help": "設定は変更できますが、ユーザーとシステム設定は変更できません。"
+      },
+      "viewer": {
+        "label": "閲覧者",
+        "help": "管理者専用以外のすべてを閲覧できますが、何も変更できません。"
+      }
+    }
   },
   "customResponsePages": {
     "title": "カスタムレスポンスページ",
@@ -722,174 +724,73 @@
     "tableHeaders": {
       "code": "コード",
       "contentType": "Content-Type",
-      "description": "説明",
-      "actions": "アクション",
-      "listener": "リスナー",
-      "length": "Length"
+      "listeners": "リスナー",
+      "usedBy": "使用元"
     },
     "modal": {
       "editTitle": "レスポンスページを編集",
       "addTitle": "レスポンスページを追加",
       "code": "HTTPステータスコード",
       "contentType": "Content-Type",
-      "description": "説明",
-      "body": "ボディ (HTML)",
       "bodyPlaceholder": "<html><body><h1>Access Denied</h1></body></html>",
-      "listenersNoneAll": "リスナー (なし = すべて)",
-      "htmlContent": "HTMLコンテンツ",
-      "all": "すべて"
+      "codeHelp": "このコードの応答に対してページが表示されます。",
+      "codeInvalid": "200～599 のステータスコードを入力してください。",
+      "contentTypeMissing": "コンテンツタイプを入力してください。",
+      "listenersMissing": "リスナーを 1 つ以上選択してください。",
+      "contentMissing": "コンテンツを入力してください。",
+      "listenersHelp": "同じコードのページが複数ある場合、リスナーは最も古いものを表示します。",
+      "noListeners": "リスナーはまだありません。",
+      "content": "コンテンツ"
     },
-    "confirmDelete": "このレスポンスページを削除しますか？",
+    "confirmDelete": "応答ページ {{name}} を削除しますか？",
     "noPages": "カスタムレスポンスページはまだありません。",
     "templateVars": {
-      "title": "Using template variables",
-      "description": "カスタムレスポンスページのコンテンツは{{placeholder}}プレースホルダーをサポートします。coreXはページ提供時にライブリクエスト値に置き換えます。例えば、WAFやその他のブロックページに{{requestId}}を追加すると、イベントを完全なcoreXログと関連付けることができます。",
-      "common": "Common variables:",
+      "title": "テンプレート変数の使い方",
+      "description": "名前をクリックすると挿入されます。ページの表示時に、リクエストの値に置き換えられます。たとえば {{requestId}} を使うと、訪問者はどのリクエストがブロックされたかを伝えられ、ログで該当するリクエストを見つけられます。",
       "vars": {
-        "requestId": "unique request ID",
-        "wafUniqueId": "unique WAF event ID (alias of request_id)",
-        "clientIp": "client IP address",
-        "clientPort": "client TCP port",
-        "frontendIp": "IP address the client connected to",
-        "frontendPort": "port the client connected to",
+        "requestId": "一意のリクエスト ID",
+        "wafUniqueId": "一意の WAF イベント ID (request_id の別名)",
+        "clientIp": "クライアントの IP アドレス",
+        "clientPort": "クライアントの TCP ポート",
+        "frontendIp": "クライアントが接続した IP アドレス",
+        "frontendPort": "クライアントが接続したポート",
         "method": "HTTPメソッド",
-        "uri": "full request URI",
-        "path": "request path",
-        "query": "query string",
-        "host": "Host header",
-        "userAgent": "User-Agent header",
-        "referer": "Referer header",
-        "timeout": "timeout value",
-        "timestamp": "current timestamp",
-        "proxyNames": "proxy names",
-        "rateLimitWindow": "rate limit window in seconds (e.g. \"60\"), available on 429 rate limit pages",
-        "rateLimitDuration": "block duration in seconds (e.g. \"300\"), 0 if no block duration"
+        "uri": "リクエストの完全な URI",
+        "path": "リクエストのパス",
+        "query": "クエリ文字列",
+        "host": "Host ヘッダー",
+        "userAgent": "User-Agent ヘッダー",
+        "referer": "Referer ヘッダー",
+        "timeout": "タイムアウト値",
+        "timestamp": "現在の日時",
+        "proxyNames": "プロキシ名",
+        "rateLimitWindow": "レート制限の期間 (秒、例: \"60\")。429 のレート制限ページで使えます",
+        "rateLimitDuration": "ブロック時間 (秒、例: \"300\")。設定がなければ 0"
       },
       "advanced": "その他の{{name}}はポリシーエージェントが解決するrequest/verdict変数名として扱われます。"
     },
     "actions": {
       "preview": "プレビュー"
-    }
+    },
+    "description": "リクエストがブロックされたり失敗したりしたときに、プロキシのデフォルトページの代わりに訪問者に表示するページです。",
+    "stillUsed": "まだ使用されています: {{names}}。先にそちらで別のページを選択してください。",
+    "replaced": "表示されません: {{name}} のほうが古く、同じリスナーを対象にしています。",
+    "previewNote": "サンプル値で表示しています。"
   },
   "globalOptions": {
     "title": "グローバルオプション",
     "tabs": {
-      "features": "機能フラグ",
-      "advanced": "coreX 詳細オプション",
+      "features": "機能",
+      "advanced": "詳細オプション",
       "ciphers": "暗号スイート",
-      "customPages": "カスタムページ",
-      "performance": "パフォーマンスと制限"
-    },
-    "saveSettings": "設定を保存",
-    "settingsSaved": "設定が保存されました。",
-    "failedToSaveSettings": "設定の保存に失敗しました。",
-    "couldNotLoad": "coreXのグローバルオプションを読み込めませんでした。",
-    "sections": {
-      "general": "一般",
-      "compression": "圧縮",
-      "ssl": "SSL/TLS",
-      "performance": "パフォーマンス",
-      "logging": "ログ",
-      "dns": "DNS",
-      "advanced": "詳細"
-    },
-    "fields": {
-      "maxconn": "最大接続数",
-      "timeoutConnect": "接続タイムアウト (ms)",
-      "timeoutClient": "クライアントタイムアウト (ms)",
-      "timeoutServer": "サーバータイムアウト (ms)",
-      "timeoutHttpRequest": "HTTPリクエストタイムアウト (ms)",
-      "timeoutQueue": "キュータイムアウト (ms)",
-      "timeoutTunnel": "トンネルタイムアウト (ms)",
-      "compressionEnabled": "圧縮有効",
-      "compressionAlgorithm": "圧縮アルゴリズム",
-      "sslMinVersion": "最小TLSバージョン",
-      "statsEnabled": "統計有効",
-      "statsUri": "統計URI",
-      "statsAuth": "統計認証",
-      "dnsResolvers": "DNSリゾルバー",
-      "nbthread": "スレッド数",
-      "tuneSslLifetime": "SSLセッション有効期間 (秒)",
-      "tuneBufSize": "バッファサイズ (バイト)",
-      "tuneMaxRewrite": "最大リライトバッファ (バイト)",
-      "logFormat": "ログ形式"
-    },
-    "ja4": {
-      "title": "JA4 TLSフィンガープリント",
-      "description": "ClientHelloからJA4 TLSクライアントフィンガープリントを計算します。<code>http.request.ja4</code>を参照するSecurity Rulesで使用されます。無効化すると、JA4を参照するセキュリティルールが自動的に無効になり、再有効化すると再びオンになります。",
-      "enable": "JA4フィンガープリントを有効化",
-      "save": "JA4設定を保存",
-      "enabled": "JA4フィンガープリントが有効になりました。",
-      "disabled": "JA4フィンガープリントが無効になりました。",
-      "failedToSave": "JA4設定の保存に失敗しました。"
-    },
-    "reqFp": {
-      "title": "HTTPリクエストフィンガープリント",
-      "description": "<code>$xngin_req_fp</code>に保存される15フィールドのHTTPリクエストフィンガープリントを計算します。<code>$xngin_req_fp</code>経由でカスタムログ形式とヘッダーに使用できます。",
-      "enable": "リクエストフィンガープリントを有効化",
-      "save": "リクエストフィンガープリント設定を保存",
-      "enabled": "リクエストフィンガープリントが有効になりました。",
-      "disabled": "リクエストフィンガープリントが無効になりました。",
-      "failedToSave": "リクエストフィンガープリント設定の保存に失敗しました。",
-      "parseBody": {
-        "enable": "フィンガープリントパラメータのためにリクエストボディを解析",
-        "description": "有効な場合、form-urlencodedおよびJSONリクエストボディが解析され、パラメータのキー、型、長さがフィンガープリントのparamフィールドに抽出されます。他の機能がすでにリクエストボディを検査していない場合、ポリシーエージェントのボディキャプチャも有効になります。リスナーでAPI Armorが有効な場合、ボディは自動的に解析されるため、この設定に追加の効果はありません。設定された最大検査サイズより大きいボディは、HTTP 413で拒否されるか（強制が有効な場合）、ボディ解析をスキップします。クエリ文字列パラメータは引き続きフィンガープリントに含まれ、リクエストは通常どおり処理されます。",
-        "save": "ボディ解析設定を保存",
-        "enabled": "ボディ解析が有効になりました。",
-        "disabled": "ボディ解析が無効になりました。",
-        "failedToSave": "ボディ解析設定の保存に失敗しました。"
-      },
-      "maxBodyBytes": {
-        "label": "最大ボディ検査サイズ",
-        "description": "フィンガープリントパラメータのために解析されるリクエストボディの最大サイズ（バイト）。これより大きいボディは拒否されるか（強制が有効な場合）、ボディ解析をスキップします。これは一般的なリクエストサイズ制限ではなく、WAFまたはAPI Armorの検査制限には影響しません。デフォルトは1048576（1 MB）で、0は無制限を意味します。",
-        "save": "最大ボディサイズを保存",
-        "saved": "最大ボディサイズが保存されました。",
-        "failedToSave": "最大ボディサイズの保存に失敗しました。"
-      },
-      "enforceMaxBody": {
-        "enable": "最大ボディ検査サイズを強制",
-        "description": "有効な場合、最大検査サイズより大きいボディを持つJSONおよびform-urlencodedリクエストはHTTP 413で拒否されます。無効な場合、大きすぎるボディはボディ解析をスキップし、リクエストは通常どおり処理されます。ボディ解析が無効な間、強制は無効です。",
-        "save": "強制設定を保存",
-        "enabled": "強制が有効 — 大きすぎるボディは413で拒否されます。",
-        "disabled": "強制が無効 — 大きすぎるボディはボディ解析をスキップします。",
-        "failedToSave": "強制設定の保存に失敗しました。"
-      },
-      "requiredByApiArmor": "Required by API Armor. Disabling will also prevent API Armor from being enabled."
-    },
-    "respTransform": {
-      "title": "レスポンス変換",
-      "description": "ポリシーエージェント内でのレスポンスボディの書き換え、注入、双方向マスク/アンマスクを有効にします。有効にすると、Response Transformsページでバックエンドごとに変換ルールを設定できます。マスクモードは機密データ保護にValkey (トークン化) またはAES-256-GCM (暗号化) を使用します。",
-      "enable": "レスポンス変換モジュールを有効化",
-      "save": "レスポンス変換設定を保存",
-      "enabled": "レスポンス変換モジュールが有効になりました。",
-      "disabled": "レスポンス変換モジュールが無効になりました。",
-      "failedToSave": "レスポンス変換設定の保存に失敗しました。"
-    },
-    "apiArmor": {
-      "title": "API Armor",
-      "description": "APIおよびGraphQL保護を有効にします：GraphQLクエリ解析、JSONスキーマ検証、JWT/APIキー認証検証、および多次元の行動プロファイリング。有効な場合、API Armorが有効なリスナーで条件付きボディバッファリングがアクティブ化され、req_fp v2がリクエストボディを解析します（ボディパラメータをフィンガープリントにマージ）。リスナーのAPI Armorオプション経由でリスナーごとに構成します。完全な設定はAPI Armorページで利用できます。",
-      "enable": "API Armorモジュールを有効化",
-      "save": "API Armor設定を保存",
-      "enabled": "API Armorが有効になりました。",
-      "disabled": "API Armorが無効になりました。",
-      "failedToSave": "API Armor設定の保存に失敗しました。"
-    },
-    "serverTimingMetrics": {
-      "title": "Server-Timing メトリクス",
-      "description": "すべてのレスポンスの Server-Timing レスポンスヘッダーに接続、応答、合計タイミングメトリクス（ミリ秒単位）を追加します。ブラウザの DevTools および Resource Timing API で確認できます。Page Protect ビーコントラストも有効な場合、cxid とタイミングメトリクスは HTML レスポンスで単一の Server-Timing ヘッダーに結合されます。",
-      "enable": "Server-Timing メトリクスを有効化",
-      "save": "保存",
-      "enabledMsg": "Server-Timing メトリクスが有効になりました。",
-      "disabledMsg": "Server-Timing メトリクスが無効になりました。",
-      "saveFailed": "Server-Timing メトリクス設定の保存に失敗しました。"
+      "performance": "パフォーマンスと制限",
+      "client": "クライアント識別",
+      "pages": "応答ページ"
     },
     "performance": {
       "title": "パフォーマンスと制限",
       "description": "タイムアウト、再試行、バッファ、ソケットに関するデプロイ全体の Angie チューニングです。既定値は安全です。問題を計測した場合のみ値を変更してください。保存した変更は、設定を適用すると有効になります。",
       "saved": "保存しました。変更を有効にするには設定を適用してください。",
-      "saveFailed": "設定を保存できませんでした。",
-      "loadFailed": "パフォーマンス設定を読み込めませんでした。",
-      "save": "保存",
       "resetToDefaults": "既定値に戻す",
       "noDefault": "未設定",
       "defaultHint": "既定値: {{value}}。",
@@ -950,13 +851,13 @@
         "omitted": "このディレクティブは現在省略されています (空欄で保存)。値を入力するか、「既定値に戻す」で元に戻してください。"
       },
       "tooltips": {
-        "proxyConnectTimeout": "Angie がバックエンドへの接続確立を待つ時間です。既定値は 5s です。",
-        "proxyReadTimeout": "Angie がバックエンドからの連続する読み取りの間に待つ時間です。既定値は 60s です。",
-        "proxySendTimeout": "Angie がバックエンドへの連続する書き込みの間に待つ時間です。既定値は 60s です。",
-        "clientHeaderTimeout": "Angie がクライアントのリクエストヘッダー全体の受信を待つ時間です。既定値は 10s です。",
-        "clientBodyTimeout": "Angie がクライアントのリクエストボディの連続する読み取りの間に待つ時間です。既定値は 30s です。",
-        "sendTimeout": "Angie がクライアントへのレスポンスの連続する書き込みの間に待つ時間です。既定値は 60s です。",
-        "keepaliveRequests": "1 本のクライアント keepalive 接続で処理する最大リクエスト数です。既定値は 1000 です。",
+        "proxyConnectTimeout": "Angie がバックエンドへの接続確立を待つ時間です。",
+        "proxyReadTimeout": "Angie がバックエンドからの連続する読み取りの間に待つ時間です。",
+        "proxySendTimeout": "Angie がバックエンドへの連続する書き込みの間に待つ時間です。",
+        "clientHeaderTimeout": "Angie がクライアントのリクエストヘッダー全体の受信を待つ時間です。",
+        "clientBodyTimeout": "Angie がクライアントのリクエストボディの連続する読み取りの間に待つ時間です。",
+        "sendTimeout": "Angie がクライアントへのレスポンスの連続する書き込みの間に待つ時間です。",
+        "keepaliveRequests": "1 本のクライアント keepalive 接続で処理する最大リクエスト数です。",
         "largeClientHeaderBuffers": "大きなクライアントリクエストヘッダー用バッファの数とサイズです。例: 4 16k。",
         "proxyBuffers": "バックエンド応答の読み取りに使うバッファの数とサイズです。例: 8 16k。"
       },
@@ -970,6 +871,99 @@
         "bufferCount": "レスポンスバッファは 2 個以上必要です。",
         "buffersTooSmall": "レスポンスバッファが小さすぎます: (個数 - 1) x サイズが {{min}} 以上である必要があります。バッファを増やすか、サイズを大きくしてください。",
         "busyRange": "このバッファ設定では、ビジーバッファサイズは {{min}} から {{max}} の範囲にする必要があります。"
+      },
+      "sectionHelp": {
+        "upstream": "プロキシがサーバーの応答を待つ時間です。",
+        "retries": "リクエストを別のサーバーに回す条件です。",
+        "clientLimits": "プロキシが訪問者を待つ時間と、訪問者から受け付ける量です。",
+        "buffers": "応答のうちメモリやディスクに保持する量です。",
+        "sockets": "プロキシが稼働中のマシンをどう使うかを指定します。"
+      }
+    },
+    "description": "すべてのリスナーとバックエンドに適用される設定です。",
+    "adminOnly": "「{{name}}」を開けるのは管理者だけです。",
+    "advanced": {
+      "description": "専用の設定項目がない内容を指定する、Angie の http ブロック用ディレクティブです。設定は適用前に検証されます。"
+    },
+    "features": {
+      "description": "必要な機能をオンにします。各スイッチはすぐに保存されます。プロキシへの変更は、設定を適用すると反映されます。",
+      "setUp": "セットアップ",
+      "groups": {
+        "protection": "保護",
+        "delivery": "配信",
+        "ai": "AI エージェント",
+        "diagnostics": "診断"
+      },
+      "apiArmor": {
+        "title": "API Armor",
+        "description": "API と GraphQL を保護します。クエリ、JSON スキーマ、API キーを検査し、各エンドポイントの通常の使われ方を学習します。対象のリスナーは選択できます。",
+        "needsFingerprint": "リクエストフィンガープリントが必要です。先にオンにしてください:"
+      },
+      "crowdsec": {
+        "title": "CrowdSec",
+        "description": "CrowdSec の BAN とレピュテーションデータを、セキュリティルールとリスクスコアリングで利用します。"
+      },
+      "respTransform": {
+        "title": "Response Transforms",
+        "description": "送信する応答を書き換えます。個人データの隠蔽、テキストの置換や挿入ができます。Page Protect がページにスクリプトを追加するにはこの機能が必要です。"
+      },
+      "mcpGateway": {
+        "title": "MCP Gateway",
+        "description": "AI エージェントが MCP サーバーにアクセスする単一の窓口です。ID、ポリシー、ガードレールを備えています。"
+      },
+      "agentGovernance": {
+        "title": "Agent Governance",
+        "description": "API と MCP ツールをまたいで、AI エージェントに単一の ID と共通のルールを適用します。承認と予算にも対応します。",
+        "confirmOn": "Agent Governance をオンにしますか？MCP Gateway ではすぐに適用されます。その設定で選択したリスナーとバックエンドには、設定を適用すると反映されます。",
+        "confirmOff": "Agent Governance をオフにしますか？MCP Gateway はすぐにエージェントの検査を停止します。"
+      },
+      "serverTiming": {
+        "title": "Server-Timing ヘッダー",
+        "description": "すべての応答に、接続時間、応答時間、合計時間を追加します。ブラウザーの開発者ツールで確認できます。"
+      }
+    },
+    "client": {
+      "description": "coreX が訪問者を識別する方法です。実際のアドレスと、訪問者のソフトウェアから読み取れる情報を扱います。",
+      "trusted": {
+        "title": "信頼できるプロキシ",
+        "help": "coreX の前段にある CDN やプロキシです。訪問者のアドレスやプロトコルの受け渡しは、これらからのものだけを信用します。",
+        "lists": "ネットワークリスト",
+        "noLists": "ネットワークリストはまだありません。先に CDN のアドレスを登録したリストを作成してください:",
+        "missing": "見つかりません",
+        "none": "何も選択されていません。クライアントIPを復元するバックエンドでは、誰でも任意のアドレスを名乗れます。PROXY protocol ヘッダーと X-Forwarded-Proto は、プライベートネットワークからのものだけを信用します。"
+      },
+      "fingerprints": {
+        "title": "フィンガープリント",
+        "help": "接続の仕方からソフトウェアを識別し、セキュリティルールとリスクスコアリングに使用します。それぞれ接続またはリクエストごとに少し時間がかかります。これを使うルールは、連動してオフ・オンになります。",
+        "ja4": {
+          "label": "JA4 – TLS",
+          "help": "クライアントが暗号化を確立する方法です。"
+        },
+        "ja4h": {
+          "label": "JA4H – HTTP リクエスト",
+          "help": "各リクエストのメソッド、バージョン、ヘッダー、Cookie です。"
+        },
+        "ja4t": {
+          "label": "JA4T – TCP",
+          "help": "クライアントの OS が接続を開く方法です。Linux でのみ利用でき、別のプロキシの背後では空になります。"
+        },
+        "h2fp": {
+          "label": "HTTP/2 と HTTP/3",
+          "help": "プロトコル設定とヘッダーの順序です。この順序をブラウザー名と照合するリスクルールで必要です。"
+        }
+      },
+      "request": {
+        "title": "リクエストフィンガープリント",
+        "help": "リクエストごとに 1 つの値を変数 $xngin_req_fp に格納し、ログ形式やヘッダーで使えるようにします。",
+        "enable": "リクエストのフィンガープリントを生成",
+        "enableHelp": "リクエストの 15 個の属性を 1 つの値にまとめます。API Armor と Risk Scoring に必要です。",
+        "usedByApiArmor": "API Armor がオンのため、この機能が必要です。",
+        "parseBody": "ボディを含める",
+        "parseBodyHelp": "フォームや JSON のボディに含まれるパラメーターの名前、型、長さも使用します。API Armor は自身のリスナーでこれを自動的に行います。",
+        "maxBody": "読み取るボディの最大サイズ（バイト）",
+        "maxBodyHelp": "デフォルト: 1048576（1 MB）。0 は無制限です。WAF や API Armor が検査する範囲は制限されません。",
+        "enforce": "上限を超えるボディを拒否",
+        "enforceHelp": "上限を超えるフォームや JSON のリクエストにはエラー 413 を返します。オフの場合は通過させ、ボディだけをフィンガープリントから除外します。"
       }
     }
   },
@@ -2239,35 +2233,54 @@
   "ciphers": {
     "title": "暗号スイート",
     "addCipherSuite": "暗号スイートを追加",
-    "loading": "読み込み中...",
     "tableHeaders": {
       "name": "名前",
       "baseline": "ベースライン",
       "minTls": "最小TLS",
       "quantumSafe": "量子安全",
-      "hsts": "HSTS"
+      "usedBy": "使用元"
     },
     "modal": {
       "editTitle": "暗号スイートを編集",
       "addTitle": "暗号スイートを追加",
       "name": "名前",
       "baseline": "ベースライン",
-      "baselineModern": "モダン",
-      "baselineFips": "FIPS",
-      "baselineFedramp": "FedRAMP",
-      "baselinePci": "PCI",
-      "baselineCustom": "カスタム",
       "minTls": "最小TLS",
-      "hstsMaxAge": "HSTS最大経過時間",
       "ciphers": "暗号",
       "ciphersHint": "TLS ≤ 1.2 用の、コロン区切りの OpenSSL cipher-list エントリです。TLS 1.3 スイートおよび IANA/GnuTLS の TLS_* 名はこのビルドでは設定できず拒否されます。",
       "ciphersInvalid": "TLS 1.2 以下用のコロン区切り OpenSSL cipher-list 構文を使用してください。TLS_*/IANA/GnuTLS 名、空白、空のエントリ、引用符、セミコロン、中括弧は使用できません。",
-      "saveFailed": "暗号スイートを保存できませんでした。",
       "quantumSafe": "量子安全",
-      "hsts": "HSTS",
-      "includeSubdomains": "サブドメインを含める",
-      "preload": "プリロード",
-      "save": "保存"
+      "nameMissing": "名前を入力してください。",
+      "oldTls": "TLS 1.0 と 1.1 は古く、安全ではありません。必要になるのは非常に古い機器だけです。",
+      "minTlsHelp": "これより古いバージョンにしか対応しないクライアントは接続できません。",
+      "quantumSafeHelp": "記録された通信を将来の量子コンピューターから保護します。対応していないクライアントは通常の鍵交換を使用します。"
+    },
+    "description": "リスナーが提供する暗号化方式です。使用するスイートはリスナーの設定で選択します。",
+    "confirmDelete": "暗号スイート「{{name}}」を削除しますか？",
+    "confirmDeleteUsed": "暗号スイート「{{name}}」を削除しますか？次のリスナーはデフォルトの暗号を使用するようになります: {{listeners}}",
+    "empty": "暗号スイートはまだありません。リスナーはデフォルトの暗号を使用します。",
+    "unused": "未使用",
+    "baselines": {
+      "modern": {
+        "label": "モダン",
+        "help": "最新のブラウザーと機器向けです。"
+      },
+      "fips": {
+        "label": "FIPS",
+        "help": "RSA 証明書を使うリスナー向けの AES-GCM です。"
+      },
+      "fedramp": {
+        "label": "FedRAMP",
+        "help": "前方秘匿性のある AES-GCM のみです。"
+      },
+      "pci": {
+        "label": "PCI",
+        "help": "AES-GCM です。前方秘匿性のない古い暗号を 2 つ含みます。"
+      },
+      "custom": {
+        "label": "カスタム",
+        "help": "独自の一覧です。"
+      }
     }
   },
   "fastcgi": {
@@ -2433,8 +2446,8 @@
     "keyHints": {
       "src": "オフィスなど同じネットワークの訪問者は、1 つのアドレスを共有していることがよくあります。",
       "asn": "ネットワーク事業者ごとに 1 つのカウンター。ASN データベースが必要です。",
-      "ja4": "同じ TLS フィンガープリントを持つすべてのクライアントで 1 つのカウンター。Feature Flags の JA4 が必要です。",
-      "ja4t": "同じ TCP フィンガープリントを持つすべてのクライアントで 1 つのカウンター。Feature Flags の JA4T が必要で、L4 プロキシの背後では機能しません。",
+      "ja4": "同じ TLS フィンガープリントを持つすべてのクライアントで 1 つのカウンター。グローバルオプション の JA4 が必要です。",
+      "ja4t": "同じ TCP フィンガープリントを持つすべてのクライアントで 1 つのカウンター。グローバルオプション の JA4T が必要で、L4 プロキシの背後では機能しません。",
       "login": "ユーザーごとに 1 つのカウンター。ビジネスロジックのログインが必要です。",
       "principal": "エージェントガバナンスが検証したエージェントごとに 1 つのカウンター。",
       "api_key": "API Armor が確認した API キーごとに 1 つのカウンター。",
@@ -3393,14 +3406,58 @@
   "system": {
     "title": "システム",
     "tabs": {
-      "settings": "設定",
-      "users": "ユーザー",
-      "features": "機能フラグ",
+      "users": "ユーザーとサインイン",
+      "hostDefense": "Host Defense",
+      "ha": "高可用性",
+      "ai": "AI",
+      "services": "外部サービス",
+      "backup": "バックアップと復元",
+      "diagnostics": "診断"
+    },
+    "ai": {
+      "description": "アプリ内アシスタントと Page Protect のスクリプト分析に使う AI プロバイダーを接続します。キーは暗号化して保存されます。",
+      "chatEnabled": "AI チャットを有効にする",
+      "chatEnabledHelp": "すべてのユーザーにアシスタントを表示します。閲覧者は読み取り専用ツールのみ使用できます。オペレーターと管理者は変更のたびに確認が必要です。",
+      "allowUserKeys": "個人キーを許可",
+      "allowUserKeysHelp": "ユーザーはプロフィールに自分の OpenAI、Anthropic、Gemini のキーを追加できます。追加したキーは組織のキーより優先されます。",
+      "chatCredential": "チャット用の組織キー",
+      "analysisCredential": "スクリプト分析用のキー",
+      "firstEnabled": "最初の有効なキー",
+      "mcpNote": "アシスタントは、サインイン中のユーザーの権限で、組み込みの coreX MCP サーバーを通じて操作します。MCP サーバーに接続できるように、API サービスに COREX_MCP_TOKEN を設定してください。",
+      "orgKeys": "組織キー",
+      "addKey": "キーを追加",
+      "editKey": "キーを編集",
+      "noKeys": "組織キーは設定されていません。",
+      "provider": "プロバイダー",
+      "label": "ラベル",
+      "key": "API キー",
+      "keepKey": "現在のキーを維持する場合は空欄のままにします",
+      "model": "デフォルトモデル",
+      "providerDefault": "プロバイダーのデフォルト",
+      "baseUrl": "ベース URL",
+      "baseUrlHelp": "Azure OpenAI のデプロイメント（…/openai/deployments/<name>）を含む、OpenAI 互換のエンドポイントです。",
+      "lastUsed": "最終使用",
+      "testTitle": "キーのテスト",
+      "confirmDelete": "キー「{{name}}」を削除しますか？このキーを使うチャットと分析の設定は解除されます。",
+      "chatTitle": "アシスタント",
+      "analysisTitle": "レビュー",
+      "analysisHelp": "Page Protect はこのキーを使ってスクリプトとポリシーをレビューします。",
+      "noUsableKey": "アシスタントはオンですが、使用できる有効なキーがありません。",
+      "keyMissing": "API キーを入力してください。",
+      "baseUrlMissing": "ベース URL を入力してください。",
+      "labelHelp": "同じプロバイダーの複数のキーを区別するための名前です。",
+      "modelHelp": "プロバイダーのデフォルトを使う場合は空欄のままにします。",
+      "enabled": "有効",
+      "enabledHelp": "有効でないキーは保存されたままになりますが、使用されません。"
+    },
+    "description": "ユーザー、接続サービス、バックアップ、プラットフォーム自体の稼働状態を管理します。",
+    "views": {
       "snapshots": "スナップショット",
-      "tables": "スティックテーブル",
+      "archive": "完全バックアップ",
+      "terraform": "Terraform",
       "policyAgent": "ポリシーエージェント",
-      "valkey": "Valkey",
-      "ha": "高可用性"
+      "tables": "状態テーブル",
+      "valkey": "Valkey"
     }
   },
   "mcpGateway": {
@@ -4044,46 +4101,6 @@
       }
     }
   },
-  "featureFlags": {
-    "mcpGateway": {
-      "title": "MCPゲートウェイ",
-      "description": "MCPゲートウェイ管理UIを有効または無効にします。有効な場合、MCPゲートウェイページがナビゲーションメニューに表示され、サーバーフェデレーション、アイデンティティ、ポリシー、DLPルール、ガードレール、スキルを設定できます。",
-      "enable": "MCPゲートウェイ有効化",
-      "save": "保存",
-      "enabledMsg": "MCPゲートウェイが有効です。",
-      "disabledMsg": "MCPゲートウェイが無効です。",
-      "saveFailed": "Failed to save MCP Gateway setting."
-    },
-    "restoreClientIp": {
-      "title": "Restore Client IP — Trusted Proxy/CDN Sources",
-      "description": "バックエンドプールでRestore Client IPが有効な場合、復元はこれらの信頼されたCDN/プロキシエッジIP/CIDRからの接続にのみ適用されます。無条件で適用するには空のままにします（推奨されません — 直接クライアントがヘッダーを偽装する可能性があります）。複数のリストはORで結合されます。同じリストで、誰からの PROXY protocol ヘッダーと X-Forwarded-Proto を信頼するかも決まります。この 2 つについては、空の場合はプライベートネットワークのみになります。",
-      "trustedNetworkLists": "信頼されたネットワークリスト",
-      "noNetworkLists": "No Network lists created yet. Create one in Security Lists first.",
-      "noTrustedWarning": "信頼されたリストが選択されていません：任意のクライアントがヘッダーを供給し、ソースIPベースのルールに影響を与える可能性があります。CDN/プロキシエッジ範囲のネットワークリストを作成して選択してください。",
-      "save": "保存",
-      "savedMsg": "信頼リストが保存されました。",
-      "clearedMsg": "Trusted source lists cleared — restore is now ungated.",
-      "saveFailed": "Failed to save trusted source lists."
-    },
-    "crowdsec": {
-      "title": "CrowdSec",
-      "description": "CrowdSec 連携 UI を有効または無効にします。有効にすると、外部 LAPI/CTI への接続とセキュリティルール／リスクスコアでの crowdsec.* シグナル利用のため、ナビゲーションに CrowdSec ページが表示されます。このフラグ変更後は設定を適用してください。",
-      "enable": "CrowdSec を有効化",
-      "save": "保存",
-      "enabledMsg": "CrowdSec 機能を有効にしました。",
-      "disabledMsg": "CrowdSec 機能を無効にしました。",
-      "saveFailed": "CrowdSec 機能設定の保存に失敗しました。"
-    },
-    "agentGovernance": {
-      "title": "エージェントガバナンス",
-      "description": "1つのエージェントID(Web Bot Auth、PAT、OIDC)と1つのポリシーを HTTP API と MCP ツールの両方に適用します。エンドポイント/ツール単位のスコープ、委任チェーン、破壊的操作の人による承認、トークン/コスト予算に対応します。有効にすると、MCP ゲートウェイと、エージェントガバナンス設定で選択した HTTP リスナー/バックエンドでの適用も開始されます。",
-      "enable": "エージェントガバナンスを有効にする",
-      "save": "エージェントガバナンスを保存",
-      "enabledMsg": "エージェントガバナンスを有効にしました。",
-      "disabledMsg": "エージェントガバナンスを無効にしました。",
-      "saveFailed": "エージェントガバナンスの設定を保存できませんでした。"
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -4147,98 +4164,66 @@
   },
   "systemTables": {
     "title": "エッジステートテーブル",
-    "description": "エッジステートテーブル (レート制限カウンター、ビーコントラスト、セッションアフィニティ) を表示・管理。大きなテーブルはページ分割されサーバー側でキャッシュされます。",
+    "description": "レート制限やビーコン信頼など、プロキシとポリシーエージェントがメモリに保持するカウンターと BAN です。テーブルを開いて、エントリを検索または消去できます。",
     "tableName": "テーブル",
     "type": "タイプ",
     "size": "サイズ",
     "used": "エントリ数",
     "key": "キー",
     "use": "使用",
-    "exp": "期限",
-    "actions": "アクション",
     "searchPlaceholder": "キーで検索...",
-    "clearSearch": "検索をクリア",
-    "page": "ページ",
-    "autoRefresh": "自動更新",
     "clearAll": "すべて消去",
     "clearEntry": "エントリを消去",
     "confirmClearEntry": "テーブル {{name}} からエントリ \"{{key}}\" を消去しますか？",
     "confirmClearAll": "テーブル \"{{name}}\" からすべてのエントリを削除しますか？この操作は元に戻せません。",
-    "entryCleared": "エントリを消去しました。",
     "tableCleared": "テーブルを消去しました。",
-    "clearFailed": "エントリの消去に失敗しました。",
     "noEntries": "このテーブルにエントリがありません。",
     "noTables": "ステートテーブルが見つかりません。Angieまたはポリシーエージェントが実行されていない可能性があります。",
-    "showing": "{{total}} 件中 {{from}}-{{to}} を表示",
-    "pageOf": "{{total}} ページ中 {{page}} ページ目",
     "expiresAt": "期限時刻"
   },
   "systemValkey": {
     "title": "Valkey インスペクター",
-    "description": "名前空間プレフィックスでグループ化された Valkey（Redis 互換）キーを参照します。キーのタイプ、TTL、サイズ、値のプレビューを表示します。管理者は単一キーを削除できます。",
+    "description": "プラットフォームの各コンポーネントが共有するストアです。キーは名前の先頭部分ごとにグループ化されます。グループを開くと、キーの確認や削除ができます。",
     "namespace": "名前空間",
     "keys": "キー",
     "sample": "サンプル",
-    "key": "キー",
     "type": "タイプ",
-    "ttl": "TTL",
     "expiresAt": "期限時刻",
     "persistent": "永続",
     "missing": "不明",
     "size": "サイズ",
     "preview": "プレビュー",
-    "searchPlaceholder": "キーで検索...",
-    "clearSearch": "検索をクリア",
-    "page": "ページ",
-    "autoRefresh": "自動更新",
     "deleteKey": "キーを削除",
     "confirmDeleteKey": "キー \"{{key}}\" を削除しますか？この操作は元に戻せません。",
-    "keyDeleted": "キーを削除しました。",
-    "deleteFailed": "キーの削除に失敗しました。",
     "noKeys": "この名前空間にキーがありません。",
     "noNamespaces": "名前空間が見つかりません。Valkey が実行されていないか利用できない可能性があります。",
-    "showing": "{{total}} 件中 {{from}}-{{to}} を表示",
-    "pageOf": "{{total}} ページ中 {{page}} ページ目",
-    "serverInfo": "サーバー情報",
     "version": "バージョン",
-    "role": "ロール",
-    "uptime": "稼働時間",
     "connectedClients": "クライアント",
     "usedMemory": "使用メモリ",
     "peakMemory": "ピークメモリ",
     "memoryLimit": "メモリ上限",
     "noMemoryLimit": "なし",
     "totalKeys": "キー総数",
-    "databases": "データベース",
-    "unavailable": "Valkey は利用できません。",
-    "actions": "アクション"
+    "unavailable": "Valkey は利用できません。"
   },
   "systemHa": {
     "title": "高可用性",
     "disabled": "HAは有効ではありません。",
     "disabledHint": ".envでHA_ENABLED=trueを設定し、HAオーバーライドで再デプロイしてください。",
-    "autoRefresh": "自動更新",
     "apply": "設定を適用",
+    "applying": "適用中…",
     "applySuccess": "すべてのインスタンスに設定を適用しました。",
     "applyFailed": "1つ以上のインスタンスで設定の適用に失敗しました。",
-    "configSaved": "HA設定を保存しました。",
-    "haproxyInstances": "Angieインスタンス",
-    "valkeyNodes": "Valkeyノード",
-    "agentInstances": "policy-agentインスタンス",
-    "noInstances": "Angieインスタンスが設定されていません。",
-    "noValkeyNodes": "Valkeyノードが見つかりません。",
-    "noAgentInstances": "policy-agentインスタンスが見つかりません。",
     "connections": "接続",
     "configEditor": "設定",
     "topology": "トポロジー",
-    "peerPort": "ピアポート",
     "haproxyReplicas": "Angieレプリカ",
     "valkeyReplicas": "Valkeyレプリカ",
     "agentReplicas": "policy-agentレプリカ",
-    "sentinelEnabled": "Valkey Sentinelを有効化",
+    "sentinelEnabled": "Sentinel 経由で接続",
     "sentinelService": "Sentinelサービス名",
     "sentinelHosts": "Sentinelホスト",
-    "instanceEditor": "Angieインスタンス (receiver API)",
+    "instanceEditor": "Angie ノード",
     "keepalived": "Keepalived",
     "vip": "仮想IP (VIP)",
     "interface": "インターフェース",
@@ -4246,12 +4231,51 @@
     "priority": "優先度",
     "advertInt": "広告間隔 (秒)",
     "authPassword": "認証パスワード",
+    "instancePassword": "{{name}} のパスワード",
+    "passwordKeep": "保存済みのパスワードを維持する場合は空欄のままにします",
+    "passwordRemove": "パスワードを削除",
+    "passwordRemoved": "保存時に削除されます",
+    "passwordKeepAction": "パスワードを維持",
     "peerAddresses": "ピアアドレス",
     "trackScript": "トラックスクリプト",
-    "preempt": "プリエンプト",
-    "swarmMode": "Swarmモード",
+    "preempt": "アドレスを取り戻す",
     "swarmVip": "Swarm VIP",
-    "swarmModeHint": "Swarmモードではkeepalivedは使用されません — Swarm ingressメッシュがVIPとフェイルオーバーを提供します。"
+    "swarmModeHint": "Swarmモードではkeepalivedは使用されません — Swarm ingressメッシュがVIPとフェイルオーバーを提供します。",
+    "description": "互いに代替できる複数のノードです。各ノードの状態と、どれが引き継ぐかを確認できます。",
+    "node": "ノード",
+    "kind": "種類",
+    "kinds": {
+      "edge": "Angie",
+      "agent": "ポリシーエージェント",
+      "valkey": "Valkey"
+    },
+    "noNodes": "ノードが見つかりません。",
+    "configHelp": "保存した変更は、「{{apply}}」を選択するとノードに反映されます。",
+    "instancesHelp": "設定を受け取るノードと、そのレシーバー API のアドレスです。",
+    "url": "アドレス",
+    "user": "ユーザー",
+    "addInstance": "ノードを追加",
+    "removeInstance": "ノード {{name}} を削除",
+    "keepalivedHelp": "ノードに障害が起きたとき、仮想 IP アドレスを別のノードに移します。",
+    "vipHelp": "訪問者が接続するアドレスです。",
+    "interfaceHelp": "仮想アドレスを持つネットワークインターフェースです。",
+    "priorityHelp": "数値が最も大きいノードがアドレスを保持します。",
+    "vridHelp": "すべてのノードで同じ値にし、ネットワーク内の他のグループとは異なる値にします。",
+    "advertIntHelp": "ノードが互いに状態を通知する間隔です。すべてのノードで同じ値にします。",
+    "peerAddressesHelp": "他のノードです。マルチキャストが使えない場合にのみ必要です。",
+    "trackScriptHelp": "このスクリプトが失敗すると、ノードはアドレスを手放します。",
+    "preemptHelp": "優先度の高いノードは、復旧後にアドレスを取り戻します（プリエンプト）。",
+    "sentinel": "Valkey Sentinel",
+    "sentinelHelp": "Valkey ノードを監視し、現在のプライマリに障害が起きると新しいプライマリを指定します。",
+    "sentinelEnabledHelp": "coreX はどの Valkey ノードがプライマリかを Sentinel に問い合わせます。",
+    "sentinelHostsHelp": "各 Sentinel のホストとポートです。",
+    "deployment": "デプロイ構成",
+    "deploymentHelp": "デプロイ構成を記述するだけの項目です。実行するコンテナ数は Compose、Swarm、Helm で設定します。",
+    "topologies": {
+      "single": "1 ノード",
+      "single-host": "1 ホスト上の複数ノード",
+      "multi-host": "複数ホスト"
+    }
   },
   "multiValue": {
     "loading": "読み込み中…",
@@ -4264,7 +4288,7 @@
     "addFromCatalog": "カタログから追加",
     "searchPlaceholder": "オプションを検索...",
     "noMatching": "一致するオプションがありません.",
-    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
+    "noOptions": "詳細オプションはありません。「カタログから追加」をクリックするか、カスタムオプションを追加してください。",
     "target": "ターゲット",
     "targetSection": "セクション",
     "targetBindLine": "Bind行",
@@ -4335,7 +4359,7 @@
       "turnOn": "オンにする",
       "open": "Host Defense を開く",
       "waiting": "変更は設定を適用すると有効になります。",
-      "counting": "Host Defense は Monitor モードです。パケットは数えるだけで、破棄されません。カーネル内のバン対象ネットワーク: {{n}}。",
+      "counting": "Host Defense は「監視」モードです。パケットは数えるだけで、破棄されません。カーネル内のバン対象ネットワーク: {{n}}。",
       "dropping": "カーネル内のバン対象ネットワーク: {{n}}。",
       "skipped": "空きがないか範囲が広すぎるため除外: {{n}}。",
       "problems": {
@@ -4350,7 +4374,7 @@
         "noLog": "破棄されたパケットはログに残りません。Host Defense には件数だけが表示されます。",
         "bansOnly": "破棄されるのはバンだけです。CAPTCHA の判定はセキュリティルールに任されます。"
       },
-      "monitorFirst": "Host Defense は Monitor モードのため、今のところパケットは数えるだけです。数値に問題がなければ Enforce に切り替えてください。",
+      "monitorFirst": "Host Defense は「監視」モードのため、今のところパケットは数えるだけです。数値に問題がなければ「適用」に切り替えてください。",
       "allow": "これらのアドレスは破棄しない",
       "allowHint": "1 行に 1 つの IP アドレスまたはネットワークを入力します。このホストの管理に使うアドレスを追加してください。XDP による他の破棄からも保護されます。"
     },
@@ -4446,8 +4470,7 @@
   },
   "systemPolicyAgent": {
     "title": "ポリシーエージェント",
-    "description": "XNAP ポリシーエージェントのライブデバッグ統計 — バンドル読み込み、バン／レートテーブル、アクティブチェック、プロトコルカウンタ。バンとレート制限キーの詳細は Stick Tables（agent:*）にあります。",
-    "autoRefresh": "自動更新",
+    "description": "ポリシーエージェントは、プロキシがどのリクエストを通すかを判定します。読み込まれている内容と稼働状況を確認できます。",
     "unavailable": "ポリシーエージェントのデバッグ API に到達できません",
     "online": "オンライン",
     "overview": "概要",
@@ -4458,7 +4481,7 @@
     "banIps": "禁止 IP",
     "banJa4s": "禁止 JA4",
     "banKeys": "バンキー",
-    "bootId": "Boot ID",
+    "bootId": "起動 ID",
     "xnapStats": "XNAP リスナー",
     "xnapPending": "XNAP 統計はまだ未接続です（エージェント起動中）。",
     "connsOpen": "オープン接続",
@@ -4483,15 +4506,123 @@
     "activeChecks": "アクティブチェック",
     "checksTotal": "合計",
     "checksUp": "Up",
-    "checksDown": "Down",
+    "checksDown": "停止",
     "server": "サーバー",
     "status": "ステータス",
     "failStreak": "連続失敗",
     "lastError": "最後のエラー",
     "up": "up",
-    "down": "down",
+    "down": "停止",
     "sharedState": "共有状態",
-    "tablesHint": "個々のバン、レート制限、ビーコン信頼エントリは システム → Stick Tables（agent:bans、agent:rate_limits、agent:beacon_trust）で確認できます。"
+    "reloadsOk": "再読み込み",
+    "reloadErrors": "再読み込みエラー",
+    "runningSha": "稼働中のバンドル",
+    "pendingBadSha": "拒否されたバンドル",
+    "reloadFailedHint": "バンドルの読み込みに失敗しました。エージェントは以前のバンドルで稼働を続けています。",
+    "events": "イベントログ",
+    "eventsWritten": "書き込み済み",
+    "eventsDropped": "破棄（キューが満杯）",
+    "eventsWriteErrors": "書き込みエラー",
+    "eventsDisabled": "イベントログは無効です。",
+    "responseTaps": "応答ボディのスキャン",
+    "tapSinks": "スキャンしたタップ",
+    "tapEnded": "完了",
+    "tapAborted": "中断",
+    "tapTruncated": "切り詰め",
+    "tapUnsupported": "未対応のエンコーディング",
+    "tapDecodeErrors": "デコードエラー",
+    "tapPiiScanned": "PII スキャンしたボディ",
+    "tapLeakHits": "漏えい検出（タップ）",
+    "heldLeakHits": "漏えい検出（保留）",
+    "heldLeakDenies": "漏えいによる拒否",
+    "xdp": {
+      "title": "XDP ホスト防御",
+      "description": "BAN された IP、CIDR リスト、不正な JA4T フィンガープリントを、Angie に届く前にカーネルで破棄します。オプションの xdp-guard サイドカーとして動作し、policy-agent がそのマップを同期します。",
+      "ready": "準備完了",
+      "notReady": "準備未完了",
+      "disabled": "無効",
+      "preflight": "要件",
+      "realipNote": "バックエンドがヘッダーからクライアントIPを復元しているため、IP の BAN は XDP にミラーされません（パケットの送信元はクライアントではなく CDN/LB です）。JA4T と CIDR のエントリは引き続き適用されます。",
+      "interfaces": "インターフェース",
+      "iface": "インターフェース",
+      "attachMode": "アタッチ",
+      "native": "ネイティブ",
+      "generic": "汎用",
+      "unknown": "不明",
+      "mirroredIps": "ミラーした IP",
+      "mirroredJa4t": "ミラーした JA4T",
+      "mirroredCidrs": "ミラーした CIDR",
+      "skippedRows": "スキップしたリスト行",
+      "queueOverflow": "キューあふれ",
+      "writeErrors": "マップ書き込みエラー",
+      "reconciles": "再同期",
+      "occupancy": "マップ使用率",
+      "drops": "判定別パケット数",
+      "reason": "理由",
+      "packets": "パケット",
+      "bytes": "バイト",
+      "map": "マップ",
+      "used": "使用量",
+      "lastError": "直近のエラー",
+      "enable": "XDP ホスト防御を有効にする",
+      "ipMode": "IP / CIDR モード",
+      "ja4tMode": "JA4T モード",
+      "modeOff": "オフ",
+      "modeMonitor": "監視（カウントのみ）",
+      "modeEnforce": "適用（破棄）",
+      "ports": "保護する TCP/UDP ポート",
+      "portsHint": "リスナーのポートは自動的に選択されます。ポート 22 は保護対象になりません。",
+      "portsEmpty": "リスナーのポートはまだありません。先にリスナーを作成してください。",
+      "portsRequired": "リスナーのポートを 1 つ以上選択してください。",
+      "portNotOnListener": "リスナーにありません",
+      "maxTtl": "エントリの最大 TTL（秒）",
+      "sampleRate": "破棄のサンプリングログ（N 件に 1 件、0 = オフ）",
+      "mirrorRate": "レート制限によるブロックをミラー",
+      "cidrLists": "CIDR リスト",
+      "ja4tLists": "JA4T リスト",
+      "allowCidrs": "破棄しないアドレス",
+      "allowCidrsHint": "1 行に 1 つの IP アドレスまたは CIDR を入力します。「適用」に切り替える前に、このホストの管理に使うアドレスを追加してください。設定を適用すると反映されます。",
+      "listsEmptyNetwork": "ネットワークリストはまだありません。セキュリティリストで作成してください。",
+      "listsEmptyJa4": "JA4 リストはまだありません。セキュリティリストで作成し、JA4T フィンガープリントを追加してください。",
+      "listMissing": "見つかりません",
+      "ja4tCount": "JA4T {{count}} 件",
+      "restart": "xdp-guard を再起動",
+      "restarted": "xdp-guard を再起動しました",
+      "tooltips": {
+        "enable": "BAN された IP、選択した CIDR リスト、JA4T フィンガープリントのカーネル側での破棄をオンにします。要件が満たされるまではオフのままにしてください。",
+        "ipMode": "BAN された IP と CIDR リストのエントリを XDP がどう扱うかを指定します。オフは無視、監視は一致数のカウント、適用はパケットの破棄です。適用には要件が満たされている必要があります。",
+        "ja4tMode": "BAN、レート制限、選択した JA4 リストに由来する JA4T TCP フィンガープリントを XDP がどう扱うかを指定します。JA4T は Linux 専用で、L4 プロキシの背後では空になります。まず監視から始めてください。JA4T の値が表すのは特定のプログラムではなく TCP スタックです。",
+        "maxTtl": "ミラーした BAN やリストのエントリがカーネルマップに残る最長時間です。指定できる範囲は 60 秒から 7 日です。",
+        "sampleRate": "破棄したパケットを N 件に 1 件記録します。0 でサンプリングログをオフにします。最大値は 100000 です。",
+        "mirrorRate": "レート制限が発動したときに、対応する IP または JA4T の BAN を XDP にも登録し、以降のパケットを Angie に届く前に破棄します。",
+        "cidrLists": "IP と CIDR のエントリをカーネルの拒否マップに登録するネットワークリストです。範囲が広すぎる行や、エッジで破棄すると危険な行はスキップされます。",
+        "allowCidrs": "これらのネットワークからのパケットは、BAN されていたり拒否リストにあったりしても、XDP は常に通過させます。リクエストは引き続き policy-agent が検査します。xdp-guard が標準で許可するプライベート範囲と XDP_GUARD_ALLOW_CIDRS に追加されます。",
+        "ja4tLists": "JA4T フィンガープリントを含む JA4 リストです。その TCP SYN の値がカーネルの拒否マップに登録されます。セキュリティリストでリストを作成し、JA4T のエントリを追加してください。",
+        "mirrorCrowdsec": "CrowdSec が把握している BAN を、CIDR リストの後に、空きがある範囲でカーネルの拒否マップに登録します。IP / CIDR モードに従います。破棄されるアドレスはどのルールでも通過させられません。例外は「破棄しないアドレス」に追加してください。"
+      },
+      "mirrorCrowdsec": "CrowdSec が BAN したアドレスを破棄",
+      "mirroredCrowdsec": "うち CrowdSec のみに由来",
+      "preflightHelp": "パケットを破棄するには、これらを満たす必要があります。",
+      "general": "全般",
+      "generalHelp": "カーネルでフィルタリングするかどうかと、対象のポートです。",
+      "addresses": "アドレス",
+      "addressesHelp": "BAN されたアドレスとリストのアドレスからのパケットを破棄します。",
+      "fingerprints": "JA4T フィンガープリント",
+      "fingerprintsHelp": "クライアントの接続の開き方に基づいて接続を破棄します。",
+      "limits": "エントリとログ",
+      "limitsHelp": "ほかにカーネルに登録するもの、登録しておく期間、記録する内容です。",
+      "counters": "アクティビティ",
+      "countersHelp": "カーネルに読み込まれている内容と、パケットの処理結果です。"
+    },
+    "overviewHelp": "現在稼働中のプロセスです。",
+    "bundleHelp": "最後に適用された、現在有効なルールです。",
+    "blocked": "BAN と制限",
+    "blockedHelp": "現在ブロックまたはカウントされているものです。",
+    "showTables": "エントリを表示",
+    "activeChecksHelp": "バックエンドのサーバーの応答状況です。",
+    "xnapHelp": "プロキシとポリシーエージェント間の接続です。",
+    "responseTapsHelp": "送信時に個人データや漏えいを検査する応答です。",
+    "eventsHelp": "ログに記録される途中のセキュリティイベントです。"
   },
   "agentGovernance": {
     "approvals": {

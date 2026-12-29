@@ -654,33 +654,23 @@
   },
   "snapshots": {
     "title": "لقطات التهيئة",
-    "createSnapshot": "إنشاء لقطة",
     "tableHeaders": {
-      "id": "المعرّف",
       "comment": "التعليق",
       "createdAt": "تاريخ الإنشاء",
-      "actions": "إجراءات",
       "createdBy": "بواسطة"
-    },
-    "modal": {
-      "createTitle": "إنشاء لقطة",
-      "editTitle": "تعديل اللقطة",
-      "comment": "التعليق",
-      "commentPlaceholder": "صف هذه اللقطة..."
     },
     "revert": "استرجاع",
     "review": "مراجعة",
     "noSnapshots": "لا توجد لقطات بعد.",
     "confirmRevert": "الاسترجاع إلى هذه اللقطة؟ سيؤدي هذا إلى استبدال التهيئة الحالية.",
-    "confirmDelete": "حذف هذه اللقطة؟",
     "revertedSuccessfully": "تم استرجاع اللقطة بنجاح.",
-    "snapshotDeleted": "تم حذف اللقطة.",
     "revertStarted": "بدأ الاسترجاع...",
     "revertFailed": "فشل الاسترجاع",
     "modalTitle": "لقطة {{date}}",
     "noDiff": "لا يوجد فرق مسجّل",
     "revertToThis": "الاسترجاع إلى هذه اللقطة",
-    "snapshotPruned": "Snapshot file no longer available (pruned)"
+    "snapshotPruned": "ملف اللقطة لم يعد متاحًا (حُذف لتوفير المساحة)",
+    "description": "تُؤخذ لقطة في كل مرة تُطبَّق فيها التهيئة. اطّلع على ما تغيّر، أو ارجع إلى لقطة أقدم."
   },
   "users": {
     "title": "المستخدمون",
@@ -688,33 +678,45 @@
     "tableHeaders": {
       "username": "اسم المستخدم",
       "role": "الدور",
-      "createdAt": "تاريخ الإنشاء",
-      "actions": "إجراءات",
-      "email": "Email",
-      "organization": "Organization",
-      "lastLogin": "آخر تسجيل دخول"
+      "email": "البريد الإلكتروني",
+      "lastLogin": "آخر تسجيل دخول",
+      "twoFactor": "تسجيل الدخول بخطوتين"
     },
     "modal": {
       "editTitle": "تعديل المستخدم",
       "addTitle": "إضافة مستخدم",
       "username": "اسم المستخدم",
       "password": "كلمة المرور",
-      "newPassword": "كلمة مرور جديدة (اتركها فارغة للإبقاء على الحالية)",
-      "passwordPlaceholder": "اتركها فارغة للإبقاء على الحالية",
+      "newPassword": "كلمة المرور الجديدة",
       "passwordRequired": "كلمة المرور مطلوبة للمستخدمين الجدد",
       "role": "الدور",
-      "roleAdmin": "مدير",
-      "roleUser": "مستخدم",
-      "firstName": "First Name",
-      "lastName": "Last Name",
-      "email": "Email",
-      "organization": "Organization",
-      "fieldRequired": "{{field}} is required."
+      "firstName": "الاسم الأول",
+      "lastName": "اسم العائلة",
+      "email": "البريد الإلكتروني",
+      "organization": "المؤسسة",
+      "fieldRequired": "الحقل «{{field}}» مطلوب.",
+      "keepPassword": "اتركه فارغًا للإبقاء على الحالية.",
+      "ownRole": "لا يمكنك تغيير دورك."
     },
     "confirmDelete": "حذف المستخدم \"{{username}}\"؟",
-    "userDeleted": "تم حذف المستخدم.",
-    "userSaved": "تم حفظ المستخدم.",
-    "noUsers": "لا يوجد مستخدمون بعد."
+    "description": "كل من يمكنه تسجيل الدخول هنا، وما يُسمح له بفعله.",
+    "you": "أنت",
+    "ownTwoFactor": "قم بإعداده في ملفك الشخصي",
+    "adminTwoFactor": "ينبغي للمسؤولين استخدامه",
+    "roles": {
+      "admin": {
+        "label": "مسؤول",
+        "help": "يمكنه فعل كل شيء، بما في ذلك إدارة المستخدمين وإعدادات النظام."
+      },
+      "operator": {
+        "label": "مشغّل",
+        "help": "يمكنه تغيير التهيئة، لكن ليس المستخدمين أو إعدادات النظام."
+      },
+      "viewer": {
+        "label": "مُطّلع",
+        "help": "يمكنه الاطلاع على كل ما ليس مقصورًا على المسؤولين، دون تغيير أي شيء."
+      }
+    }
   },
   "customResponsePages": {
     "title": "صفحات الاستجابة المخصصة",
@@ -722,174 +724,73 @@
     "tableHeaders": {
       "code": "الرمز",
       "contentType": "نوع المحتوى",
-      "description": "الوصف",
-      "actions": "إجراءات",
-      "listener": "المستمع",
-      "length": "Length"
+      "listeners": "المستمعون",
+      "usedBy": "مستخدمة بواسطة"
     },
     "modal": {
       "editTitle": "تعديل صفحة الاستجابة",
       "addTitle": "إضافة صفحة استجابة",
       "code": "رمز حالة HTTP",
       "contentType": "نوع المحتوى",
-      "description": "الوصف",
-      "body": "المحتوى (HTML)",
       "bodyPlaceholder": "<html><body><h1>تم رفض الوصول</h1></body></html>",
-      "listenersNoneAll": "المستمعون (لا شيء = الكل)",
-      "htmlContent": "محتوى HTML",
-      "all": "الكل"
+      "codeHelp": "تُعرض الصفحة للاستجابات التي تحمل هذا الرمز.",
+      "codeInvalid": "أدخل رمز حالة من 200 إلى 599.",
+      "contentTypeMissing": "أدخل نوع المحتوى.",
+      "listenersMissing": "اختر مستمعًا واحدًا على الأقل.",
+      "contentMissing": "أدخل المحتوى.",
+      "listenersHelp": "إذا كانت لعدة صفحات الرمز نفسه، يعرض المستمع أقدمها.",
+      "noListeners": "لا يوجد مستمعون بعد.",
+      "content": "المحتوى"
     },
-    "confirmDelete": "حذف هذه الصفحة الاستجابية؟",
+    "confirmDelete": "حذف صفحة الاستجابة {{name}}؟",
     "noPages": "لا توجد صفحات استجابة مخصصة بعد.",
     "templateVars": {
-      "title": "Using template variables",
-      "description": "محتوى صفحات الاستجابة المخصصة يدعم العناصر النائبة {{placeholder}}. يستبدلها coreX بقيم الطلب المباشرة عند تقديم الصفحة. على سبيل المثال، إضافة {{requestId}} إلى صفحة حظر WAF أو أخرى يتيح لك ربط الحدث بسجل coreX الكامل.",
-      "common": "Common variables:",
+      "title": "استخدام متغيرات القالب",
+      "description": "انقر على اسم لإدراجه. عند عرض الصفحة يُستبدل بالقيمة الخاصة بالطلب. باستخدام {{requestId}} مثلًا، يمكن للزائر إخبارك بالطلب الذي حُظر، فتجده في السجل.",
       "vars": {
-        "requestId": "unique request ID",
-        "wafUniqueId": "unique WAF event ID (alias of request_id)",
-        "clientIp": "client IP address",
-        "clientPort": "client TCP port",
-        "frontendIp": "IP address the client connected to",
-        "frontendPort": "port the client connected to",
+        "requestId": "معرّف الطلب الفريد",
+        "wafUniqueId": "معرّف حدث WAF الفريد (اسم بديل لـ request_id)",
+        "clientIp": "عنوان IP للعميل",
+        "clientPort": "منفذ TCP للعميل",
+        "frontendIp": "عنوان IP الذي اتصل به العميل",
+        "frontendPort": "المنفذ الذي اتصل به العميل",
         "method": "طريقة HTTP",
-        "uri": "full request URI",
-        "path": "request path",
-        "query": "query string",
-        "host": "Host header",
-        "userAgent": "User-Agent header",
-        "referer": "Referer header",
-        "timeout": "timeout value",
-        "timestamp": "current timestamp",
-        "proxyNames": "proxy names",
-        "rateLimitWindow": "rate limit window in seconds (e.g. \"60\"), available on 429 rate limit pages",
-        "rateLimitDuration": "block duration in seconds (e.g. \"300\"), 0 if no block duration"
+        "uri": "عنوان URI الكامل للطلب",
+        "path": "مسار الطلب",
+        "query": "سلسلة الاستعلام",
+        "host": "ترويسة Host",
+        "userAgent": "ترويسة User-Agent",
+        "referer": "ترويسة Referer",
+        "timeout": "قيمة المهلة",
+        "timestamp": "الوقت الحالي",
+        "proxyNames": "أسماء الوكيل",
+        "rateLimitWindow": "نافذة حد المعدل بالثواني (مثل \"60\")، متاحة في صفحات حد المعدل 429",
+        "rateLimitDuration": "مدة الحظر بالثواني (مثل \"300\")، وتكون 0 إن لم تُحدَّد مدة"
       },
       "advanced": "أي {{name}} آخر يُعامل كاسم متغير طلب/حكم يحلّه وكيل السياسات."
     },
     "actions": {
       "preview": "معاينة"
-    }
+    },
+    "description": "ما يراه الزوار عند حظر طلب أو فشله، بدلًا من الصفحة الافتراضية للبروكسي.",
+    "stillUsed": "لا تزال مستخدمة بواسطة: {{names}}. اختر صفحة أخرى هناك أولًا.",
+    "replaced": "لا تُعرض أبدًا: {{name}} أقدم وتشمل المستمعين أنفسهم.",
+    "previewNote": "معروضة بقيم توضيحية."
   },
   "globalOptions": {
     "title": "الخيارات العامة",
     "tabs": {
-      "features": "مؤشرات الميزات",
-      "advanced": "خيارات coreX المتقدمة",
+      "features": "الميزات",
+      "advanced": "خيارات متقدمة",
       "ciphers": "مجموعات التشفير",
-      "customPages": "الصفحات المخصصة",
-      "performance": "الأداء والحدود"
-    },
-    "saveSettings": "حفظ الإعدادات",
-    "settingsSaved": "تم حفظ الإعدادات.",
-    "failedToSaveSettings": "فشل حفظ الإعدادات.",
-    "couldNotLoad": "تعذر تحميل خيارات coreX العامة.",
-    "sections": {
-      "general": "عام",
-      "compression": "الضغط",
-      "ssl": "SSL/TLS",
-      "performance": "الأداء",
-      "logging": "التسجيل",
-      "dns": "DNS",
-      "advanced": "متقدم"
-    },
-    "fields": {
-      "maxconn": "أقصى عدد من الاتصالات",
-      "timeoutConnect": "مهلة الاتصال (مللي ثانية)",
-      "timeoutClient": "مهلة العميل (مللي ثانية)",
-      "timeoutServer": "مهلة الخادم (مللي ثانية)",
-      "timeoutHttpRequest": "مهلة طلب HTTP (مللي ثانية)",
-      "timeoutQueue": "مهلة قائمة الانتظار (مللي ثانية)",
-      "timeoutTunnel": "مهلة النفق (مللي ثانية)",
-      "compressionEnabled": "الضغط مفعّل",
-      "compressionAlgorithm": "خوارزمية الضغط",
-      "sslMinVersion": "الحد الأدنى لإصدار TLS",
-      "statsEnabled": "الإحصائيات مفعّلة",
-      "statsUri": "URI للإحصائيات",
-      "statsAuth": "مصادقة الإحصائيات",
-      "dnsResolvers": "محللات DNS",
-      "nbthread": "عدد مؤشرات الترابط",
-      "tuneSslLifetime": "مدة جلسة SSL (ثوانٍ)",
-      "tuneBufSize": "حجم المخزن المؤقت (بايت)",
-      "tuneMaxRewrite": "أقصى حجم مخزن إعادة الكتابة (بايت)",
-      "logFormat": "تنسيق السجل"
-    },
-    "ja4": {
-      "title": "بصمة JA4 لـ TLS",
-      "description": "يحسب بصمات عميل JA4 TLS من ClientHello. تُستخدم بواسطة Security Rules التي تشير إلى <code>http.request.ja4</code>. سيؤدي التعطيل تلقائيًا إلى تعطيل أي قواعد أمنية تشير إلى JA4؛ وسيعيد التفعيل تشغيلها مرة أخرى.",
-      "enable": "تفعيل بصمة JA4",
-      "save": "حفظ إعداد JA4",
-      "enabled": "تم تفعيل بصمة JA4.",
-      "disabled": "تم تعطيل بصمة JA4.",
-      "failedToSave": "فشل حفظ إعداد JA4."
-    },
-    "reqFp": {
-      "title": "بصمة طلب HTTP",
-      "description": "يحسب بصمة طلب HTTP مكونة من 15 حقلاً مخزنة في <code>$xngin_req_fp</code>. متاحة لتنسيقات السجلات المخصصة والرؤوس عبر <code>$xngin_req_fp</code>.",
-      "enable": "تفعيل بصمة الطلب",
-      "save": "حفظ إعداد بصمة الطلب",
-      "enabled": "تم تفعيل بصمة الطلب.",
-      "disabled": "تم تعطيل بصمة الطلب.",
-      "failedToSave": "فشل حفظ إعداد بصمة الطلب.",
-      "parseBody": {
-        "enable": "تحليل هيئات الطلب لاستخراج معاملات البصمة",
-        "description": "عند التفعيل، تُحلَّل هيئات طلبات form-urlencoded وJSON لاستخراج مفاتيح المعاملات وأنواعها وأطوالها إلى حقول param الخاصة بالبصمة. إذا لم تكن هناك ميزة أخرى تفحص هيئات الطلبات بالفعل، فإن هذا يُفعِّل أيضًا التقاط الهيئات لوكيل السياسة. عند تفعيل API Armor على أحد المستمعين، فإنه يحلل الهيئات تلقائيًا ولا يكون لهذا الإعداد أي تأثير إضافي. الهيئات الأكبر من الحد الأقصى المكوَّن لحجم الفحص إما تُرفض بخطأ HTTP 413 (إذا كان التنفيذ مفعَّلًا) أو تتخطى تحليل الهيئة؛ وتظل معاملات سلسلة الاستعلام مضمَّنة في البصمة ويستمر الطلب بشكل طبيعي.",
-        "save": "حفظ إعداد تحليل الهيئة",
-        "enabled": "تم تفعيل تحليل الهيئة.",
-        "disabled": "تم تعطيل تحليل الهيئة.",
-        "failedToSave": "فشل حفظ إعداد تحليل الهيئة."
-      },
-      "maxBodyBytes": {
-        "label": "الحد الأقصى لحجم تحليل الهيئة",
-        "description": "أقصى حجم لهيئة الطلب (بالبايت) الذي سيُحلَّل لمعاملات البصمة. الهيئات الأكبر من هذا إما تُرفض (إذا كان التنفيذ مفعَّلًا) أو تتخطى تحليل الهيئة. هذا ليس حدًّا عامًّا لحجم الطلب ولا يؤثر على حدود فحص WAF أو API Armor. الافتراضي هو 1048576 (1 ميغابايت)؛ و0 يعني غير محدود.",
-        "save": "حفظ الحد الأقصى لحجم الهيئة",
-        "saved": "تم حفظ الحد الأقصى لحجم الهيئة.",
-        "failedToSave": "فشل حفظ الحد الأقصى لحجم الهيئة."
-      },
-      "enforceMaxBody": {
-        "enable": "إنفاذ الحد الأقصى لحجم تحليل الهيئة",
-        "description": "عند التفعيل، تُرفض طلبات JSON وform-urlencoded ذات الهيئات الأكبر من الحد الأقصى لحجم الفحص بخطأ HTTP 413. عند التعطيل، تتخطى الهيئات كبيرة الحجم تحليل الهيئة ويستمر الطلب بشكل طبيعي. يكون التنفيذ غير نشط طالما أن تحليل الهيئة معطَّل.",
-        "save": "حفظ إعداد الإنفاذ",
-        "enabled": "الإنفاذ مفعّل — الهيئات الكبيرة تُرفض بخطأ 413.",
-        "disabled": "الإنفاذ معطّل — الهيئات الكبيرة تتخطى تحليل الهيئة.",
-        "failedToSave": "فشل حفظ إعداد الإنفاذ."
-      },
-      "requiredByApiArmor": "Required by API Armor. Disabling will also prevent API Armor from being enabled."
-    },
-    "respTransform": {
-      "title": "تحويلات الاستجابة",
-      "description": "يفعّل إعادة كتابة هيئة الاستجابة والحقن والإخفاء/الكشف ثنائي الاتجاه داخل وكيل السياسات. عند التفعيل، تصبح قواعد التحويل قابلة للتكوين لكل خلفية في صفحة تحويلات الاستجابة. يستخدم وضع الإخفاء Valkey (ترميز) أو AES-256-GCM (تشفير) لحماية البيانات الحساسة.",
-      "enable": "تفعيل وحدة تحويلات الاستجابة",
-      "save": "حفظ إعداد تحويلات الاستجابة",
-      "enabled": "تم تفعيل وحدة تحويلات الاستجابة.",
-      "disabled": "تم تعطيل وحدة تحويلات الاستجابة.",
-      "failedToSave": "فشل حفظ إعداد تحويلات الاستجابة."
-    },
-    "apiArmor": {
-      "title": "API Armor",
-      "description": "يفعّل حماية API و GraphQL: تحليل استعلامات GraphQL، والتحقق من مخطط JSON، والتحقق من مصادقة JWT/API-key، والتنميط السلوكي متعدد الأبعاد. عند التفعيل، يتم تنشيط التخزين المؤقت المشروط للهيئات على المستمعين المفعّل عليهم API Armor، ويقوم req_fp v2 بتحليل هيئات الطلبات (دمج معاملات الهيئة في البصمة). التكوين لكل مستمع عبر خيار API Armor الخاص بالمستمع. الإعدادات الكاملة متاحة في صفحة API Armor.",
-      "enable": "تفعيل وحدة API Armor",
-      "save": "حفظ إعداد API Armor",
-      "enabled": "تم تفعيل API Armor.",
-      "disabled": "تم تعطيل API Armor.",
-      "failedToSave": "فشل حفظ إعداد API Armor."
-    },
-    "serverTimingMetrics": {
-      "title": "مقاييس Server-Timing",
-      "description": "إضافة مقاييس توقيت الاتصال والاستجابة والوقت الإجمالي (بالمللي ثانية) إلى رأس استجابة Server-Timing على جميع الاستجابات. مرئية في أدوات المطور في المتصفح وعبر Resource Timing API. عند تمكين ثقة beacon في Page Protect أيضًا، يتم دمج cxid ومقاييس التوقيت في رأس Server-Timing واحد على استجابات HTML.",
-      "enable": "تمكين مقاييس Server-Timing",
-      "save": "حفظ",
-      "enabledMsg": "تم تمكين مقاييس Server-Timing.",
-      "disabledMsg": "تم تعطيل مقاييس Server-Timing.",
-      "saveFailed": "فشل حفظ إعداد مقاييس Server-Timing."
+      "performance": "الأداء والحدود",
+      "client": "تعريف العميل",
+      "pages": "صفحات الاستجابة"
     },
     "performance": {
       "title": "الأداء والحدود",
       "description": "ضبط Angie على مستوى النشر بالكامل: المهل وإعادة المحاولة والمخازن المؤقتة والمقابس. القيم الافتراضية آمنة؛ غيّر القيمة فقط إذا قسْت مشكلة فعلية. تسري التغييرات المحفوظة بعد تطبيق الإعدادات.",
       "saved": "تم الحفظ. طبّق الإعدادات لتفعيل التغييرات.",
-      "saveFailed": "تعذّر حفظ الإعدادات.",
-      "loadFailed": "تعذّر تحميل إعدادات الأداء.",
-      "save": "حفظ",
       "resetToDefaults": "إعادة التعيين إلى الافتراضي",
       "noDefault": "غير محدد",
       "defaultHint": "الافتراضي: {{value}}.",
@@ -950,13 +851,13 @@
         "omitted": "هذا التوجيه محذوف حاليًا (محفوظ كقيمة فارغة). أدخل قيمة، أو استخدم إعادة التعيين إلى الافتراضي لاستعادته."
       },
       "tooltips": {
-        "proxyConnectTimeout": "المدة التي ينتظرها Angie لفتح اتصال بالواجهة الخلفية. القيمة الافتراضية 5s.",
-        "proxyReadTimeout": "المدة التي ينتظرها Angie بين قراءتين متتاليتين من الواجهة الخلفية. القيمة الافتراضية 60s.",
-        "proxySendTimeout": "المدة التي ينتظرها Angie بين كتابتين متتاليتين إلى الواجهة الخلفية. القيمة الافتراضية 60s.",
-        "clientHeaderTimeout": "المدة التي ينتظرها Angie حتى يرسل العميل ترويسة الطلب كاملة. القيمة الافتراضية 10s.",
-        "clientBodyTimeout": "المدة التي ينتظرها Angie بين قراءات متتالية لجسم طلب العميل. القيمة الافتراضية 30s.",
-        "sendTimeout": "المدة التي ينتظرها Angie بين كتابات متتالية للاستجابة إلى العميل. القيمة الافتراضية 60s.",
-        "keepaliveRequests": "الحد الأقصى للطلبات على اتصال keepalive واحد للعميل قبل إغلاقه. القيمة الافتراضية 1000.",
+        "proxyConnectTimeout": "المدة التي ينتظرها Angie لفتح اتصال بالواجهة الخلفية.",
+        "proxyReadTimeout": "المدة التي ينتظرها Angie بين قراءتين متتاليتين من الواجهة الخلفية.",
+        "proxySendTimeout": "المدة التي ينتظرها Angie بين كتابتين متتاليتين إلى الواجهة الخلفية.",
+        "clientHeaderTimeout": "المدة التي ينتظرها Angie حتى يرسل العميل ترويسة الطلب كاملة.",
+        "clientBodyTimeout": "المدة التي ينتظرها Angie بين قراءات متتالية لجسم طلب العميل.",
+        "sendTimeout": "المدة التي ينتظرها Angie بين كتابات متتالية للاستجابة إلى العميل.",
+        "keepaliveRequests": "الحد الأقصى للطلبات على اتصال keepalive واحد للعميل قبل إغلاقه.",
         "largeClientHeaderBuffers": "عدد وحجم المخازن لترويسات طلب العميل الكبيرة، مثل 4 16k.",
         "proxyBuffers": "عدد وحجم المخازن المستخدمة لقراءة استجابة الواجهة الخلفية، مثل 8 16k."
       },
@@ -970,6 +871,99 @@
         "bufferCount": "تحتاج مخازن الاستجابة إلى مخزنين على الأقل.",
         "buffersTooSmall": "مخازن الاستجابة صغيرة جدًا: يجب أن يكون (العدد - 1) × الحجم {{min}} على الأقل. أضف مخازن أو زد حجمها.",
         "busyRange": "مع إعدادات المخازن هذه يجب أن يكون حجم المخازن المشغولة بين {{min}} و{{max}}."
+      },
+      "sectionHelp": {
+        "upstream": "المدة التي ينتظر فيها البروكسي خوادمك.",
+        "retries": "متى يُرسَل الطلب إلى خادم آخر.",
+        "clientLimits": "المدة التي ينتظر فيها البروكسي الزوار، ومقدار ما يقبله منهم.",
+        "buffers": "مقدار ما يُحتفظ به من الاستجابة في الذاكرة أو على القرص.",
+        "sockets": "كيف يستخدم البروكسي الجهاز الذي يعمل عليه."
+      }
+    },
+    "description": "إعدادات تسري على جميع المستمعين والخوادم الخلفية.",
+    "adminOnly": "يمكن للمسؤولين فقط فتح «{{name}}».",
+    "advanced": {
+      "description": "توجيهات لكتلة http في Angie، لما ليس له إعداد خاص. يجري التحقق من التهيئة قبل تطبيقها."
+    },
+    "features": {
+      "description": "شغّل ما تحتاج إليه. يُحفظ كل مفتاح فورًا. أما ما يغيّره في البروكسي فيسري عند تطبيق التهيئة.",
+      "setUp": "إعداد",
+      "groups": {
+        "protection": "الحماية",
+        "delivery": "التوصيل",
+        "ai": "وكلاء الذكاء الاصطناعي",
+        "diagnostics": "التشخيص"
+      },
+      "apiArmor": {
+        "title": "API Armor",
+        "description": "يحمي واجهات API وGraphQL: يتحقق من الاستعلامات ومخططات JSON ومفاتيح API، ويتعلّم كيف تُستخدم كل نقطة نهاية عادةً. أنت تختار المستمعين.",
+        "needsFingerprint": "يتطلب أخذ بصمات الطلبات. شغّله أولًا:"
+      },
+      "crowdsec": {
+        "title": "CrowdSec",
+        "description": "يستخدم عمليات الحظر وبيانات السمعة من CrowdSec في قواعد الأمان وتقييم المخاطر."
+      },
+      "respTransform": {
+        "title": "Response Transforms",
+        "description": "يغيّر الاستجابات أثناء خروجها: إخفاء البيانات الشخصية، أو استبدال نص أو إدراجه. يحتاج إليه Page Protect لإضافة سكربته إلى الصفحات."
+      },
+      "mcpGateway": {
+        "title": "MCP Gateway",
+        "description": "مكان واحد يصل من خلاله وكلاء الذكاء الاصطناعي إلى خوادم MCP، مع الهويات والسياسات وضوابط الحماية."
+      },
+      "agentGovernance": {
+        "title": "Agent Governance",
+        "description": "هوية واحدة ومجموعة قواعد واحدة لوكلاء الذكاء الاصطناعي، عبر واجهات API وأدوات MCP، مع الموافقات والميزانيات.",
+        "confirmOn": "هل تريد تشغيل Agent Governance؟ تطبّقه بوابة MCP فورًا. أما المستمعون والخوادم الخلفية المختارة في إعداداته فتتبعه عند تطبيق التهيئة.",
+        "confirmOff": "هل تريد إيقاف Agent Governance؟ تتوقف بوابة MCP عن فحص الوكلاء فورًا."
+      },
+      "serverTiming": {
+        "title": "ترويسة Server-Timing",
+        "description": "تضيف أزمنة الاتصال والاستجابة والزمن الإجمالي إلى كل استجابة. تعرضها أدوات المطوّرين في المتصفح."
+      }
+    },
+    "client": {
+      "description": "كيف يعرف coreX هوية الزائر: العنوان الحقيقي، وما تكشفه برمجياته.",
+      "trusted": {
+        "title": "البروكسيات الموثوقة",
+        "help": "شبكات CDN والبروكسيات الموجودة أمام coreX. هي وحدها التي يُصدَّق ما تمرره من عنوان الزائر أو بروتوكوله.",
+        "lists": "قوائم الشبكة",
+        "noLists": "لا توجد قوائم شبكة بعد. أنشئ أولًا قائمة بعناوين شبكة CDN لديك:",
+        "missing": "مفقودة",
+        "none": "لم يُحدَّد شيء. بالنسبة إلى الخوادم الخلفية التي تستعيد IP العميل، يمكن لأي أحد ادعاء أي عنوان. ولا تُصدَّق ترويسات PROXY protocol وX-Forwarded-Proto إلا من الشبكات الخاصة."
+      },
+      "fingerprints": {
+        "title": "البصمات",
+        "help": "التعرف على البرمجيات من طريقة اتصالها، لقواعد الأمان وتقييم المخاطر. تكلّف كل بصمة قليلًا من الوقت لكل اتصال أو طلب. تُوقَف القواعد التي تستخدم إحداها وتُشغَّل معها.",
+        "ja4": {
+          "label": "JA4 – TLS",
+          "help": "كيف يُعدّ العميل التشفير."
+        },
+        "ja4h": {
+          "label": "JA4H – طلب HTTP",
+          "help": "الأسلوب والإصدار والترويسات وملفات تعريف الارتباط لكل طلب."
+        },
+        "ja4t": {
+          "label": "JA4T – TCP",
+          "help": "كيف يفتح نظام تشغيل العميل الاتصال. على Linux فقط، وتكون فارغة خلف بروكسي آخر."
+        },
+        "h2fp": {
+          "label": "HTTP/2 وHTTP/3",
+          "help": "إعدادات البروتوكول وترتيب الترويسات. تحتاج إليها قواعد المخاطر التي تقارن هذا الترتيب باسم المتصفح."
+        }
+      },
+      "request": {
+        "title": "بصمة الطلب",
+        "help": "قيمة واحدة لكل طلب في المتغير $xngin_req_fp، لصيغ السجلات والترويسات.",
+        "enable": "أخذ بصمات الطلبات",
+        "enableHelp": "يدمج 15 خاصية للطلب في قيمة واحدة. يحتاج إليها API Armor وRisk Scoring.",
+        "usedByApiArmor": "API Armor قيد التشغيل ويحتاج إلى هذا.",
+        "parseBody": "تضمين المتن",
+        "parseBodyHelp": "يستخدم أيضًا أسماء المعاملات وأنواعها وأطوالها في متون النماذج وJSON. يقوم API Armor بذلك تلقائيًا على المستمعين الخاصين به.",
+        "maxBody": "أكبر متن تتم قراءته (بايت)",
+        "maxBodyHelp": "الافتراضي: 1048576 (1 ميجابايت). القيمة 0 تعني بلا حد. ولا يقيّد هذا ما يفحصه WAF أو API Armor.",
+        "enforce": "رفض المتون الأكبر",
+        "enforceHelp": "يرد على طلبات النماذج وJSON الأكبر بالخطأ 413. وإلا فإنها تمر، ويُستبعد متنها فقط من البصمة."
       }
     }
   },
@@ -2239,35 +2233,54 @@
   "ciphers": {
     "title": "مجموعات التشفير",
     "addCipherSuite": "إضافة مجموعة تشفير",
-    "loading": "جارٍ التحميل...",
     "tableHeaders": {
       "name": "الاسم",
       "baseline": "الخط الأساسي",
       "minTls": "الحد الأدنى لـ TLS",
       "quantumSafe": "آمن كميًا",
-      "hsts": "HSTS"
+      "usedBy": "مستخدمة بواسطة"
     },
     "modal": {
       "editTitle": "تعديل مجموعة التشفير",
       "addTitle": "إضافة مجموعة تشفير",
       "name": "الاسم",
       "baseline": "الخط الأساسي",
-      "baselineModern": "حديث",
-      "baselineFips": "FIPS",
-      "baselineFedramp": "FedRAMP",
-      "baselinePci": "PCI",
-      "baselineCustom": "مخصص",
       "minTls": "الحد الأدنى لـ TLS",
-      "hstsMaxAge": "أقصى عمر لـ HSTS",
       "ciphers": "التشفيرات",
       "ciphersHint": "إدخالات cipher-list بتنسيق OpenSSL مفصولة بنقطتين لـ TLS ≤ 1.2. لا يمكن ضبط مجموعات TLS 1.3 أو أسماء IANA/GnuTLS TLS_* في هذا البناء ويتم رفضها.",
       "ciphersInvalid": "استخدم صيغة OpenSSL cipher-list لـ TLS 1.2 أو أقل مفصولة بنقطتين. لا تُقبل أسماء TLS_*/IANA/GnuTLS أو المسافات أو الإدخالات الفارغة أو علامات الاقتباس أو الفواصل المنقوطة أو الأقواس المعقوفة.",
-      "saveFailed": "فشل حفظ مجموعة التشفير.",
       "quantumSafe": "آمن كميًا",
-      "hsts": "HSTS",
-      "includeSubdomains": "تضمين النطاقات الفرعية",
-      "preload": "تحميل مسبق",
-      "save": "حفظ"
+      "nameMissing": "أدخل اسمًا.",
+      "oldTls": "TLS 1.0 و1.1 قديمان وغير آمنين. لا تحتاج إليهما إلا الأجهزة القديمة جدًا.",
+      "minTlsHelp": "لا يمكن للعملاء الذين يدعمون إصدارات أقدم فقط الاتصال.",
+      "quantumSafeHelp": "يحمي حركة البيانات المسجّلة من الحواسيب الكمومية المستقبلية. يستخدم العملاء الذين لا يدعمونه تبادل المفاتيح المعتاد."
+    },
+    "description": "التشفير الذي يقدمه المستمع. تختار المجموعة في إعدادات المستمع.",
+    "confirmDelete": "حذف مجموعة التشفير «{{name}}»؟",
+    "confirmDeleteUsed": "حذف مجموعة التشفير «{{name}}»؟ سيستخدم هؤلاء المستمعون التشفيرات الافتراضية بدلًا منها: {{listeners}}",
+    "empty": "لا توجد مجموعات تشفير بعد. يستخدم المستمعون التشفيرات الافتراضية.",
+    "unused": "غير مستخدمة",
+    "baselines": {
+      "modern": {
+        "label": "حديث",
+        "help": "للمتصفحات والأجهزة الحالية."
+      },
+      "fips": {
+        "label": "FIPS",
+        "help": "AES-GCM للمستمعين ذوي شهادات RSA."
+      },
+      "fedramp": {
+        "label": "FedRAMP",
+        "help": "AES-GCM فقط مع السرية الأمامية."
+      },
+      "pci": {
+        "label": "PCI",
+        "help": "AES-GCM، بما يشمل تشفيرين أقدم بلا سرية أمامية."
+      },
+      "custom": {
+        "label": "مخصص",
+        "help": "قائمتك الخاصة."
+      }
     }
   },
   "fastcgi": {
@@ -2433,8 +2446,8 @@
     "keyHints": {
       "src": "غالبًا ما يتشارك زوار الشبكة نفسها، مثل مكتب، عنوانًا واحدًا.",
       "asn": "عدّاد واحد لكل مشغّل شبكة. يحتاج إلى قاعدة بيانات ASN.",
-      "ja4": "عدّاد واحد لجميع العملاء ذوي بصمة TLS نفسها. يحتاج إلى JA4 ضمن Feature Flags.",
-      "ja4t": "عدّاد واحد لجميع العملاء ذوي بصمة TCP نفسها. يحتاج إلى JA4T ضمن Feature Flags، ولا يعمل خلف وكيل L4.",
+      "ja4": "عدّاد واحد لجميع العملاء ذوي بصمة TLS نفسها. يحتاج إلى JA4 ضمن الخيارات العامة.",
+      "ja4t": "عدّاد واحد لجميع العملاء ذوي بصمة TCP نفسها. يحتاج إلى JA4T ضمن الخيارات العامة، ولا يعمل خلف وكيل L4.",
       "login": "عدّاد واحد لكل مستخدم. يحتاج إلى تسجيل دخول معرّف ضمن منطق الأعمال.",
       "principal": "عدّاد واحد لكل وكيل تحققت منه حوكمة الوكلاء.",
       "api_key": "عدّاد واحد لكل مفتاح API فحصه درع API.",
@@ -3393,14 +3406,58 @@
   "system": {
     "title": "النظام",
     "tabs": {
-      "settings": "الإعدادات",
-      "users": "المستخدمون",
-      "features": "ميزات",
+      "users": "المستخدمون وتسجيل الدخول",
+      "hostDefense": "Host Defense",
+      "ha": "التوافر العالي",
+      "ai": "الذكاء الاصطناعي",
+      "services": "الخدمات الخارجية",
+      "backup": "النسخ الاحتياطي والاستعادة",
+      "diagnostics": "التشخيص"
+    },
+    "ai": {
+      "description": "اربط مزوّدي الذكاء الاصطناعي للمساعد داخل التطبيق ولتحليل السكربتات في Page Protect. تُشفَّر المفاتيح أثناء تخزينها.",
+      "chatEnabled": "تفعيل دردشة الذكاء الاصطناعي",
+      "chatEnabledHelp": "يُظهر المساعد لكل مستخدم. يحصل المطّلعون على أدوات للقراءة فقط، وعلى المشغّلين والمسؤولين تأكيد كل تغيير.",
+      "allowUserKeys": "السماح بالمفاتيح الشخصية",
+      "allowUserKeysHelp": "يمكن للمستخدمين إضافة مفتاح OpenAI أو Anthropic أو Gemini خاص بهم في ملفهم الشخصي، ويحل محل مفتاح المؤسسة.",
+      "chatCredential": "مفتاح المؤسسة للدردشة",
+      "analysisCredential": "مفتاح تحليل السكربتات",
+      "firstEnabled": "أول مفتاح مفعّل",
+      "mcpNote": "يعمل المساعد عبر خادم coreX MCP المدمج بأذونات المستخدم المسجّل دخوله. عيّن COREX_MCP_TOKEN في خدمة API ليتمكن من الوصول إلى خادم MCP.",
+      "orgKeys": "مفاتيح المؤسسة",
+      "addKey": "إضافة مفتاح",
+      "editKey": "تعديل المفتاح",
+      "noKeys": "لم تُهيَّأ أي مفاتيح للمؤسسة.",
+      "provider": "المزوّد",
+      "label": "التسمية",
+      "key": "مفتاح API",
+      "keepKey": "اتركه فارغًا للإبقاء على المفتاح الحالي",
+      "model": "النموذج الافتراضي",
+      "providerDefault": "افتراضي المزوّد",
+      "baseUrl": "عنوان URL الأساسي",
+      "baseUrlHelp": "نقطة نهاية متوافقة مع OpenAI، بما فيها عمليات نشر Azure OpenAI (…/openai/deployments/<name>).",
+      "lastUsed": "آخر استخدام",
+      "testTitle": "اختبار المفتاح",
+      "confirmDelete": "حذف المفتاح «{{name}}»؟ ستُمسح إعدادات الدردشة والتحليل التي تستخدمه.",
+      "chatTitle": "المساعد",
+      "analysisTitle": "المراجعات",
+      "analysisHelp": "يستخدم Page Protect هذا المفتاح لمراجعة السكربتات والسياسات.",
+      "noUsableKey": "المساعد قيد التشغيل، لكن لا يوجد مفتاح نشط يمكنه استخدامه.",
+      "keyMissing": "أدخل مفتاح API.",
+      "baseUrlMissing": "أدخل عنوان URL الأساسي.",
+      "labelHelp": "تميّز بين عدة مفاتيح للمزوّد نفسه.",
+      "modelHelp": "اتركه فارغًا لاستخدام افتراضي المزوّد.",
+      "enabled": "نشط",
+      "enabledHelp": "يبقى المفتاح غير النشط محفوظًا، لكنه لا يُستخدم."
+    },
+    "description": "المستخدمون والخدمات المتصلة والنسخ الاحتياطية وسلامة المنصة نفسها.",
+    "views": {
       "snapshots": "اللقطات",
-      "tables": "جداول Stick",
+      "archive": "نسخة احتياطية كاملة",
+      "terraform": "Terraform",
       "policyAgent": "وكيل السياسات",
-      "valkey": "Valkey",
-      "ha": "التوافر العالي"
+      "tables": "جداول الحالة",
+      "valkey": "Valkey"
     }
   },
   "mcpGateway": {
@@ -4044,46 +4101,6 @@
       }
     }
   },
-  "featureFlags": {
-    "mcpGateway": {
-      "title": "بوابة MCP",
-      "description": "تفعيل أو تعطيل واجهة إدارة بوابة MCP. عند التفعيل، تظهر صفحة بوابة MCP في قائمة التنقل لتكوين اتحاد الخوادم، والهويات، والسياسات، وقواعد DLP، والحواجز، والمهارات.",
-      "enable": "تفعيل بوابة MCP",
-      "save": "حفظ",
-      "enabledMsg": "تم تفعيل بوابة MCP.",
-      "disabledMsg": "تم تعطيل بوابة MCP.",
-      "saveFailed": "Failed to save MCP Gateway setting."
-    },
-    "restoreClientIp": {
-      "title": "Restore Client IP — Trusted Proxy/CDN Sources",
-      "description": "عندما يكون Restore Client IP مفعّلاً في تجمع backend، تُطبَّق الاستعادة فقط على الاتصالات من هذه IP/CIDR لحواف CDN/الوكيل الموثوقة. اتركه فارغاً للتطبيق غير المشروط (غير موصى به — يمكن للعميل المباشر تزييف الترويسة). تُدمج القوائم المتعددة بـ OR. وتحدد القوائم نفسها ممّن تُقبل ترويسات بروتوكول PROXY وترويسة X-Forwarded-Proto. بالنسبة إلى هاتين، يعني الفراغ الشبكات الخاصة فقط.",
-      "trustedNetworkLists": "قوائم الشبكات الموثوقة",
-      "noNetworkLists": "No Network lists created yet. Create one in Security Lists first.",
-      "noTrustedWarning": "لم يتم اختيار قوائم موثوقة: يمكن لأي عميل تقديم الترويسة والتأثير على القواعد المستندة إلى IP المصدر. أنشئ قوائم شبكة لنطاقات حواف CDN/الوكيل الخاصة بك واخترها.",
-      "save": "حفظ",
-      "savedMsg": "تم حفظ القوائم الموثوقة.",
-      "clearedMsg": "Trusted source lists cleared — restore is now ungated.",
-      "saveFailed": "Failed to save trusted source lists."
-    },
-    "crowdsec": {
-      "title": "CrowdSec",
-      "description": "تمكين أو تعطيل واجهة تكامل CrowdSec. عند التمكين تظهر صفحة CrowdSec في قائمة التنقل للاتصال بـ LAPI/CTI خارجي واستخدام إشارات crowdsec.* في قواعد الأمان وتقييم المخاطر. طبّق التكوين بعد تغيير هذا العلم.",
-      "enable": "تمكين CrowdSec",
-      "save": "حفظ",
-      "enabledMsg": "تم تمكين ميزة CrowdSec.",
-      "disabledMsg": "تم تعطيل ميزة CrowdSec.",
-      "saveFailed": "فشل حفظ إعداد ميزة CrowdSec."
-    },
-    "agentGovernance": {
-      "title": "حوكمة الوكلاء",
-      "description": "هوية وكيل واحدة (Web Bot Auth أو PAT أو OIDC) وسياسة واحدة لواجهات HTTP وأدوات MCP: نطاقات لكل نقطة نهاية ولكل أداة، وسلاسل تفويض، وموافقة بشرية على الإجراءات المدمّرة، وميزانيات للرموز والتكلفة. يؤدي التفعيل أيضًا إلى بدء التطبيق على بوابة MCP وعلى مستمعي HTTP والخوادم الخلفية المحددة في إعدادات حوكمة الوكلاء.",
-      "enable": "تفعيل حوكمة الوكلاء",
-      "save": "حفظ حوكمة الوكلاء",
-      "enabledMsg": "تم تفعيل حوكمة الوكلاء.",
-      "disabledMsg": "تم تعطيل حوكمة الوكلاء.",
-      "saveFailed": "تعذّر حفظ إعداد حوكمة الوكلاء."
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -4147,98 +4164,66 @@
   },
   "systemTables": {
     "title": "جداول حالة الحافة",
-    "description": "عرض وإدارة جداول حالة الحافة (عدادات تحديد المعدل، ثقة beacon، تقارب الجلسة). الجداول الكبيرة مقسمة إلى صفحات ومخزنة مؤقتاً على الخادم.",
+    "description": "العدادات وعمليات الحظر التي يحتفظ بها البروكسي ووكيل السياسات في الذاكرة، مثل حدود المعدل وثقة beacon. افتح جدولًا للعثور على إدخال أو مسحه.",
     "tableName": "جدول",
     "type": "النوع",
     "size": "الحجم",
     "used": "الإدخالات",
     "key": "المفتاح",
     "use": "استخدام",
-    "exp": "انتهاء",
-    "actions": "إجراءات",
     "searchPlaceholder": "البحث بالمفتاح...",
-    "clearSearch": "مسح البحث",
-    "page": "صفحة",
-    "autoRefresh": "تحديث تلقائي",
     "clearAll": "مسح الكل",
     "clearEntry": "مسح إدخال",
     "confirmClearEntry": "مسح الإدخال \"{{key}}\" من الجدول {{name}}؟",
     "confirmClearAll": "إزالة جميع الإدخالات من الجدول \"{{name}}\"؟ لا يمكن التراجع عن هذا.",
-    "entryCleared": "تم مسح الإدخال.",
     "tableCleared": "تم مسح الجدول.",
-    "clearFailed": "فشل في مسح الإدخال.",
     "noEntries": "لا توجد إدخالات في هذا الجدول.",
     "noTables": "لم يتم العثور على جداول حالة. قد لا يكون Angie أو وكيل السياسات قيد التشغيل.",
-    "showing": "عرض {{from}}-{{to}} من {{total}}",
-    "pageOf": "صفحة {{page}} من {{total}}",
     "expiresAt": "ينتهي في"
   },
   "systemValkey": {
     "title": "فاحص Valkey",
-    "description": "تصفح مفاتيح Valkey (متوافق مع Redis) مجمعة حسب بادئة المساحة. اعرض نوع المفتاح وTTL والحجم ومعاينة القيمة. يمكن للمسؤولين حذف مفتاح واحد.",
+    "description": "المخزن الذي تتشاركه أجزاء المنصة. تُجمَّع المفاتيح بحسب بداية أسمائها. افتح مجموعة للاطلاع على مفتاح أو حذفه.",
     "namespace": "المساحة",
     "keys": "المفاتيح",
     "sample": "عينة",
-    "key": "المفتاح",
     "type": "النوع",
-    "ttl": "TTL",
     "expiresAt": "ينتهي في",
     "persistent": "دائم",
     "missing": "مفقود",
     "size": "الحجم",
     "preview": "معاينة",
-    "searchPlaceholder": "البحث بالمفتاح...",
-    "clearSearch": "مسح البحث",
-    "page": "صفحة",
-    "autoRefresh": "تحديث تلقائي",
     "deleteKey": "حذف المفتاح",
     "confirmDeleteKey": "حذف المفتاح \"{{key}}\"؟ لا يمكن التراجع عن هذا.",
-    "keyDeleted": "تم حذف المفتاح.",
-    "deleteFailed": "فشل في حذف المفتاح.",
     "noKeys": "لا توجد مفاتيح في هذه المساحة.",
     "noNamespaces": "لم يتم العثور على مساحات. قد لا يكون Valkey قيد التشغيل أو غير متاح.",
-    "showing": "عرض {{from}}-{{to}} من {{total}}",
-    "pageOf": "صفحة {{page}} من {{total}}",
-    "serverInfo": "معلومات الخادم",
     "version": "الإصدار",
-    "role": "الدور",
-    "uptime": "وقت التشغيل",
     "connectedClients": "العملاء",
     "usedMemory": "الذاكرة المستخدمة",
     "peakMemory": "ذروة الذاكرة",
     "memoryLimit": "حد الذاكرة",
     "noMemoryLimit": "لا يوجد",
     "totalKeys": "إجمالي المفاتيح",
-    "databases": "قواعد البيانات",
-    "unavailable": "Valkey غير متاح.",
-    "actions": "إجراءات"
+    "unavailable": "Valkey غير متاح."
   },
   "systemHa": {
     "title": "التوافر العالي",
     "disabled": "HA غير مفعول.",
     "disabledHint": "قم بتعيين HA_ENABLED=true في .env وأعد النشر مع تجاوز HA لتمكين التوافر العالي.",
-    "autoRefresh": "تحديث تلقائي",
     "apply": "تطبيق التكوين",
+    "applying": "جارٍ التطبيق…",
     "applySuccess": "تم تطبيق التكوين على جميع المثيلات.",
     "applyFailed": "فشل تطبيق التكوين على مثيل واحد أو أكثر.",
-    "configSaved": "تم حفظ تكوين HA.",
-    "haproxyInstances": "مثيلات Angie",
-    "valkeyNodes": "عقد Valkey",
-    "agentInstances": "مثيلات policy-agent",
-    "noInstances": "لا توجد مثيلات Angie مكونة.",
-    "noValkeyNodes": "لم يتم العثور على عقد Valkey.",
-    "noAgentInstances": "لم يتم العثور على مثيلات policy-agent.",
     "connections": "الاتصالات",
     "configEditor": "التكوين",
     "topology": "الطوبولوجيا",
-    "peerPort": "منفذ النظير",
     "haproxyReplicas": "نسخ Angie",
     "valkeyReplicas": "نسخ Valkey",
     "agentReplicas": "نسخ policy-agent",
-    "sentinelEnabled": "تمكين Valkey Sentinel",
+    "sentinelEnabled": "الاتصال عبر Sentinel",
     "sentinelService": "اسم خدمة Sentinel",
     "sentinelHosts": "مضيفات Sentinel",
-    "instanceEditor": "مثيلات Angie (receiver API)",
+    "instanceEditor": "عُقد Angie",
     "keepalived": "Keepalived",
     "vip": "IP الظاهري (VIP)",
     "interface": "الواجهة",
@@ -4246,12 +4231,51 @@
     "priority": "الأولوية",
     "advertInt": "فاصل الإعلان (ثانية)",
     "authPassword": "كلمة مرور المصادقة",
+    "instancePassword": "كلمة مرور {{name}}",
+    "passwordKeep": "اتركه فارغًا للإبقاء على كلمة المرور المحفوظة",
+    "passwordRemove": "إزالة كلمة المرور",
+    "passwordRemoved": "ستُزال عند الحفظ",
+    "passwordKeepAction": "الإبقاء على كلمة المرور",
     "peerAddresses": "عناوين النظراء",
     "trackScript": "سكريبت التتبع",
-    "preempt": "الاستباق",
-    "swarmMode": "وضع السوورم",
+    "preempt": "استرجاع العنوان",
     "swarmVip": "Swarm VIP",
-    "swarmModeHint": "لا يُستخدم keepalived في وضع Swarm — شبكة ingress الخاصة بـ Swarm توفر VIP وتجاوز الفشل."
+    "swarmModeHint": "لا يُستخدم keepalived في وضع Swarm — شبكة ingress الخاصة بـ Swarm توفر VIP وتجاوز الفشل.",
+    "description": "عدة عُقد ينوب بعضها عن بعض: حال كل منها، وأيها يتولى المهمة.",
+    "node": "العقدة",
+    "kind": "النوع",
+    "kinds": {
+      "edge": "Angie",
+      "agent": "وكيل السياسات",
+      "valkey": "Valkey"
+    },
+    "noNodes": "لم يُعثر على عُقد.",
+    "configHelp": "تصل التغييرات المحفوظة إلى العُقد عند اختيار «{{apply}}».",
+    "instancesHelp": "العُقد التي تستقبل التهيئة، مع عنوان واجهة API الخاصة بمُستقبلها.",
+    "url": "العنوان",
+    "user": "المستخدم",
+    "addInstance": "إضافة عقدة",
+    "removeInstance": "إزالة العقدة {{name}}",
+    "keepalivedHelp": "ينقل عنوان IP ظاهريًا إلى عقدة أخرى عند تعطل إحداها.",
+    "vipHelp": "العنوان الذي يتصل به الزوار.",
+    "interfaceHelp": "واجهة الشبكة التي تحمل العنوان الظاهري.",
+    "priorityHelp": "العقدة ذات الرقم الأعلى هي التي تحمل العنوان.",
+    "vridHelp": "القيمة نفسها على جميع العُقد، ومختلفة عن المجموعات الأخرى في الشبكة.",
+    "advertIntHelp": "عدد مرات إبلاغ العُقد بعضها بعضًا. القيمة نفسها على جميع العُقد.",
+    "peerAddressesHelp": "العُقد الأخرى. لا يلزم إلا حيث لا يعمل البث المتعدد (multicast).",
+    "trackScriptHelp": "تتخلى العقدة عن العنوان عند فشل هذا السكربت.",
+    "preemptHelp": "تسترجع العقدة ذات الأولوية الأعلى العنوان بعد تعافيها (preempt).",
+    "sentinel": "Valkey Sentinel",
+    "sentinelHelp": "يراقب عُقد Valkey ويعيّن عقدة أساسية جديدة عند تعطل الحالية.",
+    "sentinelEnabledHelp": "يسأل coreX خدمة Sentinel أي عقدة Valkey هي الأساسية.",
+    "sentinelHostsHelp": "المضيف والمنفذ لكل Sentinel.",
+    "deployment": "النشر",
+    "deploymentHelp": "يصف نشرك فقط. أما عدد الحاويات العاملة فيُحدَّد في Compose أو Swarm أو Helm.",
+    "topologies": {
+      "single": "عقدة واحدة",
+      "single-host": "عدة عُقد على مضيف واحد",
+      "multi-host": "عدة مضيفين"
+    }
   },
   "multiValue": {
     "loading": "جارٍ التحميل…",
@@ -4264,7 +4288,7 @@
     "addFromCatalog": "إضافة من الكتالوج",
     "searchPlaceholder": "البحث في الخيارات...",
     "noMatching": "لا توجد خيارات مطابقة.",
-    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
+    "noOptions": "لا توجد خيارات متقدمة. انقر على «إضافة من الكتالوج» أو أضف خيارًا مخصصًا.",
     "target": "الهدف",
     "targetSection": "قسم",
     "targetBindLine": "سطر bind",
@@ -4335,7 +4359,7 @@
       "turnOn": "تشغيل",
       "open": "فتح Host Defense",
       "waiting": "يسري التغيير عند تطبيق التهيئة.",
-      "counting": "Host Defense في وضع Monitor: تُحصى الحزم فقط ولا تُسقَط. الشبكات المحظورة في النواة: {{n}}.",
+      "counting": "Host Defense في وضع «مراقبة»: تُحصى الحزم فقط ولا تُسقَط. الشبكات المحظورة في النواة: {{n}}.",
       "dropping": "الشبكات المحظورة في النواة: {{n}}.",
       "skipped": "استُبعدت لعدم توفر مساحة أو لاتساع نطاقها: {{n}}.",
       "problems": {
@@ -4350,7 +4374,7 @@
         "noLog": "لا تظهر الحزم المُسقَطة في أي سجل. يعرض Host Defense عددها فقط.",
         "bansOnly": "تُسقَط عمليات الحظر فقط. تبقى قرارات CAPTCHA لقواعد الأمان لديك."
       },
-      "monitorFirst": "Host Defense في وضع Monitor، لذلك تُحصى الحزم فقط حاليًا. انتقل إلى Enforce عندما تبدو الأرقام صحيحة.",
+      "monitorFirst": "Host Defense في وضع «مراقبة»، لذلك تُحصى الحزم فقط حاليًا. انتقل إلى «فرض» عندما تبدو الأرقام صحيحة.",
       "allow": "عدم إسقاط هذه العناوين أبدًا",
       "allowHint": "عنوان IP واحد أو شبكة واحدة في كل سطر. أضف العناوين التي تدير منها هذا المضيف. تحميها القائمة أيضًا من كل ما يسقطه XDP لأسباب أخرى."
     },
@@ -4446,8 +4470,7 @@
   },
   "systemPolicyAgent": {
     "title": "وكيل السياسات",
-    "description": "إحصاءات تصحيح مباشرة من وكيل سياسات XNAP — تحميل الحزمة وجداول الحظر/المعدل والفحوصات النشطة وعدادات البروتوكول. تفاصيل مفاتيح الحظر وحد المعدل ضمن Stick Tables (agent:*).",
-    "autoRefresh": "تحديث تلقائي",
+    "description": "يقرر وكيل السياسات الطلبات التي يسمح البروكسي بمرورها. اطّلع على ما حمّله وعلى أدائه.",
     "unavailable": "واجهة تصحيح وكيل السياسات غير قابلة للوصول",
     "online": "متصل",
     "overview": "نظرة عامة",
@@ -4458,7 +4481,7 @@
     "banIps": "عناوين IP المحظورة",
     "banJa4s": "JA4 المحظورة",
     "banKeys": "مفاتيح الحظر",
-    "bootId": "Boot ID",
+    "bootId": "معرّف الإقلاع",
     "xnapStats": "مستمع XNAP",
     "xnapPending": "إحصاءات XNAP غير مرفقة بعد (الوكيل ما زال يبدأ).",
     "connsOpen": "اتصالات مفتوحة",
@@ -4483,15 +4506,123 @@
     "activeChecks": "فحوصات نشطة",
     "checksTotal": "الإجمالي",
     "checksUp": "Up",
-    "checksDown": "Down",
+    "checksDown": "معطّلة",
     "server": "الخادم",
     "status": "الحالة",
     "failStreak": "سلسلة الإخفاق",
     "lastError": "آخر خطأ",
     "up": "up",
-    "down": "down",
+    "down": "معطّل",
     "sharedState": "الحالة المشتركة",
-    "tablesHint": "افحص إدخالات الحظر وحد المعدل وثقة الإشارات الفردية ضمن النظام → Stick Tables (agent:bans و agent:rate_limits و agent:beacon_trust)."
+    "reloadsOk": "عمليات إعادة التحميل",
+    "reloadErrors": "أخطاء إعادة التحميل",
+    "runningSha": "الحزمة العاملة",
+    "pendingBadSha": "الحزمة المرفوضة",
+    "reloadFailedHint": "تعذّر تحميل حزمة. لا يزال الوكيل يعمل بالحزمة السابقة.",
+    "events": "سجل الأحداث",
+    "eventsWritten": "المكتوبة",
+    "eventsDropped": "المُسقطة (قائمة الانتظار ممتلئة)",
+    "eventsWriteErrors": "أخطاء الكتابة",
+    "eventsDisabled": "سجل الأحداث معطّل.",
+    "responseTaps": "فحوص متن الاستجابة",
+    "tapSinks": "Taps المفحوصة",
+    "tapEnded": "المكتملة",
+    "tapAborted": "الملغاة",
+    "tapTruncated": "المقتطعة",
+    "tapUnsupported": "ترميز غير مدعوم",
+    "tapDecodeErrors": "أخطاء فك الترميز",
+    "tapPiiScanned": "المتون المفحوصة بحثًا عن PII",
+    "tapLeakHits": "حالات تسريب (taps)",
+    "heldLeakHits": "حالات تسريب (محتجزة)",
+    "heldLeakDenies": "الرفض بسبب التسريب",
+    "xdp": {
+      "title": "دفاع المضيف XDP",
+      "description": "يُسقط عناوين IP المحظورة وقوائم CIDR وبصمات JA4T السيئة في النواة قبل وصولها إلى Angie. يعمل بوصفه الحاوية الجانبية الاختيارية xdp-guard، ويحافظ policy-agent على تزامن خرائطه.",
+      "ready": "جاهز",
+      "notReady": "غير جاهز",
+      "disabled": "معطّل",
+      "preflight": "المتطلبات",
+      "realipNote": "يستعيد أحد الخوادم الخلفية IP العميل من ترويسة، لذلك لا تُنسخ عمليات حظر IP إلى XDP (مصدر الحزمة هو CDN/LB وليس العميل). تظل إدخالات JA4T وCIDR سارية.",
+      "interfaces": "الواجهات",
+      "iface": "الواجهة",
+      "attachMode": "الإرفاق",
+      "native": "أصلي",
+      "generic": "عام",
+      "unknown": "غير معروف",
+      "mirroredIps": "عناوين IP المنسوخة",
+      "mirroredJa4t": "JA4T المنسوخة",
+      "mirroredCidrs": "نطاقات CIDR المنسوخة",
+      "skippedRows": "صفوف القوائم المتخطاة",
+      "queueOverflow": "فيض قائمة الانتظار",
+      "writeErrors": "أخطاء الكتابة في الخرائط",
+      "reconciles": "عمليات المطابقة",
+      "occupancy": "إشغال الخرائط",
+      "drops": "الحزم حسب القرار",
+      "reason": "السبب",
+      "packets": "الحزم",
+      "bytes": "البايتات",
+      "map": "الخريطة",
+      "used": "المستخدم",
+      "lastError": "آخر خطأ",
+      "enable": "تفعيل دفاع المضيف XDP",
+      "ipMode": "وضع IP / CIDR",
+      "ja4tMode": "وضع JA4T",
+      "modeOff": "إيقاف",
+      "modeMonitor": "مراقبة (عدّ فقط)",
+      "modeEnforce": "فرض (إسقاط)",
+      "ports": "منافذ TCP/UDP المحمية",
+      "portsHint": "تُحدَّد منافذ المستمعين تلقائيًا. لا يُحمى المنفذ 22 أبدًا.",
+      "portsEmpty": "لا توجد منافذ مستمعين بعد. أنشئ مستمعًا أولًا.",
+      "portsRequired": "حدّد منفذ مستمع واحدًا على الأقل.",
+      "portNotOnListener": "ليس على أي مستمع",
+      "maxTtl": "أقصى مدة بقاء للإدخال (ثوانٍ)",
+      "sampleRate": "تسجيل عيّنات الإسقاط (1 من كل N، 0 = إيقاف)",
+      "mirrorRate": "نسخ عمليات حظر حد المعدل",
+      "cidrLists": "قوائم CIDR",
+      "ja4tLists": "قوائم JA4T",
+      "allowCidrs": "عناوين لا تُسقط أبدًا",
+      "allowCidrsHint": "عنوان IP أو نطاق CIDR واحد في كل سطر. أضف العناوين التي تدير منها هذا المضيف قبل التبديل إلى «فرض». يسري عند تطبيق التهيئة.",
+      "listsEmptyNetwork": "لا توجد قوائم شبكة بعد. أنشئ واحدة من قوائم الأمان.",
+      "listsEmptyJa4": "لا توجد قوائم JA4 بعد. أنشئ واحدة من قوائم الأمان وأضف بصمات JA4T.",
+      "listMissing": "مفقودة",
+      "ja4tCount": "{{count}} JA4T",
+      "restart": "إعادة تشغيل xdp-guard",
+      "restarted": "أُعيد تشغيل xdp-guard",
+      "tooltips": {
+        "enable": "يشغّل الإسقاط على مستوى النواة لعناوين IP المحظورة وقوائم CIDR المختارة وبصمات JA4T. اتركه متوقفًا حتى تصبح المتطلبات جاهزة.",
+        "ipMode": "كيف يتعامل XDP مع عناوين IP المحظورة وإدخالات قوائم CIDR. «إيقاف» يتجاهلها، و«مراقبة» تعدّ المطابقات، و«فرض» يُسقط الحزم. يتطلب «فرض» أن تكون المتطلبات جاهزة.",
+        "ja4tMode": "كيف يتعامل XDP مع بصمات JA4T لاتصالات TCP الواردة من عمليات الحظر وحدود المعدل وقوائم JA4 المختارة. تعمل JA4T على Linux فقط وتكون فارغة خلف بروكسي من الطبقة الرابعة (L4). ابدأ بوضع المراقبة: فقيمة JA4T تصف مكدس TCP لا برنامجًا بعينه.",
+        "maxTtl": "أطول مدة يبقى فيها حظر أو إدخال قائمة منسوخ في خرائط النواة. النطاق المسموح من 60 ثانية إلى 7 أيام.",
+        "sampleRate": "يسجّل حزمة واحدة من كل N حزمة مُسقطة. القيمة 0 توقف تسجيل عيّنات الإسقاط. الحد الأقصى 100000.",
+        "mirrorRate": "عند تجاوز حد المعدل، يثبّت أيضًا حظرًا مطابقًا لعنوان IP أو JA4T في XDP لتُسقط الحزم اللاحقة قبل وصولها إلى Angie.",
+        "cidrLists": "قوائم الشبكة التي تُدفع إدخالات IP وCIDR فيها إلى خرائط المنع في النواة. تُتخطى الصفوف الواسعة جدًا أو التي يكون إسقاطها عند الحافة غير آمن.",
+        "allowCidrs": "يمرر XDP دائمًا الحزم القادمة من هذه الشبكات، حتى لو كانت محظورة أو مدرجة في قائمة منع. ويستمر policy-agent في فحص طلباتها. تُضاف إلى النطاقات الخاصة وإلى XDP_GUARD_ALLOW_CIDRS التي يسمح بها xdp-guard من تلقاء نفسه.",
+        "ja4tLists": "قوائم JA4 التي تحتوي على بصمات JA4T. تُدفع قيم TCP SYN هذه إلى خرائط المنع في النواة. أنشئ القائمة من قوائم الأمان وأضف إدخالات JA4T.",
+        "mirrorCrowdsec": "يدفع عمليات الحظر التي يعرفها CrowdSec إلى خرائط المنع في النواة، بعد قوائم CIDR وبقدر ما تتسع المساحة. وهي تتبع وضع IP / CIDR. لا يمكن لأي قاعدة تمرير عنوان مُسقط، لذا أضف الاستثناءات تحت «عناوين لا تُسقط أبدًا»."
+      },
+      "mirrorCrowdsec": "إسقاط العناوين التي يحظرها CrowdSec",
+      "mirroredCrowdsec": "منها من CrowdSec فقط",
+      "preflightHelp": "يجب استيفاؤها قبل أن يمكن إسقاط الحزم.",
+      "general": "عام",
+      "generalHelp": "هل تُصفّي النواة، وعلى أي منافذ.",
+      "addresses": "العناوين",
+      "addressesHelp": "يُسقط الحزم القادمة من العناوين المحظورة ومن القوائم.",
+      "fingerprints": "بصمات JA4T",
+      "fingerprintsHelp": "يُسقط الاتصالات بحسب طريقة فتح العميل لها.",
+      "limits": "الإدخالات والتسجيل",
+      "limitsHelp": "ما الذي يدخل أيضًا إلى النواة، وكم يبقى فيها، وما الذي يُسجَّل.",
+      "counters": "النشاط",
+      "countersHelp": "ما هو محمّل في النواة، وما حدث للحزم."
+    },
+    "overviewHelp": "العملية العاملة حاليًا.",
+    "bundleHelp": "القواعد السارية، كما طُبّقت آخر مرة.",
+    "blocked": "الحظر والحدود",
+    "blockedHelp": "ما هو محظور أو يجري عدّه حاليًا.",
+    "showTables": "عرض الإدخالات",
+    "activeChecksHelp": "كيف تستجيب خوادم خوادمك الخلفية.",
+    "xnapHelp": "الاتصال بين البروكسي ووكيل السياسات.",
+    "responseTapsHelp": "الاستجابات التي تُفحص بحثًا عن البيانات الشخصية والتسريبات أثناء خروجها.",
+    "eventsHelp": "أحداث الأمان في طريقها إلى السجل."
   },
   "agentGovernance": {
     "approvals": {

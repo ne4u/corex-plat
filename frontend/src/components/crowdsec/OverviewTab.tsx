@@ -203,7 +203,7 @@ function Uses({ xdp, users, busy, onXdp, onXdpOff, onRule, onRiskRule }: Props) 
             </ul>
           )}
           {risk.length > 0 && users.risk.fingerprinting === false && (
-            <p className="text-sm text-amber-400">{t('riskScoring.problems.fingerprinting')} <Link to="/global-options" className={LINK}>{t('riskScoring.problems.toGlobalOptions')}</Link></p>
+            <p className="text-sm text-amber-400">{t('riskScoring.problems.fingerprinting')} <Link to="/global-options?tab=client" className={LINK}>{t('riskScoring.problems.toGlobalOptions')}</Link></p>
           )}
         </Step>
 

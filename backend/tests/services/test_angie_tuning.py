@@ -475,11 +475,11 @@ def test_setting_flag_and_int_helpers(db):
 
 
 def test_frontend_tuning_form_defaults_match_backend_knobs():
-    """frontend/src/pages/angieTuning.ts hard-codes the defaults it shows;
+    """frontend/src/lib/angieTuning.ts hard-codes the defaults it shows;
     fail loudly if they drift from angie_tuning.py."""
     from pathlib import Path
 
-    ts = (Path(__file__).parents[3] / "frontend" / "src" / "pages" / "angieTuning.ts").read_text()
+    ts = (Path(__file__).parents[3] / "frontend" / "src" / "lib" / "angieTuning.ts").read_text()
     ui_defaults = dict(re.findall(r"key: '(angie_\w+)'[^}]*?defaultValue: '([^']*)'", ts))
     next_upstream = re.search(r"NEXT_UPSTREAM_DEFAULT = '([^']*)'", ts)
     assert next_upstream

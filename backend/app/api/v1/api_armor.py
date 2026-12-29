@@ -135,7 +135,7 @@ def _update_api_armor_settings(db: Session, updates: dict) -> dict:
                 raise HTTPException(
                     status_code=400,
                     detail="API Armor requires HTTP Request Fingerprinting to be enabled. "
-                    "Enable req_fp in Global Options first.",
+                    "Enable it under Global Options → Client identification first.",
                 )
         set_setting(db, "api_armor_enabled", str(updates["api_armor_enabled"]).lower())
     if "api_armor_max_body_bytes" in updates:

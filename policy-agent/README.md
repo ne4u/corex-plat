@@ -218,7 +218,7 @@ their body fills the verdict's frame.
 listener `xngin_*_inspect` directive and the log field; turning one off
 auto-disables rules that reference it.
 
-These three are off until enabled (Feature Flags > Client Fingerprints,
+These three are off until enabled (Global Options > Client identification,
 or `JA4H_ENABLED` / `JA4T_ENABLED` / `H2FP_ENABLED`), because each adds
 per-connection or per-request parsing on every listener. Seeded rules that
 read a disabled capture, such as the UA/pseudo-header mismatch rules,

@@ -1,29 +1,26 @@
 {
-  "title": "Systemeinstellungen",
   "geoip": {
     "title": "MaxMind GeoIP",
-    "description": "Der Lizenzschlüssel wird verwendet, um alle 24 Stunden GeoLite2 Country-, City- und ASN-Datenbanken herunterzuladen. Die City-Datenbank ermöglicht Region/Postleitzahl/Zeitzone/Breiten-/Längengrad-Abfragen in Sicherheitsregeln und Zugriffslogs. GeoIP-Abfragen verwenden Angies ngx_http_geoip2_module und den nativen MMDB-Reader des Policy-Agents mit Hot-Reload.",
+    "description": "Mit einem MaxMind-Lizenzschlüssel lädt coreX alle 24 Stunden die GeoLite2-Datenbanken für Länder, Städte und ASN herunter. Sicherheitsregeln und Logs erkennen damit, woher ein Besucher kommt.",
     "licenseKey": "Lizenzschlüssel",
-    "licenseKeyPlaceholder": "pH3xK7mZq9Va2N_yB4wC8rLfS1uD6gJ_eR0vQnIz",
-    "saveLicenseKey": "Lizenzschlüssel speichern",
     "downloadNow": "Jetzt herunterladen",
     "downloading": "Wird heruntergeladen...",
-    "saved": "Lizenzschlüssel gespeichert.",
-    "saveFailed": "Lizenzschlüssel konnte nicht gespeichert werden.",
-    "couldNotLoad": "Einstellungen konnten nicht geladen werden",
-    "lastUpdated": "Zuletzt aktualisiert:",
-    "never": "Nie",
+    "lastUpdated": "Letzter Download",
     "missing": "Fehlt",
-    "dbSuffix": "DB",
-    "downloaded": "{{count}} Datenbanken heruntergeladen.",
+    "downloaded": "Die Datenbanken wurden heruntergeladen.",
     "downloadFailed": "Download fehlgeschlagen: {{errors}}",
-    "downloadTriggerFailed": "Download konnte nicht ausgelöst werden."
+    "licenseKeyHelp": "Leer lassen, um die Downloads zu beenden.",
+    "saveFirst": "Speichern Sie zuerst den neuen Schlüssel.",
+    "databases": {
+      "Country": "Länderdatenbank",
+      "City": "Städtedatenbank",
+      "ASN": "Netzwerkdatenbank (ASN)"
+    }
   },
   "snapshots": {
-    "title": "Konfigurations-Snapshots",
+    "title": "Aufbewahrung",
     "description": "Maximale Anzahl der aufzubewahrenden Konfigurations-Snapshots. Ältere Snapshots werden automatisch entfernt.",
-    "saved": "Max. Snapshots gespeichert.",
-    "saveFailed": "Max. Snapshots konnten nicht gespeichert werden."
+    "max": "Anzahl aufbewahrter Snapshots"
   },
   "session": {
     "title": "Sitzungsverwaltung",
@@ -31,83 +28,81 @@
     "timeoutLabel": "Sitzungs-Timeout (Minuten)",
     "warningLabel": "Warnungs-Countdown (Sekunden)",
     "timeoutRange": "5 — 1440 Minuten",
-    "warningRange": "5 — 120 Sekunden",
-    "timeoutInvalid": "Sitzungs-Timeout muss zwischen 5 und 1440 Minuten liegen.",
-    "warningInvalid": "Warnungs-Countdown muss zwischen 5 und 120 Sekunden liegen.",
-    "save": "Sitzungseinstellungen speichern",
-    "saved": "Sitzungseinstellungen gespeichert.",
-    "saveFailed": "Sitzungseinstellungen konnten nicht gespeichert werden."
+    "warningRange": "5 — 120 Sekunden"
   },
   "backup": {
-    "title": "System-Backup & Wiederherstellung",
-    "description": "Exportieren Sie die gesamte laufende Konfiguration — alle Datenbanktabellen, Zertifikate, coreX/policy-agent-Konfigurationen, Sicherheitslisten, WAF-Regelsätze, GeoIP-Datenbanken und die Snapshot-Historie — in ein herunterladbares Archiv. Die Wiederherstellung ersetzt den aktuellen Systemzustand und lädt coreX neu.",
+    "title": "Vollsicherung",
+    "description": "Das gesamte System in einer Datei: Einstellungen, Zertifikate, Sicherheitslisten, WAF-Regeln, GeoIP-Datenbanken und Snapshots.",
     "export": {
       "title": "Export",
-      "exportSecrets": "Secrets exportieren (Zertifikate, DNS-Zugangsdaten, MaxMind-Schlüssel, Benutzerkonten)",
-      "exportMetrics": "Metriken & Logs exportieren (coreX-Metriken, WAF-Ereignisse, Audit-Log)",
-      "passwordLabel": "Archivpasswort (optional — verschlüsselt mit AES)",
-      "passwordPlaceholder": "Leer lassen für keine Verschlüsselung",
+      "exportSecrets": "Geheimnisse einschließen",
+      "exportMetrics": "Metriken und Logs einschließen",
+      "passwordLabel": "Archivpasswort (optional)",
       "button": "System exportieren",
       "exporting": "Wird exportiert...",
       "success": "Export erfolgreich heruntergeladen.",
-      "failed": "Export fehlgeschlagen."
+      "help": "Laden Sie ein Archiv dieses Systems herunter.",
+      "exportSecretsHelp": "DNS-Zugangsdaten, MaxMind-Schlüssel, HA-Passwörter, Benutzerkonten und Konfigurations-Snapshots. Zertifikate und ihre privaten Schlüssel sind immer enthalten.",
+      "exportMetricsHelp": "Metriken, WAF-Ereignisse und das Audit-Log. Sie können das Archiv deutlich vergrößern.",
+      "passwordHelp": "Verschlüsselt das Archiv mit AES. Ohne das Passwort kann es nicht wiederhergestellt werden."
     },
     "restore": {
       "title": "Wiederherstellung",
       "fileLabel": "Archivdatei (.zip)",
-      "chooseFile": "Datei auswählen",
       "passwordLabel": "Archivpasswort (falls geschützt)",
       "passwordPlaceholder": "Leer lassen, falls nicht verschlüsselt",
       "selectFile": "Bitte wählen Sie eine Archivdatei aus.",
       "button": "System wiederherstellen",
-      "restoring": "Wird wiederhergestellt...",
       "complete": "Wiederherstellung abgeschlossen: {{tables}} Tabellen, {{files}} Dateien wiederhergestellt. {{applied}}",
       "configApplied": "Konfiguration angewendet und coreX neu geladen.",
       "configNotApplied": "Konfiguration nicht angewendet.",
-      "failed": "Wiederherstellung fehlgeschlagen.",
-      "confirmTitle": "Systemwiederherstellung bestätigen",
-      "confirmWarning": "Dadurch wird die <strong>GESAMTE</strong> aktuelle Konfiguration, alle Zertifikate, WAF-Regeln und Einstellungen durch den Inhalt des Archivs ersetzt. Dies kann nicht rückgängig gemacht werden. Die Konfiguration wird angewendet und coreX wird automatisch neu geladen.",
-      "typeConfirm": "Geben Sie RESTORE zur Bestätigung ein",
-      "confirmPlaceholder": "RESTORE",
-      "restoreNow": "Jetzt wiederherstellen"
+      "confirmWarning": "Dies ersetzt die gesamte Konfiguration, alle Zertifikate, WAF-Regeln und Einstellungen durch den Inhalt des Archivs und wendet die Konfiguration an. Dies kann nicht rückgängig gemacht werden.",
+      "typeConfirm": "Geben Sie zur Bestätigung {{word}} ein",
+      "restoreNow": "Jetzt wiederherstellen",
+      "help": "Ersetzen Sie dieses System durch den Inhalt eines Archivs."
     }
   },
   "ssllabs": {
-    "title": "SSL Labs Scan Retention",
-    "description": "Maximum number of completed SSL Labs scans to keep per host. Older completed scans are automatically deleted when a new scan finishes.",
-    "maxScansLabel": "Max Scans Per Host",
-    "maxScansRange": "1 — 100",
-    "invalid": "Max scans per host must be between 1 and 100.",
-    "save": "Save SSL Labs Settings",
-    "saved": "SSL Labs settings saved.",
-    "saveFailed": "Failed to save SSL Labs settings."
+    "title": "Aufbewahrung der SSL-Labs-Scans",
+    "description": "So viele abgeschlossene SSL-Labs-Scans werden pro Host höchstens aufbewahrt. Ältere werden automatisch gelöscht, wenn ein neuer Scan fertig ist.",
+    "maxScansLabel": "Max. Scans pro Host",
+    "maxScansRange": "1 — 100"
   },
   "passwordPolicy": {
     "title": "Passwortrichtlinie",
     "description": "Konfigurieren Sie die Anforderungen an die Passwortkomplexität und den Rotationszeitraum. Benutzer mit einem abgelaufenen Passwort müssen dieses bei der nächsten Anmeldung ändern, bevor sie auf das System zugreifen können.",
     "minLengthLabel": "Mindestlänge",
     "minLengthRange": "8 — 128",
-    "requireUppercase": "Großbuchstabe erforderlich",
-    "requireLowercase": "Kleinbuchstabe erforderlich",
-    "requireDigit": "Ziffer erforderlich",
-    "requireSymbol": "Symbol erforderlich",
     "rotationLabel": "Rotationszeitraum (Monate)",
-    "rotationRange": "0 — 24 (0 = deaktiviert)",
     "rotationHint": "Benutzer müssen ihr Passwort nach dieser Anzahl von Monaten ändern. Auf 0 setzen, um die Rotation zu deaktivieren.",
-    "invalidMinLength": "Die Mindestlänge muss zwischen 8 und 128 liegen.",
-    "invalidRotation": "Der Rotationszeitraum muss zwischen 0 und 24 Monaten liegen.",
-    "save": "Passwortrichtlinie speichern",
-    "saved": "Passwortrichtlinie gespeichert.",
-    "saveFailed": "Speichern der Passwortrichtlinie fehlgeschlagen."
+    "mustContain": "Ein Passwort muss enthalten",
+    "uppercase": "Großbuchstabe",
+    "lowercase": "Kleinbuchstabe",
+    "digit": "Ziffer",
+    "symbol": "Sonderzeichen"
   },
   "terraform": {
     "title": "Terraform exportieren",
     "description": "Exportieren Sie die gesamte coreX-Konfiguration als strukturiertes, modulbasiertes Terraform-Projekt — ein Ausgangspunkt für den Aufbau von Terraform-Konfigurationen für die Produktion aus Ihrer aktuellen Umgebung.",
     "includeSecrets": "Geheimnisse einschließen (Passwörter, Schlüssel, Zertifikate)",
     "includeSecretsHint": "Wenn deaktiviert, werden Geheimnisse als Variablen-Platzhalter exportiert, die Sie ausfüllen müssen.",
+    "includeCerts": "Zertifikate einschließen",
+    "includeCertsHint": "Fügt die echten PEM-Dateien von Zertifikaten und Schlüsseln direkt ein. Ohne Haken werden Platzhalter-Zertifikate erzeugt.",
+    "includeUsersIdentities": "Benutzer und Identitäten einschließen",
+    "includeUsersIdentitiesHint": "Fügt Benutzerpasswörter und Geheimnisse der MCP-Identitäten direkt ein. Andere Geheimnisse werden zu Variablen-Platzhaltern.",
+    "includeSystemSecrets": "Systemgeheimnisse einschließen",
+    "includeSystemSecretsHint": "Fügt MaxMind-Schlüssel, CAPTCHA-Geheimnisse, DNS-Zugangsdaten, Auth-Geheimnisse der MCP-Server und HA-Passwörter direkt ein. Andere Geheimnisse werden zu Variablen-Platzhaltern.",
     "button": "Terraform exportieren",
     "exporting": "Wird generiert...",
     "success": "Terraform-Konfiguration erfolgreich heruntergeladen.",
-    "failed": "Export fehlgeschlagen."
+    "secrets": "Geheimnisse",
+    "secretsHelp": "Was Sie weglassen, wird zu einer Variable oder einem Platzhalter, den Sie selbst ausfüllen."
+  },
+  "services": {
+    "description": "Dienste im Internet, die coreX für Abfragen und Tests nutzt."
+  },
+  "signIn": {
+    "title": "Anmelderegeln",
+    "description": "Diese Regeln gelten für alle Benutzer."
   }
 }

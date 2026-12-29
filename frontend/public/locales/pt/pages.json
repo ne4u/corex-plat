@@ -654,33 +654,23 @@
   },
   "snapshots": {
     "title": "Snapshots de Configuração",
-    "createSnapshot": "Criar Snapshot",
     "tableHeaders": {
-      "id": "ID",
       "comment": "Comentário",
       "createdAt": "Criado Em",
-      "actions": "Ações",
       "createdBy": "Por"
-    },
-    "modal": {
-      "createTitle": "Criar Snapshot",
-      "editTitle": "Editar Snapshot",
-      "comment": "Comentário",
-      "commentPlaceholder": "Descreva este snapshot..."
     },
     "revert": "Reverter",
     "review": "Revisar",
     "noSnapshots": "Nenhum snapshot ainda.",
     "confirmRevert": "Reverter para este snapshot? Isso substituirá a configuração atual.",
-    "confirmDelete": "Excluir este snapshot?",
     "revertedSuccessfully": "Snapshot revertido com sucesso.",
-    "snapshotDeleted": "Snapshot excluído.",
     "revertStarted": "Reversão iniciada...",
     "revertFailed": "Falha na reversão",
     "modalTitle": "Snapshot {{date}}",
     "noDiff": "Nenhum diff registrado",
     "revertToThis": "Reverter para este snapshot",
-    "snapshotPruned": "Snapshot file no longer available (pruned)"
+    "snapshotPruned": "O arquivo do snapshot não está mais disponível (removido na limpeza)",
+    "description": "Um snapshot é criado sempre que a configuração é aplicada. Veja o que mudou ou volte a um anterior."
   },
   "users": {
     "title": "Usuários",
@@ -688,33 +678,45 @@
     "tableHeaders": {
       "username": "Usuário",
       "role": "Papel",
-      "createdAt": "Criado Em",
-      "actions": "Ações",
-      "email": "Email",
-      "organization": "Organization",
-      "lastLogin": "Último Login"
+      "email": "E-mail",
+      "lastLogin": "Último Login",
+      "twoFactor": "Login em duas etapas"
     },
     "modal": {
       "editTitle": "Editar Usuário",
       "addTitle": "Adicionar Usuário",
       "username": "Usuário",
       "password": "Senha",
-      "newPassword": "Nova Senha (deixe em branco para manter)",
-      "passwordPlaceholder": "Deixe em branco para manter a existente",
+      "newPassword": "Nova senha",
       "passwordRequired": "A senha é obrigatória para novos usuários",
       "role": "Papel",
-      "roleAdmin": "Administrador",
-      "roleUser": "Usuário",
-      "firstName": "First Name",
-      "lastName": "Last Name",
-      "email": "Email",
-      "organization": "Organization",
-      "fieldRequired": "{{field}} is required."
+      "firstName": "Nome",
+      "lastName": "Sobrenome",
+      "email": "E-mail",
+      "organization": "Organização",
+      "fieldRequired": "{{field}} é obrigatório.",
+      "keepPassword": "Deixe em branco para manter a atual.",
+      "ownRole": "Você não pode alterar o seu próprio papel."
     },
     "confirmDelete": "Excluir usuário \"{{username}}\"?",
-    "userDeleted": "Usuário excluído.",
-    "userSaved": "Usuário salvo.",
-    "noUsers": "Nenhum usuário ainda."
+    "description": "Todos que podem entrar aqui e o que podem fazer.",
+    "you": "Você",
+    "ownTwoFactor": "Configure no seu perfil",
+    "adminTwoFactor": "Os administradores deveriam usar",
+    "roles": {
+      "admin": {
+        "label": "Administrador",
+        "help": "Pode fazer tudo, inclusive usuários e configurações do sistema."
+      },
+      "operator": {
+        "label": "Operador",
+        "help": "Pode alterar a configuração, mas não usuários nem configurações do sistema."
+      },
+      "viewer": {
+        "label": "Visualizador",
+        "help": "Pode ver tudo o que não é reservado aos administradores, mas não alterar nada."
+      }
+    }
   },
   "customResponsePages": {
     "title": "Páginas de Resposta Personalizadas",
@@ -722,29 +724,29 @@
     "tableHeaders": {
       "code": "Código",
       "contentType": "Content-Type",
-      "description": "Descrição",
-      "actions": "Ações",
-      "listener": "Listener",
-      "length": "Length"
+      "listeners": "Listeners",
+      "usedBy": "Usada por"
     },
     "modal": {
       "editTitle": "Editar Página de Resposta",
       "addTitle": "Adicionar Página de Resposta",
       "code": "Código de Status HTTP",
       "contentType": "Content-Type",
-      "description": "Descrição",
-      "body": "Corpo (HTML)",
       "bodyPlaceholder": "<html><body><h1>Acesso Negado</h1></body></html>",
-      "listenersNoneAll": "Listeners (nenhum = todos)",
-      "htmlContent": "Conteúdo HTML",
-      "all": "Todos"
+      "codeHelp": "A página é exibida para respostas com este código.",
+      "codeInvalid": "Informe um código de status de 200 a 599.",
+      "contentTypeMissing": "Informe um tipo de conteúdo.",
+      "listenersMissing": "Escolha pelo menos um listener.",
+      "contentMissing": "Informe o conteúdo.",
+      "listenersHelp": "Se várias páginas tiverem o mesmo código, o listener mostra a mais antiga.",
+      "noListeners": "Nenhum listener ainda.",
+      "content": "Conteúdo"
     },
-    "confirmDelete": "Excluir esta página de resposta?",
+    "confirmDelete": "Excluir a página de resposta {{name}}?",
     "noPages": "Nenhuma página de resposta personalizada ainda.",
     "templateVars": {
       "title": "Usando variáveis de modelo",
-      "description": "O conteúdo das páginas de resposta personalizadas suporta marcadores {{placeholder}}. O coreX os substitui por valores de requisição em tempo real quando a página é servida. Por exemplo, adicionar {{requestId}} a uma página de bloqueio WAF ou outra permite correlacionar o evento com o log coreX completo.",
-      "common": "Variáveis comuns:",
+      "description": "Clique em um nome para inseri-lo. Quando a página é exibida, ele é substituído pelo valor da requisição. Com {{requestId}}, por exemplo, um visitante pode informar qual requisição foi bloqueada, e você a encontra no log.",
       "vars": {
         "requestId": "ID de requisição único",
         "wafUniqueId": "ID único de evento WAF (alias de request_id)",
@@ -769,127 +771,26 @@
     },
     "actions": {
       "preview": "Pré-visualização"
-    }
+    },
+    "description": "O que os visitantes veem quando uma requisição é bloqueada ou falha, em vez da página padrão do proxy.",
+    "stillUsed": "Ainda usada por: {{names}}. Escolha outra página lá primeiro.",
+    "replaced": "Nunca exibida: {{name}} é mais antiga e abrange os mesmos listeners.",
+    "previewNote": "Exibida com valores de exemplo."
   },
   "globalOptions": {
     "title": "Opções Globais",
     "tabs": {
-      "features": "Sinalizadores de recursos",
-      "advanced": "Opções avançadas do coreX",
+      "features": "Recursos",
+      "advanced": "Opções avançadas",
       "ciphers": "Suítes de criptografia",
-      "customPages": "Páginas Personalizadas",
-      "performance": "Desempenho e limites"
-    },
-    "saveSettings": "Salvar Configurações",
-    "settingsSaved": "Configurações salvas.",
-    "failedToSaveSettings": "Falha ao salvar configurações.",
-    "couldNotLoad": "Não foi possível carregar as opções globais do coreX.",
-    "sections": {
-      "general": "Geral",
-      "compression": "Compressão",
-      "ssl": "SSL/TLS",
-      "performance": "Desempenho",
-      "logging": "Registro",
-      "dns": "DNS",
-      "advanced": "Avançado"
-    },
-    "fields": {
-      "maxconn": "Conexões Máximas",
-      "timeoutConnect": "Tempo Limite de Conexão (ms)",
-      "timeoutClient": "Tempo Limite do Cliente (ms)",
-      "timeoutServer": "Tempo Limite do Servidor (ms)",
-      "timeoutHttpRequest": "Tempo Limite de Requisição HTTP (ms)",
-      "timeoutQueue": "Tempo Limite de Fila (ms)",
-      "timeoutTunnel": "Tempo Limite de Túnel (ms)",
-      "compressionEnabled": "Compressão Ativada",
-      "compressionAlgorithm": "Algoritmo de Compressão",
-      "sslMinVersion": "Versão TLS Mínima",
-      "statsEnabled": "Estatísticas Ativadas",
-      "statsUri": "URI de Estatísticas",
-      "statsAuth": "Autenticação de Estatísticas",
-      "dnsResolvers": "Resolvedores DNS",
-      "nbthread": "Número de Threads",
-      "tuneSslLifetime": "Duração da Sessão SSL (segundos)",
-      "tuneBufSize": "Tamanho do Buffer (bytes)",
-      "tuneMaxRewrite": "Buffer Máximo de Reescrita (bytes)",
-      "logFormat": "Formato de Log"
-    },
-    "ja4": {
-      "title": "Impressão Digital TLS JA4",
-      "description": "Calcula impressões digitais de cliente JA4 TLS a partir do ClientHello. Usado por Security Rules que referenciam <code>http.request.ja4</code>. A desativação desativará automaticamente quaisquer regras de segurança que referenciam JA4; a reativação as ligará novamente.",
-      "enable": "Ativar impressão digital JA4",
-      "save": "Salvar Configuração JA4",
-      "enabled": "Impressão digital JA4 ativada.",
-      "disabled": "Impressão digital JA4 desativada.",
-      "failedToSave": "Falha ao salvar configuração JA4."
-    },
-    "reqFp": {
-      "title": "Impressão Digital de Requisição HTTP",
-      "description": "Calcula uma impressão digital de requisição HTTP de 15 campos armazenada em <code>$xngin_req_fp</code>. Disponível para formatos de log personalizados e cabeçalhos via <code>$xngin_req_fp</code>.",
-      "enable": "Ativar impressão digital de requisição",
-      "save": "Salvar Configuração de Impressão Digital de Requisição",
-      "enabled": "Impressão digital de requisição ativada.",
-      "disabled": "Impressão digital de requisição desativada.",
-      "failedToSave": "Falha ao salvar configuração de impressão digital de requisição.",
-      "parseBody": {
-        "enable": "Analisar corpos de requisição para parâmetros de impressão digital",
-        "description": "Quando ativado, corpos de requisição form-urlencoded e JSON são analisados para extrair chaves, tipos e comprimentos de parâmetros para os campos param da impressão digital. Se nenhum outro recurso já inspeciona corpos de requisição, isso também habilita a captura de corpos para o agente de política. Quando o API Armor está habilitado em um listener, ele analisa corpos automaticamente e esta configuração não tem efeito adicional. Corpos maiores que o tamanho máximo de inspeção configurado são rejeitados com HTTP 413 (se a aplicação estiver habilitada) ou ignoram a análise do corpo; parâmetros de query-string ainda são incluídos na impressão digital e a requisição prossegue normalmente.",
-        "save": "Salvar Configuração de Análise de Corpo",
-        "enabled": "Análise de corpo ativada.",
-        "disabled": "Análise de corpo desativada.",
-        "failedToSave": "Falha ao salvar configuração de análise de corpo."
-      },
-      "maxBodyBytes": {
-        "label": "Tamanho máximo de inspeção do corpo",
-        "description": "Tamanho máximo do corpo da requisição (em bytes) que será analisado para parâmetros de impressão digital. Corpos maiores são rejeitados (se a aplicação estiver habilitada) ou ignoram a análise do corpo. Isso não é um limite geral de tamanho de requisição e não afeta os limites de inspeção do WAF ou do API Armor. O padrão é 1048576 (1 MB); 0 significa ilimitado.",
-        "save": "Salvar Tamanho Máx. do Corpo",
-        "saved": "Tamanho máximo do corpo salvo.",
-        "failedToSave": "Falha ao salvar o tamanho máximo do corpo."
-      },
-      "enforceMaxBody": {
-        "enable": "Aplicar tamanho máximo de inspeção do corpo",
-        "description": "Quando ativado, requisições JSON e form-urlencoded com corpos maiores que o tamanho máximo de inspeção são rejeitadas com HTTP 413. Quando desativado, corpos excessivos ignoram a análise do corpo e a requisição prossegue normalmente. A aplicação fica inativa enquanto a análise do corpo estiver desativada.",
-        "save": "Salvar Configuração de Aplicação",
-        "enabled": "Aplicação ativada — corpos muito grandes são rejeitados com 413.",
-        "disabled": "Aplicação desativada — corpos muito grandes ignoram a análise do corpo.",
-        "failedToSave": "Falha ao salvar a configuração de aplicação."
-      },
-      "requiredByApiArmor": "Requerido por API Armor."
-    },
-    "respTransform": {
-      "title": "Transformações de Resposta",
-      "description": "Ativa a reescrita, injeção e mascaramento/desmascaramento bidirecional do corpo de resposta dentro do policy agent. Quando ativado, as regras de transformação tornam-se configuráveis por backend na página Response Transforms. O modo mask usa Valkey (tokenize) ou AES-256-GCM (encrypt) para proteção de dados sensíveis.",
-      "enable": "Ativar módulo de transformações de resposta",
-      "save": "Salvar Configuração de Transformações de Resposta",
-      "enabled": "Módulo de Transformações de Resposta ativado.",
-      "disabled": "Módulo de Transformações de Resposta desativado.",
-      "failedToSave": "Falha ao salvar configuração de transformações de resposta."
-    },
-    "apiArmor": {
-      "title": "API Armor",
-      "description": "Ativa proteção de API e GraphQL: análise de consulta GraphQL, validação de esquema JSON, validação de autenticação JWT/API-key e perfilagem comportamental multidimensional. Quando ativado, o buffer condicional de corpo é ativado em listeners com API Armor ativado, e req_fp v2 analisa corpos de requisição (mesclando parâmetros de corpo na impressão digital). Configure por listener através da opção API Armor do listener. Configurações completas disponíveis na página API Armor.",
-      "enable": "Ativar módulo API Armor",
-      "save": "Salvar Configuração API Armor",
-      "enabled": "API Armor ativado.",
-      "disabled": "API Armor desativado.",
-      "failedToSave": "Falha ao salvar configuração API Armor."
-    },
-    "serverTimingMetrics": {
-      "title": "Métricas de Server-Timing",
-      "description": "Adiciona métricas de tempo de conexão, resposta e total (em milissegundos) ao cabeçalho de resposta Server-Timing em todas as respostas. Visível nas ferramentas de desenvolvedor do navegador e via Resource Timing API. Quando a confiança do beacon do Page Protect também está ativada, o cxid e as métricas de tempo são combinados em um único cabeçalho Server-Timing nas respostas HTML.",
-      "enable": "Ativar métricas de Server-Timing",
-      "save": "Salvar",
-      "enabledMsg": "Métricas de Server-Timing ativadas.",
-      "disabledMsg": "Métricas de Server-Timing desativadas.",
-      "saveFailed": "Falha ao salvar a configuração de métricas de Server-Timing."
+      "performance": "Desempenho e limites",
+      "client": "Identificação de clientes",
+      "pages": "Páginas de resposta"
     },
     "performance": {
       "title": "Desempenho e limites",
       "description": "Ajuste do Angie para toda a implantação: tempos limite, novas tentativas, buffers e sockets. Os valores padrão são seguros; altere um valor apenas se tiver medido um problema. As alterações salvas entram em vigor depois que você aplicar a configuração.",
       "saved": "Salvo. Aplique a configuração para ativar as alterações.",
-      "saveFailed": "Falha ao salvar as configurações.",
-      "loadFailed": "Não foi possível carregar as configurações de desempenho.",
-      "save": "Salvar",
       "resetToDefaults": "Restaurar padrões",
       "noDefault": "Não definido",
       "defaultHint": "Padrão: {{value}}.",
@@ -950,13 +851,13 @@
         "omitted": "Esta diretiva está omitida no momento (salva em branco). Informe um valor ou use Restaurar padrões para recuperá-la."
       },
       "tooltips": {
-        "proxyConnectTimeout": "Tempo que o Angie espera para abrir uma conexão com o backend. O padrão é 5s.",
-        "proxyReadTimeout": "Tempo que o Angie espera entre duas leituras sucessivas do backend. O padrão é 60s.",
-        "proxySendTimeout": "Tempo que o Angie espera entre duas escritas sucessivas no backend. O padrão é 60s.",
-        "clientHeaderTimeout": "Tempo que o Angie espera o cliente enviar o cabeçalho completo da requisição. O padrão é 10s.",
-        "clientBodyTimeout": "Tempo que o Angie espera entre leituras sucessivas do corpo da requisição do cliente. O padrão é 30s.",
-        "sendTimeout": "Tempo que o Angie espera entre escritas sucessivas da resposta para o cliente. O padrão é 60s.",
-        "keepaliveRequests": "Número máximo de requisições atendidas em uma conexão keepalive do cliente antes de fechá-la. O padrão é 1000.",
+        "proxyConnectTimeout": "Tempo que o Angie espera para abrir uma conexão com o backend.",
+        "proxyReadTimeout": "Tempo que o Angie espera entre duas leituras sucessivas do backend.",
+        "proxySendTimeout": "Tempo que o Angie espera entre duas escritas sucessivas no backend.",
+        "clientHeaderTimeout": "Tempo que o Angie espera o cliente enviar o cabeçalho completo da requisição.",
+        "clientBodyTimeout": "Tempo que o Angie espera entre leituras sucessivas do corpo da requisição do cliente.",
+        "sendTimeout": "Tempo que o Angie espera entre escritas sucessivas da resposta para o cliente.",
+        "keepaliveRequests": "Número máximo de requisições atendidas em uma conexão keepalive do cliente antes de fechá-la.",
         "largeClientHeaderBuffers": "Quantidade e tamanho dos buffers para cabeçalhos grandes de requisição do cliente, por exemplo 4 16k.",
         "proxyBuffers": "Quantidade e tamanho dos buffers usados para ler a resposta do backend, por exemplo 8 16k."
       },
@@ -970,6 +871,99 @@
         "bufferCount": "Os buffers de resposta precisam de pelo menos 2 buffers.",
         "buffersTooSmall": "Os buffers de resposta são pequenos demais: (quantidade - 1) x tamanho deve ser pelo menos {{min}}. Adicione buffers ou aumente o tamanho.",
         "busyRange": "O tamanho dos buffers ocupados deve ficar entre {{min}} e {{max}} com essas configurações de buffer."
+      },
+      "sectionHelp": {
+        "upstream": "Quanto tempo o proxy espera pelos seus servidores.",
+        "retries": "Quando uma requisição vai para outro servidor.",
+        "clientLimits": "Quanto tempo o proxy espera pelos visitantes e quanto aceita deles.",
+        "buffers": "Quanto de uma resposta fica na memória ou no disco.",
+        "sockets": "Como o proxy usa a máquina em que é executado."
+      }
+    },
+    "description": "Configurações que valem para todos os listeners e backends.",
+    "adminOnly": "Somente administradores podem abrir “{{name}}”.",
+    "advanced": {
+      "description": "Diretivas para o bloco http do Angie, para o que não tem configuração própria. A configuração é verificada antes de ser aplicada."
+    },
+    "features": {
+      "description": "Ative o que precisar. Cada chave é salva na hora. O que ela muda no proxy passa a valer quando você aplicar a configuração.",
+      "setUp": "Configurar",
+      "groups": {
+        "protection": "Proteção",
+        "delivery": "Entrega",
+        "ai": "Agentes de IA",
+        "diagnostics": "Diagnóstico"
+      },
+      "apiArmor": {
+        "title": "API Armor",
+        "description": "Protege APIs e GraphQL: verifica consultas, esquemas JSON e chaves de API e aprende como cada endpoint costuma ser usado. Você escolhe os listeners.",
+        "needsFingerprint": "Precisa do fingerprint de requisições. Ative-o primeiro:"
+      },
+      "crowdsec": {
+        "title": "CrowdSec",
+        "description": "Usa os banimentos e os dados de reputação do CrowdSec nas regras de segurança e na pontuação de risco."
+      },
+      "respTransform": {
+        "title": "Response Transforms",
+        "description": "Altera as respostas na saída: oculta dados pessoais, substitui ou insere um texto. O Page Protect precisa dele para adicionar seu script às páginas."
+      },
+      "mcpGateway": {
+        "title": "MCP Gateway",
+        "description": "Um único ponto pelo qual os agentes de IA chegam aos servidores MCP, com identidades, políticas e guardrails."
+      },
+      "agentGovernance": {
+        "title": "Agent Governance",
+        "description": "Uma só identidade e um só conjunto de regras para agentes de IA, em APIs e ferramentas MCP, com aprovações e orçamentos.",
+        "confirmOn": "Ativar o Agent Governance? O gateway MCP passa a aplicá-lo imediatamente. Os listeners e backends escolhidos nas configurações dele seguem quando você aplicar a configuração.",
+        "confirmOff": "Desativar o Agent Governance? O gateway MCP deixa de verificar os agentes imediatamente."
+      },
+      "serverTiming": {
+        "title": "Cabeçalho Server-Timing",
+        "description": "Adiciona a cada resposta os tempos de conexão, de resposta e total. As ferramentas de desenvolvedor do navegador os mostram."
+      }
+    },
+    "client": {
+      "description": "Como o coreX descobre quem é um visitante: o endereço real e o que o software dele revela.",
+      "trusted": {
+        "title": "Proxies confiáveis",
+        "help": "CDNs e proxies na frente do coreX. Só eles são levados em conta quando repassam o endereço ou o protocolo de um visitante.",
+        "lists": "Listas de rede",
+        "noLists": "Ainda não há listas de rede. Crie primeiro uma com os endereços da sua CDN:",
+        "missing": "ausente",
+        "none": "Nada está selecionado. Em backends que restauram o IP do cliente, qualquer um pode alegar qualquer endereço. Os cabeçalhos PROXY protocol e X-Forwarded-Proto só são aceitos de redes privadas."
+      },
+      "fingerprints": {
+        "title": "Fingerprints",
+        "help": "Reconhecem o software pela forma como se conecta, para regras de segurança e pontuação de risco. Cada um custa um pouco de tempo por conexão ou requisição. As regras que usam um são desativadas e ativadas junto com ele.",
+        "ja4": {
+          "label": "JA4 – TLS",
+          "help": "Como o cliente estabelece a criptografia."
+        },
+        "ja4h": {
+          "label": "JA4H – requisição HTTP",
+          "help": "Método, versão, cabeçalhos e cookies de cada requisição."
+        },
+        "ja4t": {
+          "label": "JA4T – TCP",
+          "help": "Como o sistema operacional do cliente abre uma conexão. Somente no Linux, e vazio atrás de outro proxy."
+        },
+        "h2fp": {
+          "label": "HTTP/2 e HTTP/3",
+          "help": "Configurações do protocolo e ordem dos cabeçalhos. Necessário para as regras de risco que comparam essa ordem com o nome do navegador."
+        }
+      },
+      "request": {
+        "title": "Fingerprint da requisição",
+        "help": "Um valor por requisição na variável $xngin_req_fp, para formatos de log e cabeçalhos.",
+        "enable": "Gerar fingerprint das requisições",
+        "enableHelp": "Combina 15 propriedades de uma requisição em um único valor. O API Armor e o Risk Scoring precisam dele.",
+        "usedByApiArmor": "O API Armor está ativo e precisa disto.",
+        "parseBody": "Incluir o corpo",
+        "parseBodyHelp": "Usa também os nomes, tipos e comprimentos dos parâmetros em corpos de formulário e JSON. O API Armor já faz isso nos seus listeners.",
+        "maxBody": "Maior corpo a ler (bytes)",
+        "maxBodyHelp": "Padrão: 1048576 (1 MB). 0 significa sem limite. Isso não limita o que o WAF ou o API Armor verificam.",
+        "enforce": "Rejeitar corpos maiores",
+        "enforceHelp": "Responde com erro 413 a requisições de formulário e JSON maiores. Caso contrário, elas passam, e apenas o corpo fica fora do fingerprint."
       }
     }
   },
@@ -2239,35 +2233,54 @@
   "ciphers": {
     "title": "Conjuntos de Criptografia",
     "addCipherSuite": "Adicionar Conjunto de Criptografia",
-    "loading": "Carregando...",
     "tableHeaders": {
       "name": "Nome",
       "baseline": "Linha de Base",
       "minTls": "TLS Mínimo",
       "quantumSafe": "Seguro Quântico",
-      "hsts": "HSTS"
+      "usedBy": "Usado por"
     },
     "modal": {
       "editTitle": "Editar Conjunto de Criptografia",
       "addTitle": "Adicionar Conjunto de Criptografia",
       "name": "Nome",
       "baseline": "Linha de Base",
-      "baselineModern": "Moderno",
-      "baselineFips": "FIPS",
-      "baselineFedramp": "FedRAMP",
-      "baselinePci": "PCI",
-      "baselineCustom": "Personalizado",
       "minTls": "TLS Mínimo",
-      "hstsMaxAge": "Idade Máxima HSTS",
       "ciphers": "Criptografias",
       "ciphersHint": "Entradas de cipher-list OpenSSL separadas por dois-pontos para TLS ≤ 1.2. Suites TLS 1.3 e nomes IANA/GnuTLS TLS_* não são configuráveis nesta compilação e são rejeitados.",
       "ciphersInvalid": "Use a sintaxe de cipher-list OpenSSL para TLS 1.2 ou inferior, separada por dois-pontos. Nomes TLS_*/IANA/GnuTLS, espaços, entradas vazias, aspas, ponto e vírgula e chaves não são aceitos.",
-      "saveFailed": "Falha ao salvar o cipher suite.",
       "quantumSafe": "Seguro Quântico",
-      "hsts": "HSTS",
-      "includeSubdomains": "Incluir Subdomínios",
-      "preload": "Pré-carregamento",
-      "save": "Salvar"
+      "nameMissing": "Informe um nome.",
+      "oldTls": "TLS 1.0 e 1.1 são obsoletos e inseguros. Só dispositivos muito antigos precisam deles.",
+      "minTlsHelp": "Clientes que só suportam versões anteriores não conseguem se conectar.",
+      "quantumSafeHelp": "Protege o tráfego gravado contra futuros computadores quânticos. Clientes sem suporte usam a troca de chaves usual."
+    },
+    "description": "A criptografia que um listener oferece. Você escolhe o conjunto nas configurações do listener.",
+    "confirmDelete": "Excluir o conjunto de criptografia “{{name}}”?",
+    "confirmDeleteUsed": "Excluir o conjunto de criptografia “{{name}}”? Estes listeners passarão a usar as cifras padrão: {{listeners}}",
+    "empty": "Nenhum conjunto de criptografia ainda. Os listeners usam as cifras padrão.",
+    "unused": "Não usado",
+    "baselines": {
+      "modern": {
+        "label": "Moderno",
+        "help": "Para navegadores e dispositivos atuais."
+      },
+      "fips": {
+        "label": "FIPS",
+        "help": "AES-GCM para listeners com certificados RSA."
+      },
+      "fedramp": {
+        "label": "FedRAMP",
+        "help": "Apenas AES-GCM com forward secrecy."
+      },
+      "pci": {
+        "label": "PCI",
+        "help": "AES-GCM, incluindo duas cifras mais antigas sem forward secrecy."
+      },
+      "custom": {
+        "label": "Personalizado",
+        "help": "Sua própria lista."
+      }
     }
   },
   "fastcgi": {
@@ -2433,8 +2446,8 @@
     "keyHints": {
       "src": "Visitantes da mesma rede, como um escritório, costumam compartilhar um endereço.",
       "asn": "Um contador por operadora de rede. Precisa do banco de dados ASN.",
-      "ja4": "Um contador para todos os clientes com a mesma impressão digital TLS. Precisa do JA4 em Feature Flags.",
-      "ja4t": "Um contador para todos os clientes com a mesma impressão digital TCP. Precisa do JA4T em Feature Flags e não funciona atrás de um proxy L4.",
+      "ja4": "Um contador para todos os clientes com a mesma impressão digital TLS. Precisa do JA4 em Opções Globais.",
+      "ja4t": "Um contador para todos os clientes com a mesma impressão digital TCP. Precisa do JA4T em Opções Globais e não funciona atrás de um proxy L4.",
       "login": "Um contador por usuário. Precisa de um login em Lógica de negócio.",
       "principal": "Um contador por agente verificado pela governança de agentes.",
       "api_key": "Um contador por chave de API verificada pelo API Armor.",
@@ -3393,14 +3406,58 @@
   "system": {
     "title": "Sistema",
     "tabs": {
-      "settings": "Configurações",
-      "users": "Usuários",
-      "features": "Recursos",
+      "users": "Usuários e login",
+      "hostDefense": "Host Defense",
+      "ha": "Alta Disponibilidade",
+      "ai": "IA",
+      "services": "Serviços externos",
+      "backup": "Backup e restauração",
+      "diagnostics": "Diagnóstico"
+    },
+    "ai": {
+      "description": "Conecte provedores de IA para o assistente do aplicativo e a análise de scripts do Page Protect. As chaves são armazenadas criptografadas.",
+      "chatEnabled": "Ativar o chat de IA",
+      "chatEnabledHelp": "Mostra o assistente a todos os usuários. Visualizadores recebem ferramentas somente de leitura; operadores e administradores precisam confirmar cada alteração.",
+      "allowUserKeys": "Permitir chaves pessoais",
+      "allowUserKeysHelp": "Os usuários podem adicionar no perfil sua própria chave OpenAI, Anthropic ou Gemini, que substitui a chave da organização.",
+      "chatCredential": "Chave da organização para o chat",
+      "analysisCredential": "Chave para análise de scripts",
+      "firstEnabled": "Primeira chave ativa",
+      "mcpNote": "O assistente age por meio do servidor MCP integrado do coreX, com as permissões do usuário conectado. Defina COREX_MCP_TOKEN no serviço de API para que ele alcance o servidor MCP.",
+      "orgKeys": "Chaves da organização",
+      "addKey": "Adicionar chave",
+      "editKey": "Editar chave",
+      "noKeys": "Nenhuma chave da organização configurada.",
+      "provider": "Provedor",
+      "label": "Rótulo",
+      "key": "Chave de API",
+      "keepKey": "Deixe em branco para manter a chave atual",
+      "model": "Modelo padrão",
+      "providerDefault": "padrão do provedor",
+      "baseUrl": "URL base",
+      "baseUrlHelp": "Endpoint compatível com OpenAI, incluindo implantações do Azure OpenAI (…/openai/deployments/<name>).",
+      "lastUsed": "Último uso",
+      "testTitle": "Teste da chave",
+      "confirmDelete": "Excluir a chave “{{name}}”? As configurações de chat e análise que a usam são limpas.",
+      "chatTitle": "Assistente",
+      "analysisTitle": "Revisões",
+      "analysisHelp": "O Page Protect usa esta chave para revisar scripts e políticas.",
+      "noUsableKey": "O assistente está ativado, mas não há nenhuma chave ativa que ele possa usar.",
+      "keyMissing": "Informe a chave de API.",
+      "baseUrlMissing": "Informe a URL base.",
+      "labelHelp": "Diferencia várias chaves de um mesmo provedor.",
+      "modelHelp": "Deixe em branco para usar o padrão do provedor.",
+      "enabled": "Ativa",
+      "enabledHelp": "Uma chave inativa continua armazenada, mas não é usada."
+    },
+    "description": "Usuários, serviços conectados, backups e a saúde da própria plataforma.",
+    "views": {
       "snapshots": "Snapshots",
-      "tables": "Tabelas Stick",
+      "archive": "Backup completo",
+      "terraform": "Terraform",
       "policyAgent": "Agente de políticas",
-      "valkey": "Valkey",
-      "ha": "Alta Disponibilidade"
+      "tables": "Tabelas de estado",
+      "valkey": "Valkey"
     }
   },
   "mcpGateway": {
@@ -4044,46 +4101,6 @@
       }
     }
   },
-  "featureFlags": {
-    "mcpGateway": {
-      "title": "Gateway MCP",
-      "description": "Ative ou desative a UI de gestão do MCP Gateway. Quando ativada, a página MCP Gateway aparece no menu de navegação para configurar federação de servidores, identidades, políticas, regras DLP, guardrails e habilidades.",
-      "enable": "Ativar gateway MCP",
-      "save": "Salvar",
-      "enabledMsg": "Gateway MCP ativado.",
-      "disabledMsg": "Gateway MCP desativado.",
-      "saveFailed": "Falha ao salvar configuração MCP."
-    },
-    "restoreClientIp": {
-      "title": "Restaurar IP do cliente — Fontes Proxy/CDN confiáveis",
-      "description": "Quando um pool de backend tem Restore Client IP ativado, a restauração é aplicada apenas a conexões destes IP/CIDR de borda CDN/proxy confiáveis. Deixe vazio para aplicar incondicionalmente (não recomendado — um cliente direto poderia falsificar o cabeçalho). Múltiplas listas são combinadas com OR. As mesmas listas decidem de quem são aceitos os headers PROXY protocol e X-Forwarded-Proto. Para esses dois, vazio significa apenas redes privadas.",
-      "trustedNetworkLists": "Listas de redes confiáveis",
-      "noNetworkLists": "Sem listas de rede. Crie uma em Security Lists.",
-      "noTrustedWarning": "Nenhuma lista confiável selecionada: qualquer cliente pode fornecer o cabeçalho e influenciar regras baseadas em IP de origem. Crie listas de rede dos seus ranges de borda CDN/proxy e selecione-as.",
-      "save": "Salvar",
-      "savedMsg": "Listas confiáveis salvas.",
-      "clearedMsg": "Listas confiáveis limpas — restauração sem restrição.",
-      "saveFailed": "Falha ao salvar listas confiáveis."
-    },
-    "crowdsec": {
-      "title": "CrowdSec",
-      "description": "Ative ou desative a interface de integração do CrowdSec. Quando ativada, a página CrowdSec aparece no menu de navegação para conectar uma LAPI/CTI externa e usar sinais crowdsec.* em Regras de segurança e Pontuação de risco. Aplique a configuração após alterar este sinalizador.",
-      "enable": "Ativar CrowdSec",
-      "save": "Salvar",
-      "enabledMsg": "Recurso CrowdSec ativado.",
-      "disabledMsg": "Recurso CrowdSec desativado.",
-      "saveFailed": "Falha ao salvar a configuração do recurso CrowdSec."
-    },
-    "agentGovernance": {
-      "title": "Governança de agentes",
-      "description": "Uma identidade de agente (Web Bot Auth, PAT ou OIDC) e uma política para APIs HTTP e ferramentas MCP: scopes por endpoint e por ferramenta, cadeias de delegação, aprovação humana para ações destrutivas e orçamentos de tokens/custo. Ativar também inicia a aplicação no gateway MCP e nos listeners e backends HTTP escolhidos nas configurações de Governança de agentes.",
-      "enable": "Ativar governança de agentes",
-      "save": "Salvar governança de agentes",
-      "enabledMsg": "Governança de agentes ativada.",
-      "disabledMsg": "Governança de agentes desativada.",
-      "saveFailed": "Falha ao salvar a governança de agentes."
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -4147,98 +4164,66 @@
   },
   "systemTables": {
     "title": "Tabelas de estado do edge",
-    "description": "Ver e gerir tabelas de estado do edge (contadores de limite de taxa, confiança beacon, afinidade de sessão). Tabelas grandes são paginadas e mantidas em cache no servidor.",
+    "description": "Contadores e banimentos que o proxy e o agente de políticas mantêm na memória, como limites de taxa e confiança do beacon. Abra uma tabela para encontrar ou limpar uma entrada.",
     "tableName": "Tabela",
     "type": "Tipo",
     "size": "Tamanho",
     "used": "Entradas",
     "key": "Chave",
     "use": "Uso",
-    "exp": "Expira",
-    "actions": "Ações",
     "searchPlaceholder": "Buscar por chave...",
-    "clearSearch": "Limpar busca",
-    "page": "página",
-    "autoRefresh": "Auto-atualizar",
     "clearAll": "Limpar tudo",
     "clearEntry": "Limpar entrada",
     "confirmClearEntry": "Limpar a entrada \"{{key}}\" da tabela {{name}}?",
     "confirmClearAll": "Remover todas as entradas da tabela \"{{name}}\"? Isso não pode ser desfeito.",
-    "entryCleared": "Entrada limpa.",
     "tableCleared": "Tabela limpa.",
-    "clearFailed": "Falha ao limpar a entrada.",
     "noEntries": "Nenhuma entrada nesta tabela.",
     "noTables": "Nenhuma tabela de estado encontrada. Angie ou o policy agent pode não estar em execução.",
-    "showing": "Mostrando {{from}}-{{to}} de {{total}}",
-    "pageOf": "Página {{page}} de {{total}}",
     "expiresAt": "Expira às"
   },
   "systemValkey": {
     "title": "Inspetor Valkey",
-    "description": "Navegue pelas chaves Valkey (compatível com Redis) agrupadas por prefixo de namespace. Veja o tipo, TTL, tamanho e pré-visualização do valor. Administradores podem excluir uma única chave.",
+    "description": "O armazenamento compartilhado pelas partes da plataforma. As chaves são agrupadas pelo começo do nome. Abra um grupo para ver ou excluir uma chave.",
     "namespace": "Namespace",
     "keys": "Chaves",
     "sample": "Exemplo",
-    "key": "Chave",
     "type": "Tipo",
-    "ttl": "TTL",
     "expiresAt": "Expira às",
     "persistent": "persistente",
     "missing": "ausente",
     "size": "Tamanho",
     "preview": "Pré-visualização",
-    "searchPlaceholder": "Buscar por chave...",
-    "clearSearch": "Limpar busca",
-    "page": "página",
-    "autoRefresh": "Auto-atualizar",
     "deleteKey": "Excluir chave",
     "confirmDeleteKey": "Excluir a chave \"{{key}}\"? Isso não pode ser desfeito.",
-    "keyDeleted": "Chave excluída.",
-    "deleteFailed": "Falha ao excluir a chave.",
     "noKeys": "Nenhuma chave neste namespace.",
     "noNamespaces": "Nenhum namespace encontrado. Valkey pode não estar em execução ou indisponível.",
-    "showing": "Mostrando {{from}}-{{to}} de {{total}}",
-    "pageOf": "Página {{page}} de {{total}}",
-    "serverInfo": "Info do servidor",
     "version": "Versão",
-    "role": "Papel",
-    "uptime": "Tempo ativo",
     "connectedClients": "Clientes",
     "usedMemory": "Memória usada",
     "peakMemory": "Memória pico",
     "memoryLimit": "Limite de memória",
     "noMemoryLimit": "nenhum",
     "totalKeys": "Chaves totais",
-    "databases": "Bancos de dados",
-    "unavailable": "Valkey não está disponível.",
-    "actions": "Ações"
+    "unavailable": "Valkey não está disponível."
   },
   "systemHa": {
     "title": "Alta Disponibilidade",
     "disabled": "HA não está habilitado.",
     "disabledHint": "Defina HA_ENABLED=true no seu .env e reimplante com o override HA.",
-    "autoRefresh": "Auto-atualizar",
     "apply": "Aplicar Config",
+    "applying": "Aplicando…",
     "applySuccess": "Configuração aplicada a todas as instâncias.",
     "applyFailed": "Aplicação de configuração falhou em uma ou mais instâncias.",
-    "configSaved": "Configuração HA salva.",
-    "haproxyInstances": "Instâncias Angie",
-    "valkeyNodes": "Nós Valkey",
-    "agentInstances": "Instâncias do policy-agent",
-    "noInstances": "Nenhuma instância Angie configurada.",
-    "noValkeyNodes": "Nenhum nó Valkey encontrado.",
-    "noAgentInstances": "Nenhuma instância policy-agent encontrada.",
     "connections": "Conexões",
     "configEditor": "Configuração",
     "topology": "Topologia",
-    "peerPort": "Porta Peer",
     "haproxyReplicas": "Réplicas Angie",
     "valkeyReplicas": "Réplicas Valkey",
     "agentReplicas": "Réplicas do policy-agent",
-    "sentinelEnabled": "Habilitar Valkey Sentinel",
+    "sentinelEnabled": "Conectar pelo Sentinel",
     "sentinelService": "Nome do Serviço Sentinel",
     "sentinelHosts": "Hosts Sentinel",
-    "instanceEditor": "Instâncias Angie (receiver API)",
+    "instanceEditor": "Nós Angie",
     "keepalived": "Keepalived",
     "vip": "IP Virtual (VIP)",
     "interface": "Interface",
@@ -4246,12 +4231,51 @@
     "priority": "Prioridade",
     "advertInt": "Intervalo de Anúncio (s)",
     "authPassword": "Senha de Auth",
+    "instancePassword": "Senha de {{name}}",
+    "passwordKeep": "Deixe em branco para manter a senha salva",
+    "passwordRemove": "Remover senha",
+    "passwordRemoved": "Será removida ao salvar",
+    "passwordKeepAction": "Manter senha",
     "peerAddresses": "Endereços Peer",
     "trackScript": "Script de Rastreamento",
-    "preempt": "Preempt",
-    "swarmMode": "Modo Swarm",
+    "preempt": "Retomar o endereço",
     "swarmVip": "Swarm VIP",
-    "swarmModeHint": "Keepalived não é usado no modo Swarm — a malha ingress do Swarm fornece VIP e failover."
+    "swarmModeHint": "Keepalived não é usado no modo Swarm — a malha ingress do Swarm fornece VIP e failover.",
+    "description": "Vários nós que substituem uns aos outros: como está cada um e qual assume.",
+    "node": "Nó",
+    "kind": "Tipo",
+    "kinds": {
+      "edge": "Angie",
+      "agent": "Agente de políticas",
+      "valkey": "Valkey"
+    },
+    "noNodes": "Nenhum nó encontrado.",
+    "configHelp": "As alterações salvas chegam aos nós quando você escolhe “{{apply}}”.",
+    "instancesHelp": "Os nós que recebem a configuração, com o endereço da API receptora de cada um.",
+    "url": "Endereço",
+    "user": "Usuário",
+    "addInstance": "Adicionar nó",
+    "removeInstance": "Remover o nó {{name}}",
+    "keepalivedHelp": "Move um endereço IP virtual para outro nó quando um falha.",
+    "vipHelp": "O endereço ao qual os visitantes se conectam.",
+    "interfaceHelp": "A interface de rede que carrega o endereço virtual.",
+    "priorityHelp": "O nó com o número mais alto detém o endereço.",
+    "vridHelp": "O mesmo em todos os nós e diferente de outros grupos na rede.",
+    "advertIntHelp": "Com que frequência os nós se comunicam. O mesmo em todos os nós.",
+    "peerAddressesHelp": "Os outros nós. Necessário apenas onde o multicast não funciona.",
+    "trackScriptHelp": "O nó cede o endereço quando este script falha.",
+    "preemptHelp": "Um nó com prioridade mais alta retoma o endereço depois de se recuperar (preempt).",
+    "sentinel": "Valkey Sentinel",
+    "sentinelHelp": "Monitora os nós Valkey e nomeia um novo primário quando o atual falha.",
+    "sentinelEnabledHelp": "O coreX pergunta ao Sentinel qual nó Valkey é o primário.",
+    "sentinelHostsHelp": "Host e porta de cada Sentinel.",
+    "deployment": "Implantação",
+    "deploymentHelp": "Apenas descreve a sua implantação. Quantos contêineres são executados é definido no Compose, Swarm ou Helm.",
+    "topologies": {
+      "single": "Um nó",
+      "single-host": "Vários nós em um host",
+      "multi-host": "Vários hosts"
+    }
   },
   "multiValue": {
     "loading": "A carregar…",
@@ -4335,7 +4359,7 @@
       "turnOn": "Ativar",
       "open": "Abrir Host Defense",
       "waiting": "A alteração tem efeito quando aplicar a configuração.",
-      "counting": "O Host Defense está no modo Monitor: os pacotes são apenas contados, não descartados. Redes bloqueadas no kernel: {{n}}.",
+      "counting": "O Host Defense está no modo “Monitorar”: os pacotes são apenas contados, não descartados. Redes bloqueadas no kernel: {{n}}.",
       "dropping": "Redes bloqueadas no kernel: {{n}}.",
       "skipped": "Deixadas de fora por falta de espaço ou por serem demasiado amplas: {{n}}.",
       "problems": {
@@ -4350,7 +4374,7 @@
         "noLog": "Os pacotes descartados não aparecem em nenhum registo. O Host Defense mostra apenas quantos foram.",
         "bansOnly": "Só os bloqueios são descartados. As decisões de captcha ficam para as suas regras de segurança."
       },
-      "monitorFirst": "O Host Defense está no modo Monitor, por isso para já os pacotes são apenas contados. Mude para Enforce quando os números parecerem certos.",
+      "monitorFirst": "O Host Defense está no modo “Monitorar”, por isso para já os pacotes são apenas contados. Mude para “Aplicar” quando os números parecerem certos.",
       "allow": "Nunca descartar estes endereços",
       "allowHint": "Um endereço IP ou uma rede por linha. Adicione os endereços a partir dos quais gere este host. A lista também os protege de tudo o resto que o XDP descarta."
     },
@@ -4446,8 +4470,7 @@
   },
   "systemPolicyAgent": {
     "title": "Agente de políticas",
-    "description": "Estatísticas de depuração ao vivo do agente de políticas XNAP — carga do bundle, tabelas de ban/rate, verificações ativas e contadores de protocolo. Detalhes das chaves de ban e rate-limit em Stick Tables (agent:*).",
-    "autoRefresh": "Atualização automática",
+    "description": "O agente de políticas decide quais requisições o proxy deixa passar. Veja o que ele carregou e como está funcionando.",
     "unavailable": "A API de depuração do agente de políticas está inacessível",
     "online": "Online",
     "overview": "Visão geral",
@@ -4458,7 +4481,7 @@
     "banIps": "IPs banidos",
     "banJa4s": "JA4s banidos",
     "banKeys": "Chaves de ban",
-    "bootId": "Boot ID",
+    "bootId": "ID de inicialização",
     "xnapStats": "Listener XNAP",
     "xnapPending": "Estatísticas XNAP ainda não anexadas (o agente ainda está iniciando).",
     "connsOpen": "Conexões abertas",
@@ -4483,15 +4506,123 @@
     "activeChecks": "Verificações ativas",
     "checksTotal": "Total",
     "checksUp": "Up",
-    "checksDown": "Down",
+    "checksDown": "Fora do ar",
     "server": "Servidor",
     "status": "Status",
     "failStreak": "Sequência de falhas",
     "lastError": "Último erro",
     "up": "up",
-    "down": "down",
+    "down": "fora do ar",
     "sharedState": "Estado compartilhado",
-    "tablesHint": "Inspecione entradas individuais de ban, rate-limit e beacon-trust em Sistema → Stick Tables (agent:bans, agent:rate_limits, agent:beacon_trust)."
+    "reloadsOk": "Recarregamentos",
+    "reloadErrors": "Erros de recarregamento",
+    "runningSha": "Pacote em uso",
+    "pendingBadSha": "Pacote rejeitado",
+    "reloadFailedHint": "Falha ao carregar um pacote. O agente ainda usa o anterior.",
+    "events": "Log de eventos",
+    "eventsWritten": "Gravados",
+    "eventsDropped": "Descartados (fila cheia)",
+    "eventsWriteErrors": "Erros de gravação",
+    "eventsDisabled": "O log de eventos está desativado.",
+    "responseTaps": "Varreduras do corpo das respostas",
+    "tapSinks": "Taps verificados",
+    "tapEnded": "Concluídos",
+    "tapAborted": "Interrompidos",
+    "tapTruncated": "Truncados",
+    "tapUnsupported": "Codificação não suportada",
+    "tapDecodeErrors": "Erros de decodificação",
+    "tapPiiScanned": "Corpos verificados para PII",
+    "tapLeakHits": "Vazamentos detectados (taps)",
+    "heldLeakHits": "Vazamentos detectados (retidos)",
+    "heldLeakDenies": "Bloqueios por vazamento",
+    "xdp": {
+      "title": "Defesa do host com XDP",
+      "description": "Descarta no kernel IPs banidos, listas CIDR e fingerprints JA4T maliciosos antes que cheguem ao Angie. Roda no sidecar opcional xdp-guard; o policy-agent mantém os mapas dele sincronizados.",
+      "ready": "Pronto",
+      "notReady": "Não está pronto",
+      "disabled": "Desativado",
+      "preflight": "Requisitos",
+      "realipNote": "Um backend restaura o IP do cliente a partir de um cabeçalho, por isso os banimentos de IP não são espelhados no XDP (a origem dos pacotes é a CDN/LB, não o cliente). As entradas JA4T e CIDR continuam valendo.",
+      "interfaces": "Interfaces",
+      "iface": "Interface",
+      "attachMode": "Anexação",
+      "native": "nativo",
+      "generic": "genérico",
+      "unknown": "desconhecido",
+      "mirroredIps": "IPs espelhados",
+      "mirroredJa4t": "JA4T espelhados",
+      "mirroredCidrs": "CIDRs espelhados",
+      "skippedRows": "Linhas de lista ignoradas",
+      "queueOverflow": "Estouro da fila",
+      "writeErrors": "Erros de gravação nos mapas",
+      "reconciles": "Reconciliações",
+      "occupancy": "Ocupação dos mapas",
+      "drops": "Pacotes por decisão",
+      "reason": "Motivo",
+      "packets": "Pacotes",
+      "bytes": "Bytes",
+      "map": "Mapa",
+      "used": "Usado",
+      "lastError": "Último erro",
+      "enable": "Ativar a defesa do host com XDP",
+      "ipMode": "Modo IP / CIDR",
+      "ja4tMode": "Modo JA4T",
+      "modeOff": "Desligado",
+      "modeMonitor": "Monitorar (apenas contar)",
+      "modeEnforce": "Aplicar (descartar)",
+      "ports": "Portas TCP/UDP protegidas",
+      "portsHint": "As portas dos listeners são selecionadas automaticamente. A porta 22 nunca é protegida.",
+      "portsEmpty": "Nenhuma porta de listener ainda. Crie um listener primeiro.",
+      "portsRequired": "Selecione pelo menos uma porta de listener.",
+      "portNotOnListener": "não está em um listener",
+      "maxTtl": "TTL máximo das entradas (segundos)",
+      "sampleRate": "Log amostrado de descartes (1 em N, 0 = desligado)",
+      "mirrorRate": "Espelhar bloqueios de limite de taxa",
+      "cidrLists": "Listas CIDR",
+      "ja4tLists": "Listas JA4T",
+      "allowCidrs": "Nunca descartar estes endereços",
+      "allowCidrsHint": "Um endereço IP ou CIDR por linha. Adicione os endereços de onde você administra este host antes de mudar para Aplicar. Passa a valer quando você aplicar a configuração.",
+      "listsEmptyNetwork": "Nenhuma lista de rede ainda. Crie uma em Listas de Segurança.",
+      "listsEmptyJa4": "Nenhuma lista JA4 ainda. Crie uma em Listas de Segurança e adicione fingerprints JA4T.",
+      "listMissing": "ausente",
+      "ja4tCount": "{{count}} JA4T",
+      "restart": "Reiniciar o xdp-guard",
+      "restarted": "xdp-guard reiniciado",
+      "tooltips": {
+        "enable": "Ativa o descarte no kernel para IPs banidos, listas CIDR selecionadas e fingerprints JA4T. Deixe desativado até que os requisitos sejam atendidos.",
+        "ipMode": "Como o XDP trata IPs banidos e entradas de listas CIDR. Desligado os ignora, Monitorar conta as correspondências, Aplicar descarta os pacotes. Aplicar exige que os requisitos sejam atendidos.",
+        "ja4tMode": "Como o XDP trata fingerprints TCP JA4T vindos de banimentos, limites de taxa e listas JA4 selecionadas. O JA4T funciona só no Linux e fica vazio atrás de um proxy L4. Comece em Monitorar: um valor JA4T descreve uma pilha TCP, não um programa específico.",
+        "maxTtl": "Tempo máximo que um banimento ou entrada de lista espelhada fica nos mapas do kernel. O intervalo permitido é de 60 segundos a 7 dias.",
+        "sampleRate": "Registra 1 a cada N pacotes descartados. 0 desliga o log amostrado. O máximo é 100000.",
+        "mirrorRate": "Quando um limite de taxa é atingido, instala também no XDP um banimento correspondente de IP ou JA4T, para que os pacotes seguintes sejam descartados antes de chegar ao Angie.",
+        "cidrLists": "Listas de rede cujas entradas de IP e CIDR são enviadas aos mapas de bloqueio do kernel. Linhas amplas demais ou arriscadas de descartar na borda são ignoradas.",
+        "allowCidrs": "O XDP sempre deixa passar pacotes destas redes, mesmo que estejam banidas ou em uma lista de bloqueio. O policy-agent ainda verifica as requisições delas. Elas se somam às faixas privadas e a XDP_GUARD_ALLOW_CIDRS, que o próprio xdp-guard libera.",
+        "ja4tLists": "Listas JA4 que contêm fingerprints JA4T. Esses valores de TCP SYN são enviados aos mapas de bloqueio do kernel. Crie a lista em Listas de Segurança e adicione entradas JA4T.",
+        "mirrorCrowdsec": "Envia aos mapas de bloqueio do kernel os banimentos que o CrowdSec conhece, depois das listas CIDR e enquanto houver espaço. Eles seguem o modo IP / CIDR. Nenhuma regra consegue liberar um endereço descartado; adicione exceções em “Nunca descartar estes endereços”."
+      },
+      "mirrorCrowdsec": "Descartar endereços banidos pelo CrowdSec",
+      "mirroredCrowdsec": "Destes, somente do CrowdSec",
+      "preflightHelp": "Precisam ser atendidos antes que pacotes possam ser descartados.",
+      "general": "Geral",
+      "generalHelp": "Se o kernel filtra, e em quais portas.",
+      "addresses": "Endereços",
+      "addressesHelp": "Descarta pacotes de endereços banidos e de listas.",
+      "fingerprints": "Fingerprints JA4T",
+      "fingerprintsHelp": "Descarta conexões pela forma como um cliente as abre.",
+      "limits": "Entradas e logs",
+      "limitsHelp": "O que mais entra no kernel, quanto tempo fica lá e o que é registrado.",
+      "counters": "Atividade",
+      "countersHelp": "O que está carregado no kernel e o que aconteceu com os pacotes."
+    },
+    "overviewHelp": "O processo em execução agora.",
+    "bundleHelp": "As regras em vigor, como foram aplicadas pela última vez.",
+    "blocked": "Banimentos e limites",
+    "blockedHelp": "O que está bloqueado ou sendo contado no momento.",
+    "showTables": "Mostrar as entradas",
+    "activeChecksHelp": "Como os servidores dos seus backends respondem.",
+    "xnapHelp": "A conexão entre o proxy e o agente de políticas.",
+    "responseTapsHelp": "Respostas verificadas na saída em busca de dados pessoais e vazamentos.",
+    "eventsHelp": "Eventos de segurança a caminho do log."
   },
   "agentGovernance": {
     "approvals": {

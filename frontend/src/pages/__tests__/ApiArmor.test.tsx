@@ -126,7 +126,7 @@ describe('page', () => {
   test('asks for fingerprinting only if it is known to be off', async () => {
     vi.mocked(settings.get).mockImplementation(() => answer({ value: 'false' }))
     const { unmount } = show()
-    expect(await screen.findByRole('link', { name: 'Global Options' })).toHaveAttribute('href', '/global-options')
+    expect(await screen.findByRole('link', { name: 'Global Options' })).toHaveAttribute('href', '/global-options?tab=client')
     unmount()
     vi.mocked(settings.get).mockRejectedValue(new Error('forbidden'))
     show()

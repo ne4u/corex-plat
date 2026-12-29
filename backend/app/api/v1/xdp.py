@@ -1,4 +1,4 @@
-"""XDP host defense: settings, readiness and live status (System → Policy Agent)."""
+"""XDP host defense: settings, readiness and live status (System → Host Defense)."""
 
 from __future__ import annotations
 

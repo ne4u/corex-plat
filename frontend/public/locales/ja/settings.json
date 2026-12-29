@@ -1,29 +1,26 @@
 {
-  "title": "システム設定",
   "geoip": {
     "title": "MaxMind GeoIP",
-    "description": "ライセンスキーは、24時間ごとにGeoLite2 Country、City、ASNデータベースをダウンロードするために使用されます。Cityデータベースにより、セキュリティルールとアクセスログで地域/郵便番号/タイムゾーン/緯度経度の検索が可能になります。GeoIP検索はAngieのngx_http_geoip2_moduleとポリシーエージェントのネイティブMMDBリーダーを使用し、ホットリロードに対応します。",
+    "description": "MaxMind のライセンスキーがあると、coreX は GeoLite2 の国、都市、ASN データベースを 24 時間ごとにダウンロードします。セキュリティルールとログは、訪問者の接続元の判定にこれを使用します。",
     "licenseKey": "ライセンスキー",
-    "licenseKeyPlaceholder": "pH3xK7mZq9Va2N_yB4wC8rLfS1uD6gJ_eR0vQnIz",
-    "saveLicenseKey": "ライセンスキーを保存",
     "downloadNow": "今すぐダウンロード",
     "downloading": "ダウンロード中...",
-    "saved": "ライセンスキーが保存されました。",
-    "saveFailed": "ライセンスキーの保存に失敗しました。",
-    "couldNotLoad": "設定を読み込めませんでした",
-    "lastUpdated": "最終更新:",
-    "never": "なし",
+    "lastUpdated": "最終ダウンロード",
     "missing": "未設定",
-    "dbSuffix": "DB",
-    "downloaded": "{{count}}個のデータベースをダウンロードしました。",
+    "downloaded": "データベースをダウンロードしました。",
     "downloadFailed": "ダウンロードに失敗しました: {{errors}}",
-    "downloadTriggerFailed": "ダウンロードのトリガーに失敗しました。"
+    "licenseKeyHelp": "ダウンロードを停止するには空欄にします。",
+    "saveFirst": "先に新しいキーを保存してください。",
+    "databases": {
+      "Country": "国データベース",
+      "City": "都市データベース",
+      "ASN": "ネットワーク（ASN）データベース"
+    }
   },
   "snapshots": {
-    "title": "設定スナップショット",
+    "title": "保持",
     "description": "保持する設定スナップショットの最大数です。古いスナップショットは自動的に削除されます。",
-    "saved": "最大スナップショット数が保存されました。",
-    "saveFailed": "最大スナップショット数の保存に失敗しました。"
+    "max": "保持するスナップショット数"
   },
   "session": {
     "title": "セッション管理",
@@ -31,83 +28,81 @@
     "timeoutLabel": "セッションタイムアウト（分）",
     "warningLabel": "警告カウントダウン（秒）",
     "timeoutRange": "5 — 1440 分",
-    "warningRange": "5 — 120 秒",
-    "timeoutInvalid": "セッションタイムアウトは5〜1440分の間でなければなりません。",
-    "warningInvalid": "警告カウントダウンは5〜120秒の間でなければなりません。",
-    "save": "セッション設定を保存",
-    "saved": "セッション設定が保存されました。",
-    "saveFailed": "セッション設定の保存に失敗しました。"
+    "warningRange": "5 — 120 秒"
   },
   "backup": {
-    "title": "システムバックアップ & 復元",
-    "description": "実行中の完全設定 — すべてのデータベーステーブル、証明書、coreX/policy-agent設定、セキュリティリスト、WAFルールセット、GeoIPデータベース、設定スナップショット履歴 — をダウンロード可能なアーカイブとしてエクスポートします。復元は現在のシステム状態を置き換え、coreXをリロードします。",
+    "title": "完全バックアップ",
+    "description": "設定、証明書、セキュリティリスト、WAF ルール、GeoIP データベース、スナップショットなど、システム全体を 1 つのファイルにまとめます。",
     "export": {
       "title": "エクスポート",
-      "exportSecrets": "シークレットをエクスポート（証明書、DNS認証情報、MaxMindキー、ユーザーアカウント）",
-      "exportMetrics": "メトリクス & ログをエクスポート（coreXメトリクス、WAFイベント、監査ログ）",
-      "passwordLabel": "アーカイブパスワード（任意 — AESで暗号化）",
-      "passwordPlaceholder": "暗号化しない場合は空欄のままにしてください",
+      "exportSecrets": "シークレットを含める",
+      "exportMetrics": "メトリクスとログを含める",
+      "passwordLabel": "アーカイブのパスワード（任意）",
       "button": "システムをエクスポート",
       "exporting": "エクスポート中...",
       "success": "エクスポートが正常にダウンロードされました。",
-      "failed": "エクスポートに失敗しました。"
+      "help": "このシステムのアーカイブをダウンロードします。",
+      "exportSecretsHelp": "DNS 認証情報、MaxMind キー、HA パスワード、ユーザーアカウント、設定スナップショットです。証明書とその秘密鍵は常に含まれます。",
+      "exportMetricsHelp": "メトリクス、WAF イベント、監査ログです。アーカイブが大幅に大きくなることがあります。",
+      "passwordHelp": "アーカイブを AES で暗号化します。パスワードがないと復元できません。"
     },
     "restore": {
       "title": "復元",
       "fileLabel": "アーカイブファイル（.zip）",
-      "chooseFile": "ファイルを選択",
       "passwordLabel": "アーカイブパスワード（保護されている場合）",
       "passwordPlaceholder": "暗号化されていない場合は空欄のままにしてください",
       "selectFile": "アーカイブファイルを選択してください。",
       "button": "システムを復元",
-      "restoring": "復元中...",
       "complete": "復元完了: {{tables}}テーブル、{{files}}ファイルが復元されました。{{applied}}",
       "configApplied": "設定が適用され、coreXがリロードされました。",
       "configNotApplied": "設定は適用されませんでした。",
-      "failed": "復元に失敗しました。",
-      "confirmTitle": "システム復元の確認",
-      "confirmWarning": "これにより、現在のすべての設定、証明書、WAFルール、設定がアーカイブの内容で置き換えられます。この操作は取り消せません。設定が適用され、coreXが自動的にリロードされます。",
-      "typeConfirm": "確認するにはRESTOREと入力",
-      "confirmPlaceholder": "RESTORE",
-      "restoreNow": "今すぐ復元"
+      "confirmWarning": "すべての構成、証明書、WAF ルール、設定がアーカイブの内容に置き換えられ、設定が適用されます。この操作は元に戻せません。",
+      "typeConfirm": "確認のため {{word}} と入力してください",
+      "restoreNow": "今すぐ復元",
+      "help": "このシステムをアーカイブの内容に置き換えます。"
     }
   },
   "ssllabs": {
-    "title": "SSL Labs Scan Retention",
-    "description": "Maximum number of completed SSL Labs scans to keep per host. Older completed scans are automatically deleted when a new scan finishes.",
-    "maxScansLabel": "Max Scans Per Host",
-    "maxScansRange": "1 — 100",
-    "invalid": "Max scans per host must be between 1 and 100.",
-    "save": "Save SSL Labs Settings",
-    "saved": "SSL Labs settings saved.",
-    "saveFailed": "Failed to save SSL Labs settings."
+    "title": "SSL Labs スキャンの保持",
+    "description": "ホストごとに保持する完了済み SSL Labs スキャンの最大数。新しいスキャンが完了すると、古いものは自動的に削除されます。",
+    "maxScansLabel": "ホストごとの最大スキャン数",
+    "maxScansRange": "1 — 100"
   },
   "passwordPolicy": {
     "title": "パスワードポリシー",
     "description": "パスワードの複雑性要件とローテーション期間を設定します。パスワードの有効期限が切れたユーザーは、システムにアクセスする前に次回ログイン時にパスワードを変更する必要があります。",
     "minLengthLabel": "最小文字数",
     "minLengthRange": "8 — 128",
-    "requireUppercase": "大文字を必須",
-    "requireLowercase": "小文字を必須",
-    "requireDigit": "数字を必須",
-    "requireSymbol": "記号を必須",
     "rotationLabel": "ローテーション期間（月）",
-    "rotationRange": "0 — 24（0 = 無効）",
     "rotationHint": "ユーザーはこの月数が経過した後にパスワードを変更する必要があります。0に設定するとローテーションを無効にします。",
-    "invalidMinLength": "最小文字数は8〜128の間でなければなりません。",
-    "invalidRotation": "ローテーション期間は0〜24ヶ月の間でなければなりません。",
-    "save": "パスワードポリシーを保存",
-    "saved": "パスワードポリシーを保存しました。",
-    "saveFailed": "パスワードポリシーの保存に失敗しました。"
+    "mustContain": "パスワードに必須の文字",
+    "uppercase": "大文字",
+    "lowercase": "小文字",
+    "digit": "数字",
+    "symbol": "記号"
   },
   "terraform": {
     "title": "Terraformエクスポート",
     "description": "現在の環境から本番環境用のTerraform設定を構築するための出発点として、すべてのcoreX設定を構造化されたモジュールベースのTerraformプロジェクトとしてエクスポートします。",
     "includeSecrets": "シークレットを含める（パスワード、キー、証明書）",
     "includeSecretsHint": "チェックを外すと、シークレットは変数プレースホルダーとしてエクスポートされ、後で入力します。",
+    "includeCerts": "証明書を含める",
+    "includeCertsHint": "実際の証明書と鍵の PEM ファイルを埋め込みます。オフの場合は、プレースホルダーのダミー証明書が生成されます。",
+    "includeUsersIdentities": "ユーザーと ID を含める",
+    "includeUsersIdentitiesHint": "ユーザーのパスワードと MCP ID のシークレットを埋め込みます。その他のシークレットは変数のプレースホルダーになります。",
+    "includeSystemSecrets": "システムシークレットを含める",
+    "includeSystemSecretsHint": "MaxMind キー、CAPTCHA シークレット、DNS 認証情報、MCP サーバーの認証シークレット、HA パスワードを埋め込みます。その他のシークレットは変数のプレースホルダーになります。",
     "button": "Terraformエクスポート",
     "exporting": "生成中...",
     "success": "Terraform設定が正常にダウンロードされました。",
-    "failed": "エクスポートに失敗しました。"
+    "secrets": "シークレット",
+    "secretsHelp": "含めないものは、自分で入力する変数またはプレースホルダーになります。"
+  },
+  "services": {
+    "description": "coreX が照会やテストに使用する、インターネット上のサービスです。"
+  },
+  "signIn": {
+    "title": "サインインのルール",
+    "description": "これらのルールはすべてのユーザーに適用されます。"
   }
 }
