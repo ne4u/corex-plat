@@ -260,6 +260,9 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
                       scope fields)
       waf           — counter of WAF deny events per rate_key
                       (waf_event_threshold/waf_window_seconds)
+      security_rule — counter of requests that a security rule blocks, or
+                      answers with a page and a 4xx status, per rate_key
+      waf_or_security_rule — both in one counter
       response_code — counter of matching-status responses per rate_key
                       (match_status_code, default 404)
     ``duration_seconds`` (``waf_block_duration`` for waf) > 0 goes on refusing

@@ -14,7 +14,7 @@ import useConfirmedDelete from '../hooks/useConfirmedDelete'
 import useLoad from '../hooks/useLoad'
 import { notifyConfigChanged } from '../lib/configStatus'
 import { missesCrowdsec, XdpState } from '../lib/crowdsec'
-import { countsOf, LimitsData, pathOf, RateLimit } from '../lib/rateLimits'
+import { countsOf, LimitsData, onHits, pathOf, RateLimit } from '../lib/rateLimits'
 import { moveRule } from '../lib/securityRules'
 
 /** For the filter: only limits that name no listener. */
@@ -67,7 +67,7 @@ export default function RateLimits() {
   }
 
   const tableOf = (afterWaf: boolean) => {
-    const inTable = (r: RateLimit) => (countsOf(r) === 'waf') === afterWaf
+    const inTable = (r: RateLimit) => onHits(countsOf(r)) === afterWaf
     const rows = shown.filter(inTable)
     return rows.length > 0 && (
       <LimitTable
@@ -126,7 +126,7 @@ export default function RateLimits() {
       )}
       {limits.length > 0 && shown.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">{t('rateLimits.noMatches')}</p>}
 
-      {/* The usual case, no limit that counts WAF hits, needs no title. */}
+      {/* The usual case, no limit that counts hits, needs no title. */}
       {before && after && <TabHeader title={t('rateLimits.phases.before')} />}
       {before}
       {after && <TabHeader title={t('rateLimits.phases.after')} description={t('rateLimits.phases.afterText')} />}

@@ -1617,7 +1617,7 @@
       "customResponse": "I visitatori ricevono una delle Sue pagine di risposta. La richiesta non raggiunge mai l'applicazione.",
       "allow": "Salta le regole sottostanti, i limiti di frequenza e il WAF.",
       "skipRules": "Salta le regole sottostanti. I limiti di frequenza e il WAF controllano comunque la richiesta.",
-      "skipRulesRatelimit": "Salta le regole sottostanti e i limiti di frequenza, tranne quelli che contano i rilevamenti del WAF. Il WAF controlla comunque la richiesta.",
+      "skipRulesRatelimit": "Salta le regole sottostanti e i limiti di frequenza, tranne quelli che contano i rilevamenti del WAF o i blocchi delle regole di sicurezza. Il WAF controlla comunque la richiesta.",
       "skipRulesWaf": "Salta le regole sottostanti e il WAF. I limiti di frequenza controllano comunque la richiesta.",
       "log": "Aggiunge un evento ai log e prosegue con le regole sottostanti.",
       "earlier": "I passaggi precedenti, come API Armor e la logica di business, qui non si possono saltare. Sono già stati eseguiti.",
@@ -2432,14 +2432,16 @@
     "lastsFor": "per {{duration}}",
     "whileOver": "finché il limite è superato",
     "phases": {
-      "before": "Prima del WAF",
-      "after": "Dopo il WAF",
-      "afterText": "Questi limiti contano ciò che il WAF rileva, perciò vengono controllati per ultimi."
+      "before": "Richieste e risposte",
+      "after": "Rilevamenti del WAF e blocchi delle regole di sicurezza",
+      "afterText": "Questi limiti contano ciò che il WAF e le regole di sicurezza fermano. I limiti con “Salta i limiti sottostanti” non fanno eccezione per essi."
     },
     "counted": {
       "requests": "Richieste",
       "responses": "Risposte con {{status}}",
-      "waf": "Rilevamenti del WAF"
+      "waf": "Rilevamenti del WAF",
+      "rules": "Blocchi delle regole di sicurezza",
+      "hits": "Rilevamenti del WAF e blocchi delle regole di sicurezza"
     },
     "problems": {
       "refusesAll": "Il limite è 0, quindi ogni richiesta viene rifiutata.",
@@ -2461,19 +2463,23 @@
       "tarpit": "Le richieste oltre il limite devono attendere 5 secondi e poi vengono rifiutate. Questo rallenta i client che attendono ogni risposta.",
       "tarpitDropped": "Se ne occupa Host Defense: il client non riceve alcuna risposta. Finché dura il blocco, il server scarta tutto ciò che invia alle porte protette. Sulle altre porte, e da indirizzi che non vengono mai scartati, le richieste attendono 5 secondi e poi vengono rifiutate.",
       "log": "Non viene fermato nulla. Ogni richiesta oltre il limite aggiunge un evento ai log.",
-      "allow": "Queste richieste saltano i limiti sottostanti, tranne quelli che contano i rilevamenti del WAF. Il WAF le controlla comunque.",
+      "allow": "Queste richieste saltano i limiti sottostanti, tranne quelli che contano i rilevamenti del WAF o i blocchi delle regole di sicurezza. Il WAF le controlla comunque.",
       "allowOver": "Solo le richieste oltre il limite saltano quelli sottostanti.",
       "allowZero": "Con un limite di 0, lo fanno tutte."
     },
     "counts": {
       "requests": "Richieste",
       "responses": "Risposte con un certo stato",
-      "waf": "Rilevamenti del WAF"
+      "waf": "Rilevamenti del WAF",
+      "rules": "Blocchi delle regole di sicurezza",
+      "hits": "Rilevamenti del WAF e blocchi delle regole di sicurezza"
     },
     "countsHints": {
       "requests": "Conta le richieste man mano che arrivano.",
       "responses": "Conta come risponde l'applicazione, per esempio 404 contro gli scanner o 401 contro chi indovina le password. Queste risposte vengono ancora inviate. Quando sono troppe, l'azione qui sotto si applica alle richieste successive.",
-      "waf": "Conta le richieste che il WAF ferma o che una policy WAF con l'azione “Lascia passare, registra e conta” lascia passare. Quando sono troppe, l'azione qui sotto si applica alle richieste successive."
+      "waf": "Conta le richieste che il WAF ferma o che una policy WAF con l'azione “Lascia passare, registra e conta” lascia passare. Quando sono troppe, l'azione qui sotto si applica alle richieste successive.",
+      "rules": "Conta le richieste che una regola di sicurezza blocca, o a cui risponde con una pagina di risposta e uno stato da 400 a 499. Challenge, reindirizzamenti e regole che registrano soltanto non contano. Quando sono troppe, l'azione qui sotto si applica alle richieste successive, anche a quelle che nessuna regola ferma.",
+      "hits": "Conta insieme i rilevamenti del WAF e i blocchi delle regole di sicurezza. Quando sono troppi, l'azione qui sotto si applica alle richieste successive, anche a quelle innocue."
     },
     "keyGroups": {
       "client": "Da dove arriva",
@@ -2538,7 +2544,9 @@
       "limits": {
         "requests": "Richieste consentite",
         "responses": "Risposte consentite",
-        "waf": "Rilevamenti del WAF consentiti"
+        "waf": "Rilevamenti del WAF consentiti",
+        "rules": "Blocchi delle regole consentiti",
+        "hits": "Rilevamenti e blocchi consentiti"
       },
       "window": "Entro",
       "key": "Contare separatamente per",
@@ -2550,6 +2558,7 @@
       "whileOverHint": "Vuoto: solo finché il limite è superato.",
       "status": "Codice di stato per i visitatori",
       "xdp": "XDP si occupa di questo blocco: finché dura, il server scarta tutto ciò che questo client invia alle porte protette, qualunque sia il listener.",
+      "xdpOff": "Il proxy rifiuta i client bloccati. Host Defense può invece scartarli nel kernel: attivalo, imposta la modalità IP / CIDR su “Applicazione (scarta)” e attiva “Replica i blocchi dei limiti di frequenza”.",
       "allListeners": "Tutti i listener",
       "burst": "Margine per brevi picchi",
       "burstHints": {

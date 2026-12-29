@@ -37,6 +37,15 @@ class TestRateLimitsAPI:
         assert r1["priority"] == 0
         assert r2["priority"] == 1
 
+    @pytest.mark.parametrize("kind", ["security_rule", "waf_or_security_rule"])
+    def test_limits_on_blocks_of_security_rules_reach_the_agent(self, client, db, kind):
+        numbers = {"events": 5, "window_seconds": 120, "burst": 0, "duration_seconds": 900}
+        made = self._create(client, "hits", limit_type=kind, action="tarpit", **numbers)
+        assert made["limit_type"] == kind
+        (sent,) = json.loads(generate_bundle(db))["rate_limits"]
+        assert (sent["limit_type"], sent["action"]) == (kind, "tarpit")
+        assert [sent[k] for k in ("events", "window_secs", "burst", "duration_secs")] == [5, 120, 0, 900]
+
     def test_list_ordered_by_priority(self, client, db):
         self._create(client, "rl1")
         self._create(client, "rl2")

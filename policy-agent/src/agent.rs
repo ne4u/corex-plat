@@ -172,6 +172,22 @@ enum Over {
     Tripped { retry_after_secs: u64 },
 }
 
+/// What stopped a request that a rate limit counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    Waf,
+    Rule,
+}
+
+/// What a limit on hits is called in events.
+fn hit_limit_kind(cfg: &RateLimitCfg) -> &'static str {
+    match cfg.limit_type {
+        LimitType::SecurityRule => "security-rule rate limit",
+        LimitType::WafOrSecurityRule => "waf and security-rule rate limit",
+        _ => "waf-event rate limit",
+    }
+}
+
 /// What becomes of a request that is over a rate limit.
 enum OverLimit {
     Pass,
@@ -1126,6 +1142,21 @@ impl PolicyAgent {
                 // are enough reason if they are over the limit by themselves.
             }
         }
+        self.rate_tripped_here(ns, rule, key, window_secs, events, limit, algorithm)
+    }
+
+    /// By this agent's own events alone.
+    #[allow(clippy::too_many_arguments)]
+    fn rate_tripped_here(
+        &self,
+        ns: crate::modules::ratelimit::Ns,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        events: u64,
+        limit: u64,
+        algorithm: crate::config::RateAlgorithm,
+    ) -> Option<u64> {
         match algorithm {
             crate::config::RateAlgorithm::Sliding => {
                 self.limits.is_tripped_ns(ns, rule, key, window_secs, limit)
@@ -1696,7 +1727,7 @@ impl PolicyAgent {
                     return None;
                 }
                 self.record_waf(req, waf_action_of(&v), &mut v);
-                self.count_waf_deny(req, &rt, listener, None, &RateWho::default());
+                let v = self.count_stopped(req, &rt, listener, Hit::Waf, None, &RateWho::default(), v);
                 return Some(finalize(v));
             }
         }
@@ -2396,7 +2427,9 @@ impl PolicyAgent {
                     record(EvAction::Deny(status), format_args!("{name}"));
                     let mut v = Verdict::deny(status as i32, &format!("policy: rule {name}"));
                     v.vars.push(("rule".into(), name.into()));
-                    return attach_risk(v);
+                    return attach_risk(self.count_stopped(
+                        req, rt, listener, Hit::Rule, armor_data.as_ref(), &rate_who, v,
+                    ));
                 }
                 RuleHit::Redirect(url, code) => {
                     record(EvAction::Redirect, format_args!("rule '{}' redirect to {url}", rule.name));
@@ -2409,13 +2442,20 @@ impl PolicyAgent {
                 }
                 RuleHit::CustomResponse(status, ct, body) => {
                     record(EvAction::Deny(status), format_args!("rule '{}' custom response", rule.name));
-                    return attach_risk(Verdict {
+                    let v = Verdict {
                         action: "deny".into(),
                         status: Some(status as i32),
                         content_type: Some(ct),
                         body: Some(body.into_bytes()),
                         ..Default::default()
-                    });
+                    };
+                    // Others are no refusal, but say a maintenance page.
+                    if !(400..500).contains(&status) {
+                        return attach_risk(v);
+                    }
+                    return attach_risk(self.count_stopped(
+                        req, rt, listener, Hit::Rule, armor_data.as_ref(), &rate_who, v,
+                    ));
                 }
                 RuleHit::Challenge => {
                     // rule.redirect_url backs both redirect+challenge.
@@ -2475,80 +2515,81 @@ impl PolicyAgent {
 
         // 3. rate limits — sliding-window parity for stick-table
         //    counters. Deny checks run in priority order; `allow`
-        //    exempts from ALL remaining limits (breaks the loop).
+        //    exempts from all remaining limits but those on hits.
         //    Strict Valkey checks stay sequential so earlier exemptions /
         //    bans / blocks do not charge later counters.
-        if !skip_ratelimit {
-            for (cfg, runtime_limit) in rt.raw.rate_limits.iter().zip(&rt.rate_limits) {
-                if !rl_in_scope(cfg, listener, req) {
+        let mut exempt = skip_ratelimit;
+        for (cfg, runtime_limit) in rt.raw.rate_limits.iter().zip(&rt.rate_limits) {
+            let on_hits = cfg.limit_type.counts_hits();
+            if (exempt && !on_hits) || !rl_in_scope(cfg, listener, req) {
+                continue;
+            }
+            let key = Self::rate_key(cfg, req, rt, armor_data.as_ref(), &rate_who);
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(gate) = &runtime_limit.advanced_gate {
+                if !gate.eval(req, &ctx, false) {
                     continue;
                 }
-                let key = Self::rate_key(cfg, req, rt, armor_data.as_ref(), &rate_who);
-                if key.is_empty() {
-                    continue;
+            }
+            // Nothing to count if every request is exempt.
+            if !on_hits && cfg.action == "allow" && cfg.events.saturating_add(cfg.burst) == 0 {
+                exempt = true;
+                continue;
+            }
+            // Post-trip ban check (sc_get_gpc0(2) gt 0 parity) — scoped
+            // per rule and skipped for non-enforcing actions.
+            let banned = !matches!(cfg.action.as_str(), "allow" | "log")
+                && self.bans.any_key()
+                && self.bans.is_banned_key(&rate_ban_key(cfg, &key));
+            let over = if banned {
+                Some(Over::Banned)
+            } else {
+                let limit = cfg.events.saturating_add(cfg.burst);
+                match cfg.limit_type {
+                    LimitType::Basic | LimitType::Advanced => match self
+                        .rate_check_decision(
+                            rt,
+                            Ns::Req,
+                            &cfg.name,
+                            &key,
+                            cfg.window_secs,
+                            cfg.events,
+                            limit,
+                            cfg.consistency,
+                            cfg.algorithm,
+                        )
+                        .await
+                    {
+                        RateDecision::Pass => None,
+                        RateDecision::Trip { retry_after_secs } => Some(Over::Tripped { retry_after_secs }),
+                    },
+                    // Counted on http-response.
+                    LimitType::ResponseCode => self
+                        .rate_tripped_after(
+                            rt,
+                            Ns::RespCode,
+                            &cfg.name,
+                            &key,
+                            cfg.window_secs,
+                            cfg.events,
+                            limit,
+                            cfg.consistency,
+                            cfg.algorithm,
+                        )
+                        .await
+                        .map(|retry_after_secs| Over::Tripped { retry_after_secs }),
+                    // Checked after the WAF, by check_hit_rate_limits.
+                    LimitType::Waf | LimitType::SecurityRule | LimitType::WafOrSecurityRule => None,
                 }
-                if let Some(gate) = &runtime_limit.advanced_gate {
-                    if !gate.eval(req, &ctx, false) {
-                        continue;
-                    }
-                }
-                // Nothing to count if every request is exempt.
-                if cfg.action == "allow" && cfg.events.saturating_add(cfg.burst) == 0 {
-                    break;
-                }
-                // Post-trip ban check (sc_get_gpc0(2) gt 0 parity) — scoped
-                // per rule and skipped for non-enforcing actions.
-                let banned = !matches!(cfg.action.as_str(), "allow" | "log")
-                    && self.bans.any_key()
-                    && self.bans.is_banned_key(&rate_ban_key(cfg, &key));
-                let over = if banned {
-                    Some(Over::Banned)
-                } else {
-                    let limit = cfg.events.saturating_add(cfg.burst);
-                    match cfg.limit_type {
-                        LimitType::Basic | LimitType::Advanced => match self
-                            .rate_check_decision(
-                                rt,
-                                Ns::Req,
-                                &cfg.name,
-                                &key,
-                                cfg.window_secs,
-                                cfg.events,
-                                limit,
-                                cfg.consistency,
-                                cfg.algorithm,
-                            )
-                            .await
-                        {
-                            RateDecision::Pass => None,
-                            RateDecision::Trip { retry_after_secs } => Some(Over::Tripped { retry_after_secs }),
-                        },
-                        // Counted on http-response.
-                        LimitType::ResponseCode => self
-                            .rate_tripped_after(
-                                rt,
-                                Ns::RespCode,
-                                &cfg.name,
-                                &key,
-                                cfg.window_secs,
-                                cfg.events,
-                                limit,
-                                cfg.consistency,
-                                cfg.algorithm,
-                            )
-                            .await
-                            .map(|retry_after_secs| Over::Tripped { retry_after_secs }),
-                        // Checked after the WAF, by check_waf_rate_limits.
-                        LimitType::Waf => None,
-                    }
-                };
-                let Some(over) = over else { continue };
-                match self.over_limit(rt, req, listener, cfg, &key, over, no_log).await {
-                    OverLimit::Pass => {}
-                    OverLimit::Exempt => break,
-                    OverLimit::Challenge(v) => return attach_risk(*v),
-                    OverLimit::Deny(v) => return *v,
-                }
+            };
+            let Some(over) = over else { continue };
+            match self.over_limit(rt, req, listener, cfg, &key, over, no_log).await {
+                OverLimit::Pass => {}
+                OverLimit::Exempt => exempt = true,
+                OverLimit::Challenge(v) => return attach_risk(*v),
+                OverLimit::Deny(v) => return *v,
             }
         }
 
@@ -2580,17 +2621,18 @@ impl PolicyAgent {
                 let stopped = v.action != "allow";
                 // Not for who solved the challenge: the limit would refuse
                 // what the challenge just let through.
-                if stopped || *rt.waf.on_match(req) == OnMatch::Log {
-                    self.count_waf_deny(req, rt, listener, armor_data.as_ref(), &rate_who);
-                }
                 if stopped {
-                    return attach_risk(v);
+                    return attach_risk(self.count_stopped(
+                        req, rt, listener, Hit::Waf, armor_data.as_ref(), &rate_who, v,
+                    ));
+                }
+                if *rt.waf.on_match(req) == OnMatch::Log {
+                    self.count_hit(req, rt, listener, Hit::Waf, None, armor_data.as_ref(), &rate_who);
                 }
             }
-            // WAF allowed — but a waf-type rate limit may still deny
-            // (its counter only trips on past denies).
+            // WAF allowed — but a rate limit on hits may still deny.
             if let Some(v) = self
-                .check_waf_rate_limits(req, rt, listener, armor_data.as_ref(), &rate_who)
+                .check_hit_rate_limits(req, rt, listener, armor_data.as_ref(), &rate_who, true)
                 .await
             {
                 return attach_risk(v);
@@ -2602,6 +2644,12 @@ impl PolicyAgent {
             apply_claim_headers(&mut out, &claim_headers, &strip_headers);
             debug!("allow: {}", req.get("uri").unwrap_or(""));
             return attach_risk(out);
+        }
+        if let Some(v) = self
+            .check_hit_rate_limits(req, rt, listener, armor_data.as_ref(), &rate_who, false)
+            .await
+        {
+            return attach_risk(v);
         }
 
         // 6. risk scoring → surfaced as a var (risk_score.lua parity).
@@ -2619,37 +2667,82 @@ impl PolicyAgent {
         let own = profile.and_then(|p| rt.raw.waf_profiles.get(&p)?.rate_limit.as_ref());
         own.is_none_or(|l| by_address(&l.key))
             && rt.raw.rate_limits.iter().all(|cfg| {
-                cfg.limit_type != LimitType::Waf || !rl_in_scope(cfg, listener, req) || by_address(&cfg.rate_key)
+                !cfg.limit_type.counts_waf_hits() || !rl_in_scope(cfg, listener, req) || by_address(&cfg.rate_key)
             })
     }
 
-    /// Feed `waf`-type rate-limit and per-profile WafRule-rate counters
-    /// on a WAF deny (sc-inc-gpc0/gpc1 `if coraza.action=deny` parity), and
-    /// on what the `log` action lets through.
-    fn count_waf_deny(
+    /// Counts a request that is stopped with `v`. Nobody answers it if the
+    /// kernel drops the client from now on.
+    #[allow(clippy::too_many_arguments)]
+    fn count_stopped(
         &self,
         req: &Request,
         rt: &RuntimeBundle,
         listener: Option<i64>,
+        hit: Hit,
         armor: Option<&ArmorData>,
         who: &RateWho,
-    ) {
+        v: Verdict,
+    ) -> Verdict {
+        let status = v.status.and_then(|s| u16::try_from(s).ok()).unwrap_or(403);
+        if !self.count_hit(req, rt, listener, hit, Some(status), armor, who) {
+            return v;
+        }
+        Verdict {
+            action: "deny".into(),
+            status: Some(NO_ANSWER),
+            body: None,
+            content_type: None,
+            location: None,
+            ..v
+        }
+    }
+
+    /// Feed the rate limits on hits and the per-profile WafRule rate with a
+    /// request that the WAF or a security rule stops with the status `stopped`,
+    /// or that the WAF lets through with its `log` action. Who gets over a limit
+    /// with a stopped request is blocked right away: it may never send one that
+    /// gets as far as the check of these limits. True if the kernel drops the
+    /// client.
+    #[allow(clippy::too_many_arguments)]
+    fn count_hit(
+        &self,
+        req: &Request,
+        rt: &RuntimeBundle,
+        listener: Option<i64>,
+        hit: Hit,
+        stopped: Option<u16>,
+        armor: Option<&ArmorData>,
+        who: &RateWho,
+    ) -> bool {
+        let mut dropped = false;
         for cfg in &rt.raw.rate_limits {
-            if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
+            let counts = match hit {
+                Hit::Waf => cfg.limit_type.counts_waf_hits(),
+                Hit::Rule => cfg.limit_type.counts_rule_blocks(),
+            };
+            if !counts || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
             let key = Self::rate_key(cfg, req, rt, armor, who);
+            let n = cfg.hit_numbers();
             self.rate_hit_event(
                 rt,
                 Ns::WafEvents,
                 &cfg.name,
                 &key,
-                cfg.waf_window_secs,
-                cfg.waf_event_threshold,
-                cfg.waf_event_threshold,
+                n.window_secs,
+                n.events,
+                n.limit,
                 cfg.consistency,
                 cfg.algorithm,
             );
+            if let Some(status) = stopped.filter(|_| !key.is_empty()) {
+                dropped |= self.block_after_hit(rt, req, cfg, &key, status);
+            }
+        }
+        if hit == Hit::Rule {
+            return dropped;
         }
         // Per-profile WafRule rate limit (gpc1 parity) — counter lives
         // under the profile name the engine selected.
@@ -2664,10 +2757,11 @@ impl PolicyAgent {
                 .and_then(|p| p.rate_limit.as_ref())
             {
                 let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt, armor, who);
+                let rule = format!("profile:{profile}");
                 self.rate_hit_event(
                     rt,
                     Ns::WafEvents,
-                    &format!("profile:{profile}"),
+                    &rule,
                     &key,
                     wr.window_secs,
                     wr.events,
@@ -2675,8 +2769,110 @@ impl PolicyAgent {
                     wr.consistency,
                     wr.algorithm,
                 );
+                let ban_key = format!("waf_rlb:{profile}:{key}");
+                if stopped.is_some()
+                    && !key.is_empty()
+                    && wr.duration_secs > 0
+                    && !self.bans.is_banned_key(&ban_key)
+                    && self
+                        .rate_tripped_so_far(
+                            rt,
+                            &rule,
+                            &key,
+                            wr.window_secs,
+                            wr.events,
+                            wr.events,
+                            wr.consistency,
+                            wr.algorithm,
+                        )
+                        .is_some()
+                {
+                    let ttl = Duration::from_secs(wr.duration_secs);
+                    self.ban_rate_key(rt, ban_key, ttl);
+                    self.mirror_rate_ban(&wr.key, &wr.action, req, ttl);
+                }
             }
         }
+        dropped
+    }
+
+    /// Whether hits are over a limit, as far as this agent knows without
+    /// asking: nothing may wait here.
+    #[allow(clippy::too_many_arguments)]
+    fn rate_tripped_so_far(
+        &self,
+        rt: &RuntimeBundle,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        events: u64,
+        limit: u64,
+        consistency: crate::config::RateConsistency,
+        algorithm: crate::config::RateAlgorithm,
+    ) -> Option<u64> {
+        let shared = rt.shared.as_ref().filter(|_| consistency == crate::config::RateConsistency::Strict);
+        shared
+            .and_then(|s| s.rate_trip(Ns::WafEvents, rule, key, window_secs, events, limit, algorithm))
+            .or_else(|| self.rate_tripped_here(Ns::WafEvents, rule, key, window_secs, events, limit, algorithm))
+    }
+
+    /// Starts the block of a limit on hits if the client is over it with this
+    /// request, which is stopped with `status` anyway. True if the kernel drops
+    /// the client.
+    fn block_after_hit(&self, rt: &RuntimeBundle, req: &Request, cfg: &RateLimitCfg, key: &str, status: u16) -> bool {
+        let action = cfg.action.as_str();
+        if action == "allow" {
+            return false;
+        }
+        let n = cfg.hit_numbers();
+        let ban_key = rate_ban_key(cfg, key);
+        if action != "log" {
+            if n.ban_secs == 0 {
+                return false;
+            }
+            // Another agent may have made the ban, and the kernel here does not
+            // know it.
+            if let Some(left) = self.bans.remaining_key_secs(&ban_key) {
+                let left = Duration::from_secs(u64::from(left).max(1));
+                self.mirror_rate_ban(&cfg.rate_key, action, req, left);
+                return self.drop_in_kernel(cfg, req, left);
+            }
+        }
+        let Some(retry_after_secs) = self.rate_tripped_so_far(
+            rt,
+            &cfg.name,
+            key,
+            n.window_secs,
+            n.events,
+            n.limit,
+            cfg.consistency,
+            cfg.algorithm,
+        ) else {
+            return false;
+        };
+        let (kind, name) = (hit_limit_kind(cfg), &cfg.name);
+        if action == "log" {
+            self.events.record(req, "ratelimit", EvAction::Allow, json!({"msg": format!("{kind} '{name}' tripped (log)")}));
+            return false;
+        }
+        let ttl = Duration::from_secs(n.ban_secs);
+        self.ban_rate_key(rt, ban_key, ttl);
+        self.mirror_rate_ban(&cfg.rate_key, action, req, ttl);
+        let dropped = self.drop_in_kernel(cfg, req, ttl);
+        // A challenge is logged with the request that gets it.
+        if cfg.log && action != "challenge" {
+            let mut detail = json!({
+                "msg": format!("{kind} '{name}' tripped"),
+                "window_secs": n.window_secs,
+                "retry_after_secs": retry_after_secs,
+            });
+            if dropped {
+                detail["dropped_for_secs"] = n.ban_secs.into();
+            }
+            let status = if dropped { NO_ANSWER as u16 } else { status };
+            self.events.record(req, "ratelimit", EvAction::Deny(status), detail);
+        }
+        dropped
     }
 
     /// What a rate limit does with a request that is over it. Boxed, as few
@@ -2696,7 +2892,10 @@ impl PolicyAgent {
             let (kind, window_secs, ban_secs, own_status) = match cfg.limit_type {
                 LimitType::Basic | LimitType::Advanced => ("rate limit", cfg.window_secs, cfg.duration_secs, 429),
                 LimitType::ResponseCode => ("response-code rate limit", cfg.window_secs, cfg.duration_secs, 429),
-                LimitType::Waf => ("waf-event rate limit", cfg.waf_window_secs, cfg.waf_block_secs, 403),
+                LimitType::Waf | LimitType::SecurityRule | LimitType::WafOrSecurityRule => {
+                    let n = cfg.hit_numbers();
+                    (hit_limit_kind(cfg), n.window_secs, n.ban_secs, 403)
+                }
             };
             let name = &cfg.name;
             let ban = |secs: u64| {
@@ -2772,35 +2971,37 @@ impl PolicyAgent {
         })
     }
 
-    /// Post-WAF deny checks: `waf` rate limits + the profile's
-    /// WafRule rate. Fires on WAF-allowed requests too — the old
-    /// `deny if { sc_gpc0_rate gt threshold }` line ran unconditionally
-    /// inside the !skip_waf block.
-    async fn check_waf_rate_limits(
+    /// Deny checks after the WAF: rate limits on hits + the profile's
+    /// WafRule rate, for requests that nothing stopped. With `waf` off, a rule
+    /// let the request skip the WAF, and so also what only counts its hits.
+    async fn check_hit_rate_limits(
         &self,
         req: &Request,
         rt: &RuntimeBundle,
         listener: Option<i64>,
         armor: Option<&ArmorData>,
         who: &RateWho,
+        waf: bool,
     ) -> Option<Verdict> {
         for cfg in &rt.raw.rate_limits {
-            if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
+            let counts = cfg.limit_type.counts_rule_blocks() || (waf && cfg.limit_type == LimitType::Waf);
+            if !counts || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
             let key = Self::rate_key(cfg, req, rt, armor, who);
             if key.is_empty() {
                 continue;
             }
+            let n = cfg.hit_numbers();
             if let Some(retry_after_secs) = self
                 .rate_tripped_after(
                     rt,
                     Ns::WafEvents,
                     &cfg.name,
                     &key,
-                    cfg.waf_window_secs,
-                    cfg.waf_event_threshold,
-                    cfg.waf_event_threshold,
+                    n.window_secs,
+                    n.events,
+                    n.limit,
                     cfg.consistency,
                     cfg.algorithm,
                 )
@@ -2813,6 +3014,9 @@ impl PolicyAgent {
                     OverLimit::Challenge(v) | OverLimit::Deny(v) => return Some(*v),
                 }
             }
+        }
+        if !waf {
+            return None;
         }
         // Profile-level WafRule rate (deny_status 429 when
         // rate_action=block, else 403 — the old emit's quirk).
@@ -6517,7 +6721,7 @@ mod tests {
             "security_rules": [
                 on("/waf", "skip_rules_waf"), on("/all", "skip_all"), on("/allow", "allow"),
                 on("/rules", "skip_rules"), on("/rate", "skip_rules_ratelimit"),
-                on("/log", "log"), on("/challenge", "challenge"),
+                on("/log", "log"), on("/challenge", "challenge"), on("/block", "block"),
             ],
         });
         bundle.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -6825,7 +7029,9 @@ mod tests {
     #[tokio::test]
     async fn every_kind_of_rate_limit_does_what_its_action_says() {
         let valkey = valkey_with_a_solved_challenge().await;
-        for (kind, own_status) in [("basic", 429), ("response_code", 429), ("waf", 403)] {
+        for (kind, own_status) in [
+            ("basic", 429), ("response_code", 429), ("waf", 403), ("security_rule", 403), ("waf_or_security_rule", 403),
+        ] {
             for (action, code, cookie, want) in [
                 ("block", None, "", ("deny", Some(own_status))),
                 ("block", Some(418), "", ("deny", Some(418))),
@@ -6851,8 +7057,14 @@ mod tests {
                     v
                 };
                 let what = format!("{kind} {action} {code:?} {cookie}");
-                for _ in 0..2 {
-                    send(if kind == "waf" { "/?q=evil" } else { "/" }, cookie).await;
+                let counted = match kind {
+                    "waf" => ["/?q=evil"; 2],
+                    "security_rule" => ["/block"; 2],
+                    "waf_or_security_rule" => ["/?q=evil", "/block"],
+                    _ => ["/"; 2],
+                };
+                for uri in counted {
+                    send(uri, cookie).await;
                 }
                 // The first one after that may set a ban, which the next one meets.
                 for _ in 0..2 {
@@ -6864,6 +7076,190 @@ mod tests {
                 assert_eq!(log.contains("rate limit 'rl'"), action != "allow" && cookie.is_empty(), "{what}: {log}");
                 std::fs::remove_file(&path).ok();
             }
+        }
+    }
+
+    /// Limits on hits, with Host Defense as `mode` says: more than 2 within a
+    /// minute, and then a block for 5.
+    fn hits_agent(kind: &str, action: &str, mode: &str) -> (Arc<PolicyAgent>, corex_xdp::mem::MemSource) {
+        agent_on_maps(serde_json::from_value(json!({
+            "waf_default_profile": "on",
+            "waf_profiles": {"on": {"directives":
+                "SecRuleEngine On\nSecRequestBodyAccess On\nSecRule ARGS \"@contains evil\" \"id:1,phase:1,deny,status:406\""}},
+            "security_rules": [
+                {"id": 1, "name": "no", "enabled": true, "action": "block", "log": true, "priority": 1,
+                 "expression_ast": {"type": "compare", "field": "http.request.uri.path", "op": "=", "value": "/block"}},
+                {"id": 2, "name": "own", "enabled": true, "action": "custom_response", "log": true, "priority": 2,
+                 "status": 410, "action_params": {"status": 410, "content_type": "text/plain", "body": "gone"},
+                 "expression_ast": {"type": "compare", "field": "http.request.uri.path", "op": "=", "value": "/own"}},
+                {"id": 4, "name": "maintenance", "enabled": true, "action": "custom_response", "log": true, "priority": 4,
+                 "status": 503, "action_params": {"status": 503, "content_type": "text/plain", "body": "soon"},
+                 "expression_ast": {"type": "compare", "field": "http.request.uri.path", "op": "=", "value": "/soon"}},
+                {"id": 3, "name": "free", "enabled": true, "action": "skip_rules_ratelimit", "log": true, "priority": 3,
+                 "expression_ast": {"type": "compare", "field": "http.request.uri.path", "op": "=", "value": "/free"}},
+            ],
+            "rate_limits": [
+                {"id": 1, "name": "exempt", "enabled": true, "action": "allow", "events": 0, "path_pattern": "/exempt"},
+                {"id": 2, "name": "hits", "enabled": true, "limit_type": kind, "action": action, "rate_key": "src", "log": true,
+                 "events": 2, "window_secs": 60, "duration_secs": 300,
+                 "waf_event_threshold": 2, "waf_window_secs": 60, "waf_block_secs": 300},
+            ],
+            "xdp": {"enabled": true, "mode": mode, "mirror_ip_bans": true, "mirror_rate_bans": true},
+        })).unwrap())
+    }
+
+    fn hit(uri: &str) -> Request {
+        waf_req(https_request(), "on", uri)
+    }
+
+    /// A client that sent nothing but attacks was never blocked: each request
+    /// was stopped before it got as far as the limit.
+    #[tokio::test]
+    async fn who_only_sends_what_is_stopped_gets_blocked_in_the_kernel() {
+        const WAF: &str = "/?q=evil";
+        for (kind, uris) in [
+            ("waf", [WAF; 3]),
+            ("security_rule", ["/block"; 3]),
+            ("security_rule", ["/own", "/block", "/own"]),
+            ("waf_or_security_rule", [WAF, "/block", WAF]),
+            ("waf_or_security_rule", ["/block", WAF, "/block"]),
+        ] {
+            for (action, mode, last_is_answered, in_kernel) in [
+                ("tarpit", "enforce", false, true),
+                ("block", "enforce", true, true),
+                ("tarpit", "monitor", true, true),
+                ("challenge", "enforce", true, false),
+            ] {
+                let what = format!("{kind} {uris:?} {action} {mode}");
+                let (agent, mem) = hits_agent(kind, action, mode);
+                let own = |uri: &str| Some(match uri { WAF => 406, "/own" => 410, _ => 403 });
+                for uri in &uris[..2] {
+                    assert_eq!(agent.handle(&hit(uri)).await.status, own(uri), "{what}");
+                }
+                assert!(agent.bans.active_edge_ips().is_empty() && !agent.bans.any_key(), "{what}: too early");
+                let v = agent.handle(&hit(uris[2])).await;
+                assert_eq!(v.status, if last_is_answered { own(uris[2]) } else { Some(NO_ANSWER) }, "{what}");
+                assert_eq!(v.body.is_some(), last_is_answered && uris[2] == "/own", "{what}");
+                assert_eq!(agent.bans.remaining_key_secs("rlb:hits:192.0.2.1"), Some(299), "{what}");
+                if in_kernel {
+                    until(|| mem.dump(corex_xdp::MAP_BAN_V4).len() == 1);
+                    assert_eq!(mem.dump(corex_xdp::MAP_BAN_V4)[0].0, [192, 0, 2, 1], "{what}");
+                } else {
+                    assert!(agent.bans.active_edge_ips().is_empty(), "{what}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_limit_on_hits_counts_nothing_else() {
+        for (kind, other) in [("waf", "/block"), ("security_rule", "/?q=evil"), ("waf_or_security_rule", "/soon")] {
+            let (agent, _mem) = hits_agent(kind, "block", "enforce");
+            for _ in 0..5 {
+                agent.handle(&hit(other)).await;
+            }
+            assert!(!agent.bans.any_key(), "{kind}");
+            assert_eq!(agent.handle(&hit("/")).await.status, None, "{kind}");
+        }
+    }
+
+    /// Neither an exemption from rate limits nor a rule that skips them is one
+    /// from limits on hits, also not while a block goes on.
+    #[tokio::test]
+    async fn a_block_after_hits_is_for_all_requests() {
+        for kind in ["waf", "security_rule", "waf_or_security_rule"] {
+            let (agent, _mem) = hits_agent(kind, "block", "monitor");
+            for uri in ["/exempt", "/free"] {
+                assert_eq!(agent.handle(&hit(uri)).await.status, None, "{kind} {uri}");
+            }
+            for _ in 0..3 {
+                agent.handle(&hit(if kind == "waf" { "/?q=evil" } else { "/block" })).await;
+            }
+            for uri in ["/", "/exempt", "/free"] {
+                assert_eq!(agent.handle(&hit(uri)).await.status, Some(403), "{kind} {uri}");
+            }
+        }
+    }
+
+    /// Another agent made the block. Here, the client may send nothing but what
+    /// is stopped before the limits.
+    #[tokio::test]
+    async fn a_stopped_request_brings_the_block_of_another_agent_to_the_kernel() {
+        for (action, status) in [("tarpit", NO_ANSWER), ("block", 403)] {
+            let (agent, mem) = hits_agent("security_rule", action, "enforce");
+            agent.bans.ban_key("rlb:hits:192.0.2.1", Duration::from_secs(90));
+            assert_eq!(agent.handle(&hit("/block")).await.status, Some(status), "{action}");
+            until(|| mem.dump(corex_xdp::MAP_BAN_V4).len() == 1);
+            let (_, ttl) = agent.bans.active_edge_ips()[0];
+            assert!((80..=90).contains(&ttl.as_secs()), "{action}: {ttl:?}");
+        }
+    }
+
+    /// The WAF stops some requests before their body is there.
+    #[tokio::test]
+    async fn uploads_that_the_waf_stops_early_count_and_block_too() {
+        let (agent, mem) = agent_on_maps(serde_json::from_value(json!({
+            "waf_default_profile": "on",
+            "waf_profiles": {"on": {"directives":
+                "SecRuleEngine On\nSecRequestBodyAccess On\nSecRule ARGS \"@contains evil\" \"id:1,phase:1,deny,status:406\""}},
+            "rate_limits": [{"id": 2, "name": "hits", "enabled": true, "limit_type": "waf_or_security_rule",
+                "action": "tarpit", "rate_key": "src", "events": 1, "window_secs": 60, "duration_secs": 300}],
+            "xdp": {"enabled": true, "mode": "enforce", "mirror_ip_bans": true, "mirror_rate_bans": true},
+        })).unwrap());
+        let mut upload = hit("/?q=evil");
+        upload.body = b"x=1".to_vec();
+        for status in [406, NO_ANSWER] {
+            assert_eq!(agent.early_verdict(&upload).await.unwrap().status, Some(status));
+        }
+        until(|| mem.dump(corex_xdp::MAP_BAN_V4).len() == 1);
+    }
+
+    /// The limit of a WAF policy has the same reason to start at once.
+    #[tokio::test]
+    async fn the_limit_of_a_waf_policy_blocks_who_only_sends_attacks() {
+        let (agent, mem) = agent_on_maps(serde_json::from_value(json!({
+            "waf_default_profile": "on",
+            "waf_profiles": {"on": {
+                "directives": "SecRuleEngine On\nSecRule ARGS \"@contains evil\" \"id:1,phase:1,deny,status:406\"",
+                "rate_limit": {"events": 1, "window_secs": 60, "duration_secs": 300, "key": "src", "action": "block"},
+            }},
+            "xdp": {"enabled": true, "mode": "enforce", "mirror_ip_bans": true, "mirror_rate_bans": true},
+        })).unwrap());
+        for blocked in [false, true] {
+            assert_eq!(agent.handle(&hit("/?q=evil")).await.status, Some(406));
+            assert_eq!(agent.bans.any_key(), blocked);
+        }
+        until(|| mem.dump(corex_xdp::MAP_BAN_V4).len() == 1);
+        assert_eq!(agent.handle(&hit("/")).await.status, Some(429));
+    }
+
+    #[tokio::test]
+    async fn the_log_names_the_limit_that_blocks_after_hits() {
+        for (action, duration, want) in [
+            ("block", 300, vec![("deny", 403, "security-rule rate limit 'hits' tripped")]),
+            ("log", 300, vec![("pass", 0, "security-rule rate limit 'hits' tripped (log)"); 2]),
+            // It only refuses while over the limit, and nothing got as far.
+            ("block", 0, vec![]),
+        ] {
+            let path = events_path();
+            let agent = ruled_agent(None, &path, json!({"rate_limits": [{
+                "id": 1, "name": "hits", "enabled": true, "limit_type": "security_rule", "action": action, "log": true,
+                "events": 1, "window_secs": 60, "duration_secs": duration,
+            }]}));
+            for _ in 0..3 {
+                assert_eq!(agent.handle(&exchange("a", "1-1", "/block", "").0).await.status, Some(403));
+            }
+            agent.flush_events(Duration::from_secs(5));
+            let log = std::fs::read_to_string(&path).unwrap_or_default();
+            let of_limit: Vec<serde_json::Value> = log.lines()
+                .filter(|l| l.contains("\"ratelimit\""))
+                .map(|l| serde_json::from_str(&l[l.find('{').unwrap()..]).unwrap())
+                .collect();
+            let got: Vec<_> = of_limit.iter()
+                .map(|e| (e["action"].as_str().unwrap(), e["status"].as_u64().unwrap_or(0), e["msg"].as_str().unwrap()))
+                .collect();
+            assert_eq!(got, want, "{action} {duration}: {log}");
+            std::fs::remove_file(&path).ok();
         }
     }
 

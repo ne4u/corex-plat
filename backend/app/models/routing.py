@@ -12,7 +12,7 @@ class RateLimit(Base):
     name = Column(String, unique=True, index=True, nullable=False)
     enabled = Column(Boolean, default=True)
     priority = Column(Integer, default=0, index=True, nullable=False)
-    limit_type = Column(String, default="basic")  # basic, advanced, waf, response_code
+    limit_type = Column(String, default="basic")  # basic, advanced, waf, security_rule, waf_or_security_rule, response_code
     events = Column(Integer, default=100)
     window_seconds = Column(Integer, default=60)
     burst = Column(Integer, default=20)

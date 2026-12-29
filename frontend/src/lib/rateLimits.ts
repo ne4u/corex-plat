@@ -6,7 +6,7 @@ export interface RateLimit {
   name: string
   enabled: boolean
   listener_id: number | null
-  limit_type: 'basic' | 'advanced' | 'waf' | 'response_code'
+  limit_type: 'basic' | 'advanced' | 'waf' | 'security_rule' | 'waf_or_security_rule' | 'response_code'
   action: string | null
   events: number | null
   burst: number | null
@@ -44,11 +44,19 @@ export interface LimitsData {
   crowdsecOff: boolean
 }
 
-export type Counts = 'requests' | 'responses' | 'waf'
-export const COUNTS: Counts[] = ['requests', 'responses', 'waf']
+export type Counts = 'requests' | 'responses' | 'waf' | 'rules' | 'hits'
+export const COUNTS: Counts[] = ['requests', 'responses', 'waf', 'rules', 'hits']
+
+/** The limit type for what is counted. Requests have two of them. */
+export const TYPE_OF: Record<Exclude<Counts, 'requests'>, RateLimit['limit_type']> = {
+  responses: 'response_code', waf: 'waf', rules: 'security_rule', hits: 'waf_or_security_rule',
+}
 
 export const countsOf = ({ limit_type: type }: Pick<RateLimit, 'limit_type'>): Counts =>
-  type === 'waf' ? 'waf' : type === 'response_code' ? 'responses' : 'requests'
+  COUNTS.find((one) => one !== 'requests' && TYPE_OF[one] === type) ?? 'requests'
+
+/** Whether it counts what the WAF or security rules stop. No exemption from limits is one from these. */
+export const onHits = (counts: Counts) => ['waf', 'rules', 'hits'].includes(counts)
 
 export interface Numbers {
   /** So many are fine, and the next one is over the limit. */
@@ -62,6 +70,8 @@ export const DEFAULTS: Record<Counts, Numbers> = {
   requests: { limit: 100, window: 60, lasts: 300 },
   responses: { limit: 20, window: 60, lasts: 300 },
   waf: { limit: 5, window: 60, lasts: 900 },
+  rules: { limit: 5, window: 60, lasts: 900 },
+  hits: { limit: 5, window: 60, lasts: 900 },
 }
 export const DEFAULT_MATCH = 404
 
@@ -91,7 +101,7 @@ export const ACTION_VARIANT: Record<string, 'error' | 'warning' | 'info'> = {
 export const refuses = (action: string | null) => !action || action === 'block' || action === 'tarpit'
 
 /** The status that visitors get if the limit names none. */
-export const defaultStatus = (counts: Counts) => (counts === 'waf' ? 403 : 429)
+export const defaultStatus = (counts: Counts) => (onHits(counts) ? 403 : 429)
 
 export const KEY_GROUPS = [
   { id: 'client', keys: ['src', 'asn', 'ja4', 'ja4t'] },
@@ -127,11 +137,16 @@ export function problemsOf(r: RateLimit, data: Pick<LimitsData, 'noAsn' | 'noLog
   const { limit } = numbersOf(r)
   const none = limit + burstOf(r) === 0
   return [
-    none && refuses(r.action) && 'refusesAll',
+    none && refuses(r.action) && !onHits(countsOf(r)) && 'refusesAll',
     !none && r.action === 'allow' && 'exemptsLate',
     keyProblem(keyOf(r), data),
   ].filter((problem): problem is string => !!problem)
 }
+
+/** Whether only the settings of Host Defense keep the kernel from dropping who such a limit blocks. */
+export const couldDropInKernel = (key: string, xdp: XdpState | null) =>
+  key === 'src' && !!xdp?.preflight.ready && !xdp.realip_active
+  && !(xdp.settings.enabled && xdp.settings.mode === 'enforce' && xdp.settings.mirror_rate_bans)
 
 /** Whether the kernel drops what comes to the guarded ports from who a limit by this key blocks (mirror_rate_ban and
  * drop_in_kernel in policy-agent/src/agent.rs). The port is that of the only listener the limit is for. */

@@ -176,7 +176,7 @@ rule in the UI, decides what becomes of it:
 |---|---|---|
 | `block`, none or unknown | denied | denied |
 | `allow` | gets through, logged as `pass` | the same |
-| `log` | as `allow`, and counts towards `waf` and profile rate limits | as `allow` |
+| `log` | as `allow`, and counts towards rate limits on WAF hits | as `allow` |
 | `redirect` | 302 to `redirect_url`; without one, denied | the same |
 | `challenge` | challenge page; once solved, as `allow` | denied |
 

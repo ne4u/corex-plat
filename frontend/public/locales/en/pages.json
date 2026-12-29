@@ -2023,7 +2023,7 @@
       "customResponse": "Visitors get one of your response pages. The request never reaches the application.",
       "allow": "Skips the rules below, the rate limits and the WAF.",
       "skipRules": "Skips the rules below. The rate limits and the WAF still check the request.",
-      "skipRulesRatelimit": "Skips the rules below and the rate limits, except limits that count WAF hits. The WAF still checks the request.",
+      "skipRulesRatelimit": "Skips the rules below and the rate limits, except limits that count WAF hits or security rule blocks. The WAF still checks the request.",
       "skipRulesWaf": "Skips the rules below and the WAF. The rate limits still check the request.",
       "log": "Adds an event to the logs and goes on with the rules below.",
       "earlier": "Earlier steps, such as API Armor and Business Logic, can't be skipped here. They have already run.",
@@ -3148,14 +3148,16 @@
     "lastsFor": "for {{duration}}",
     "whileOver": "while over the limit",
     "phases": {
-      "before": "Before the WAF",
-      "after": "After the WAF",
-      "afterText": "These limits count what the WAF finds, so they are checked last."
+      "before": "Requests and responses",
+      "after": "WAF hits and security rule blocks",
+      "afterText": "These limits count what the WAF and your security rules stop. Limits with “Skip limits below” make no exception from them."
     },
     "counted": {
       "requests": "Requests",
       "responses": "Responses with {{status}}",
-      "waf": "WAF hits"
+      "waf": "WAF hits",
+      "rules": "Security rule blocks",
+      "hits": "WAF hits and security rule blocks"
     },
     "problems": {
       "refusesAll": "The limit is 0, so every request is refused.",
@@ -3177,19 +3179,23 @@
       "tarpit": "Requests over the limit have to wait 5 seconds and are then refused. This slows down clients that wait for each answer.",
       "tarpitDropped": "Host Defense takes over: the client gets no answer. Until the block ends, the server drops everything it sends to the guarded ports. On other ports, and from addresses that are never dropped, requests wait 5 seconds and are then refused.",
       "log": "Nothing is stopped. Each request over the limit adds an event to the logs.",
-      "allow": "These requests skip the limits below, except limits that count WAF hits. The WAF still checks them.",
+      "allow": "These requests skip the limits below, except limits that count WAF hits or security rule blocks. The WAF still checks them.",
       "allowOver": "Only requests over the limit skip the limits below.",
       "allowZero": "With a limit of 0, every request does."
     },
     "counts": {
       "requests": "Requests",
       "responses": "Responses with a certain status",
-      "waf": "WAF hits"
+      "waf": "WAF hits",
+      "rules": "Security rule blocks",
+      "hits": "WAF hits and security rule blocks"
     },
     "countsHints": {
       "requests": "Counts requests as they arrive.",
       "responses": "Counts how the application answers, for example 404 to stop scanners or 401 to stop password guessing. These answers still go out. Once there are too many, the action below applies to the next requests.",
-      "waf": "Counts requests that the WAF stops, or that a WAF policy with the action “Let through, log and count” lets through. Once there are too many, the action below applies to the next requests."
+      "waf": "Counts requests that the WAF stops, or that a WAF policy with the action “Let through, log and count” lets through. Once there are too many, the action below applies to the next requests.",
+      "rules": "Counts requests that a security rule blocks, or answers with a response page and a status from 400 to 499. Challenges, redirects and rules that only log don't count. Once there are too many, the action below applies to the next requests, also to those that no rule stops.",
+      "hits": "Counts WAF hits and security rule blocks together. Once there are too many, the action below applies to the next requests, also to harmless ones."
     },
     "keyGroups": {
       "client": "Where it comes from",
@@ -3254,7 +3260,9 @@
       "limits": {
         "requests": "Allowed requests",
         "responses": "Allowed responses",
-        "waf": "Allowed WAF hits"
+        "waf": "Allowed WAF hits",
+        "rules": "Allowed security rule blocks",
+        "hits": "Allowed hits and blocks"
       },
       "window": "Within",
       "key": "Count separately by",
@@ -3266,6 +3274,7 @@
       "whileOverHint": "Empty: only while over the limit.",
       "status": "Status code for visitors",
       "xdp": "XDP takes over this block: until it ends, the server drops everything that this client sends to the guarded ports, whatever the listener.",
+      "xdpOff": "The proxy refuses blocked clients. Host Defense can drop them in the kernel instead: turn it on, set the IP / CIDR mode to “Enforce (drop)”, and turn on “Mirror rate-limit blocks”.",
       "allListeners": "All listeners",
       "burst": "Extra for short peaks",
       "burstHints": {

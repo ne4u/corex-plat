@@ -77,11 +77,15 @@ const tables = () => screen.getAllByRole('table').map((table) => within(table).g
 beforeEach(() => vi.clearAllMocks())
 
 describe('RateLimits list', () => {
-  it('lists limits that count WAF hits apart, as they are checked after the WAF', async () => {
-    setup()
+  it('lists limits that count hits apart, as no limit exempts from them', async () => {
+    setup({ limits: [...LIMITS, limit(5, 'both', { limit_type: 'waf_or_security_rule', events: 5 }), limit(6, 'rules', { limit_type: 'security_rule', events: 0 })] })
     await row('office')
-    expect(tables()).toEqual([['1 office', '2 login', '3 scanners'], ['1 attacks']])
-    expect(screen.getByRole('heading', { name: 'After the WAF' })).toBeInTheDocument()
+    expect(tables()).toEqual([['1 office', '2 login', '3 scanners'], ['1 attacks', '2 both', '3 rules']])
+    expect(screen.getByRole('heading', { name: 'WAF hits and security rule blocks' })).toBeInTheDocument()
+    expect((await inRow('both')).getByText(/^WAF hits and security rule blocks/)).toBeInTheDocument()
+    expect((await inRow('both')).getByText('Block 403')).toBeInTheDocument()
+    // The first block is one too many, but not each request.
+    expect((await inRow('rules')).queryByText(/every request is refused/)).not.toBeInTheDocument()
   })
 
   it('says what each limit counts, allows and does', async () => {
@@ -243,12 +247,35 @@ describe('RateLimits dialog', () => {
     expect(sent).not.toHaveProperty('events')
   })
 
+  it.each([
+    ['Security rule blocks', 'Allowed security rule blocks', 'security_rule'],
+    ['WAF hits and security rule blocks', 'Allowed hits and blocks', 'waf_or_security_rule'],
+  ])('counts %s, and blocks for longer', async (counts, allowed, limit_type) => {
+    await add()
+    set('Name', 'x')
+    await choose('Count', counts)
+    expect(dialog().getByLabelText(allowed)).toHaveValue(5)
+    expect(dialog().queryByRole('option', { name: 'Skip limits below' })).not.toBeInTheDocument()
+    expect(dialog().getByLabelText('Status code for visitors')).toHaveAttribute('placeholder', '403')
+    await choose('When there are more', 'tarpit')
+    await save()
+    expect(api.rateLimits.create).toHaveBeenCalledWith(expect.objectContaining({ limit_type, action: 'tarpit', events: 5, burst: 0, window_seconds: 60, duration_seconds: 900 }))
+  })
+
+  it('keeps the numbers when a limit on WAF hits counts blocks of security rules too', async () => {
+    setup()
+    await edit('attacks')
+    await choose('Count', 'WAF hits and security rule blocks')
+    await save()
+    expect(api.rateLimits.update).toHaveBeenCalledWith(2, expect.objectContaining({ limit_type: 'waf_or_security_rule', events: 5, window_seconds: 60, duration_seconds: 900 }))
+  })
+
   it('has nothing to count for an exemption', async () => {
     await add()
     set('Name', 'x')
     await choose('When there are more', 'Skip limits below')
     expect(dialog().queryByLabelText('Allowed requests')).not.toBeInTheDocument()
-    expect(dialog().getByRole('combobox', { name: 'What happens' })).toHaveAccessibleDescription(/^These requests skip the limits below, except limits that count WAF hits/)
+    expect(dialog().getByRole('combobox', { name: 'What happens' })).toHaveAccessibleDescription(/^These requests skip the limits below, except limits that count WAF hits or security rule blocks/)
     await save()
     expect(api.rateLimits.create).toHaveBeenCalledWith(expect.objectContaining({ action: 'allow', events: 0, burst: 0, window_seconds: 60 }))
   })
@@ -435,6 +462,23 @@ describe('RateLimits dialog', () => {
     }
     set('Keep blocking for', '')
     expect([dropped(), waits()]).toEqual([false, true])
+  })
+
+  it.each([
+    ['is off', { ...XDP, settings: { ...XDP.settings, enabled: false } }, true],
+    ['only watches', { ...XDP, settings: { ...XDP.settings, mode: 'monitor' } }, true],
+    ['is not told about limits', { ...XDP, settings: { ...XDP.settings, mirror_rate_bans: false } }, true],
+    ['drops them already', XDP, false],
+    ['cannot run here', { ...XDP, settings: { ...XDP.settings, enabled: false }, preflight: { ready: false } }, false],
+    ['sees a load balancer instead', { ...XDP, realip_active: true, settings: { ...XDP.settings, mode: 'monitor' } }, false],
+  ])('says how to drop blocked clients in the kernel if Host Defense %s', async (_, xdp, said) => {
+    await add({ xdp })
+    const hint = () => !!dialog().queryByText(/^The proxy refuses blocked clients. Host Defense can drop them/)
+    await waitFor(() => expect(hint()).toBe(said))
+    if (said) expect(dialog().getByRole('link', { name: 'Open Host Defense' })).toHaveAttribute('href', '/system?tab=hostDefense')
+    // It only knows addresses.
+    await choose('Count separately by', 'path')
+    expect(hint()).toBe(false)
   })
 
   it('says that a block gets to the guarded ports, also from a listener on another one', async () => {

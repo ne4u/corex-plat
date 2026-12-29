@@ -1952,17 +1952,33 @@ impl SharedState {
         limit: u64,
         algorithm: crate::config::RateAlgorithm,
     ) -> Option<Option<u64>> {
+        let trip = self.rate_trip(ns, rule, key, window_secs, events, limit, algorithm);
+        if trip.is_some() || self.has_all(&self.inner.trips_complete) {
+            return Some(trip);
+        }
+        let ask = self.run_rate("peek", ns, rule, key, window_secs, events, limit, algorithm);
+        let left = Box::pin(ask).await?;
+        Some(left.map(|left| ceil_secs(left).max(1)))
+    }
+
+    /// As [`rate_is_tripped`](Self::rate_is_tripped), but only by the local
+    /// copy, so it may not know yet.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rate_trip(
+        &self,
+        ns: Ns,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        events: u64,
+        limit: u64,
+        algorithm: crate::config::RateAlgorithm,
+    ) -> Option<u64> {
         let trip = self.trip(|| {
             let hash = rate_hash(ns, rule, key, algorithm);
             trip_id(&hash, window_secs, events, limit)
         });
-        let secs = |left| ceil_secs(left).max(1);
-        if trip.is_some() || self.has_all(&self.inner.trips_complete) {
-            return Some(trip.map(secs));
-        }
-        let ask = self.run_rate("peek", ns, rule, key, window_secs, events, limit, algorithm);
-        let left = Box::pin(ask).await?;
-        Some(left.map(secs))
+        trip.map(|left| ceil_secs(left).max(1))
     }
 
     /// For how much longer the counter is over its limit, if it is. Mode

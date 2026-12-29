@@ -1617,7 +1617,7 @@
       "customResponse": "Les visiteurs reçoivent l'une de vos pages de réponse. La requête n'atteint jamais l'application.",
       "allow": "Ignore les règles en dessous, les limites de débit et le WAF.",
       "skipRules": "Ignore les règles en dessous. Les limites de débit et le WAF contrôlent toujours la requête.",
-      "skipRulesRatelimit": "Ignore les règles en dessous et les limites de débit, sauf celles qui comptent les détections du WAF. Le WAF contrôle toujours la requête.",
+      "skipRulesRatelimit": "Ignore les règles en dessous et les limites de débit, sauf celles qui comptent les détections du WAF ou les blocages par des règles de sécurité. Le WAF contrôle toujours la requête.",
       "skipRulesWaf": "Ignore les règles en dessous et le WAF. Les limites de débit contrôlent toujours la requête.",
       "log": "Ajoute un événement aux journaux et continue avec les règles en dessous.",
       "earlier": "Les étapes précédentes, comme API Armor et la logique métier, ne peuvent pas être ignorées ici. Elles ont déjà eu lieu.",
@@ -2432,14 +2432,16 @@
     "lastsFor": "pendant {{duration}}",
     "whileOver": "tant que la limite est dépassée",
     "phases": {
-      "before": "Avant le WAF",
-      "after": "Après le WAF",
-      "afterText": "Ces limites comptent ce que le WAF détecte, elles sont donc vérifiées en dernier."
+      "before": "Requêtes et réponses",
+      "after": "Détections du WAF et blocages par des règles de sécurité",
+      "afterText": "Ces limites comptent ce que le WAF et vos règles de sécurité arrêtent. Les limites avec « Ignorer les limites en dessous » n'y font aucune exception."
     },
     "counted": {
       "requests": "Requêtes",
       "responses": "Réponses avec {{status}}",
-      "waf": "Détections du WAF"
+      "waf": "Détections du WAF",
+      "rules": "Blocages par des règles de sécurité",
+      "hits": "Détections du WAF et blocages par des règles de sécurité"
     },
     "problems": {
       "refusesAll": "La limite est de 0, donc chaque requête est refusée.",
@@ -2461,19 +2463,23 @@
       "tarpit": "Les requêtes au-delà de la limite attendent 5 secondes, puis sont refusées. Cela ralentit les clients qui attendent chaque réponse.",
       "tarpitDropped": "Host Defense prend le relais : le client ne reçoit aucune réponse. Jusqu'à la fin du blocage, le serveur rejette tout ce qu'il envoie aux ports protégés. Sur les autres ports, et depuis les adresses qui ne sont jamais rejetées, les requêtes attendent 5 secondes, puis sont refusées.",
       "log": "Rien n'est arrêté. Chaque requête au-delà de la limite ajoute un événement aux journaux.",
-      "allow": "Ces requêtes ignorent les limites en dessous, sauf celles qui comptent les détections du WAF. Le WAF les contrôle toujours.",
+      "allow": "Ces requêtes ignorent les limites en dessous, sauf celles qui comptent les détections du WAF ou les blocages par des règles de sécurité. Le WAF les contrôle toujours.",
       "allowOver": "Seules les requêtes au-delà de la limite ignorent celles en dessous.",
       "allowZero": "Avec une limite de 0, toutes le font."
     },
     "counts": {
       "requests": "Requêtes",
       "responses": "Réponses avec un certain statut",
-      "waf": "Détections du WAF"
+      "waf": "Détections du WAF",
+      "rules": "Blocages par des règles de sécurité",
+      "hits": "Détections du WAF et blocages par des règles de sécurité"
     },
     "countsHints": {
       "requests": "Compte les requêtes à leur arrivée.",
       "responses": "Compte les réponses de l'application, par exemple 404 contre les scanners ou 401 contre ceux qui devinent des mots de passe. Ces réponses sont encore envoyées. Quand il y en a trop, l'action ci-dessous s'applique aux requêtes suivantes.",
-      "waf": "Compte les requêtes que le WAF arrête ou qu'une politique WAF avec l'action « Laisser passer, journaliser et compter » laisse passer. Quand il y en a trop, l'action ci-dessous s'applique aux requêtes suivantes."
+      "waf": "Compte les requêtes que le WAF arrête ou qu'une politique WAF avec l'action « Laisser passer, journaliser et compter » laisse passer. Quand il y en a trop, l'action ci-dessous s'applique aux requêtes suivantes.",
+      "rules": "Compte les requêtes qu'une règle de sécurité bloque, ou auxquelles elle répond par une page de réponse avec un statut de 400 à 499. Les challenges, les redirections et les règles qui ne font que journaliser ne comptent pas. Quand il y en a trop, l'action ci-dessous s'applique aux requêtes suivantes, même à celles qu'aucune règle n'arrête.",
+      "hits": "Compte ensemble les détections du WAF et les blocages par des règles de sécurité. Quand il y en a trop, l'action ci-dessous s'applique aux requêtes suivantes, même inoffensives."
     },
     "keyGroups": {
       "client": "D'où elle vient",
@@ -2538,7 +2544,9 @@
       "limits": {
         "requests": "Requêtes autorisées",
         "responses": "Réponses autorisées",
-        "waf": "Détections du WAF autorisées"
+        "waf": "Détections du WAF autorisées",
+        "rules": "Blocages par des règles autorisés",
+        "hits": "Détections et blocages autorisés"
       },
       "window": "En",
       "key": "Compter séparément par",
@@ -2550,6 +2558,7 @@
       "whileOverHint": "Vide : seulement tant que la limite est dépassée.",
       "status": "Code de statut pour les visiteurs",
       "xdp": "XDP prend ce blocage en charge : jusqu'à sa fin, le serveur rejette tout ce que ce client envoie aux ports protégés, quel que soit le listener.",
+      "xdpOff": "Le proxy refuse les clients bloqués. Host Defense peut les rejeter dans le noyau : activez-le, réglez le mode IP / CIDR sur « Bloquer (rejeter) » et activez « Répliquer les blocages de limite de débit ».",
       "allListeners": "Tous les listeners",
       "burst": "Marge pour les pics brefs",
       "burstHints": {
