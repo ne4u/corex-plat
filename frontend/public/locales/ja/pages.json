@@ -910,6 +910,10 @@
         "title": "CrowdSec",
         "description": "CrowdSec の BAN とレピュテーションデータを、セキュリティルールとリスクスコアリングで利用します。"
       },
+      "dns": {
+        "title": "DNS 管理",
+        "description": "DNS プロバイダーにあるドメインの現在のレコードとネームサーバーを表示、変更し、DNS サーバーの応答を調べます。この機能がオフでも、証明書は保存済みの DNS アカウントを使用できます。"
+      },
       "respTransform": {
         "title": "Response Transforms",
         "description": "送信する応答を書き換えます。個人データの隠蔽、テキストの置換や挿入ができます。Page Protect がページにスクリプトを追加するにはこの機能が必要です。"

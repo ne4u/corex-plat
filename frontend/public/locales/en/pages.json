@@ -1088,6 +1088,10 @@
         "title": "CrowdSec",
         "description": "Uses the bans and reputation data of CrowdSec in security rules and risk scoring."
       },
+      "dns": {
+        "title": "DNS management",
+        "description": "Shows and changes the live records and name servers of your domains at the DNS provider, and looks up what DNS servers answer. Certificates can use saved DNS accounts without it."
+      },
       "respTransform": {
         "title": "Response Transforms",
         "description": "Changes responses on their way out: hide personal data, replace a text or insert one. Page Protect needs it to add its script to pages."
@@ -7670,6 +7674,15 @@
       "use": "Switch at {{registrar}}",
       "changing": "Switching...",
       "switchBack": "Switch back",
+      "edit": "Edit name servers",
+      "new": "Name servers to set at {{registrar}}",
+      "newHelp": "One per line, 2 to 13.",
+      "save": "Save at {{registrar}}",
+      "saving": "Saving...",
+      "saved": "Saved at {{registrar}}. It can take up to 48 hours until everyone sees the change.",
+      "invalidName": "{{name}} is not a valid name server. Enter host names such as ns1.example.com.",
+      "wrongCount": "Enter 2 to 13 name servers.",
+      "unchanged": "{{registrar}} already has these name servers.",
       "copy": "Copy name servers",
       "copied": "Copied",
       "confirm": "Set the name servers of {{domain}} at {{registrar}} to:\n\n{{servers}}\n\nThis replaces the current ones. They are saved, so you can switch back.",

@@ -910,6 +910,10 @@
         "title": "CrowdSec",
         "description": "Nutzt die Sperren und Reputationsdaten von CrowdSec in Sicherheitsregeln und Risikobewertung."
       },
+      "dns": {
+        "title": "DNS-Verwaltung",
+        "description": "Zeigt und ändert die aktuellen Einträge und Nameserver Ihrer Domains beim DNS-Anbieter und fragt ab, was DNS-Server antworten. Zertifikate können gespeicherte DNS-Konten auch ohne sie nutzen."
+      },
       "respTransform": {
         "title": "Response Transforms",
         "description": "Ändert Antworten auf dem Weg nach draußen: personenbezogene Daten verbergen, Text ersetzen oder einfügen. Page Protect benötigt dies, um sein Skript in Seiten einzufügen."

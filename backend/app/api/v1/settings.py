@@ -17,10 +17,17 @@ from ...services.security_rules import (
     rule_references_fields,
 )
 from ...services.settings import get_setting, list_settings, set_setting
-from ..deps import get_db, rate_limit, require_admin
+from ..deps import get_current_user, get_db, rate_limit, require_admin
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# The menu of every user needs these, not only that of administrators.
+_READABLE_BY_ALL = frozenset({"dns_management_enabled"})
+
+
+def _may_read_setting(key: str, user=Depends(get_current_user)):
+    return user if key in _READABLE_BY_ALL else require_admin(user)
 
 
 def _stored_ids(db: Session, key: str) -> list[int]:
@@ -158,7 +165,7 @@ def update_angie_tuning(
 def get_setting_endpoint(
     key: str,
     db: Session = Depends(get_db),
-    user=Depends(require_admin),
+    user=Depends(_may_read_setting),
     _=Depends(rate_limit),
 ):
     value = get_setting(db, key)

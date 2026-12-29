@@ -569,6 +569,21 @@ def test_is_config_change_only_checks(path):
     assert is_config_change("POST", f"/api/v1{path}") is False
 
 
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        ("POST", "/dns/accounts/3/zones"),
+        ("POST", "/dns/accounts/3/zones/example.com/records"),
+        ("PUT", "/dns/accounts/3/zones/example.com/records/r1"),
+        ("DELETE", "/dns/accounts/3/zones/example.com/records/www/A"),
+        ("PUT", "/dns/accounts/3/domains/example.com/nameservers"),
+    ],
+)
+def test_is_config_change_live_dns(method, path):
+    """The DNS provider or registrar has them at once, so there is nothing to apply."""
+    assert is_config_change(method, f"/api/v1{path}") is False
+
+
 def test_is_config_change_ambiguous_paths_default_true():
     """Ambiguous paths (captcha/settings, settings/{key}) default to True."""
     # captcha/settings writes captcha_provider which IS read by generate_config
@@ -576,6 +591,8 @@ def test_is_config_change_ambiguous_paths_default_true():
     # settings/{key} is key-dependent; conservative default is True
     assert is_config_change("PUT", "/api/v1/settings/ja4_enabled") is True
     assert is_config_change("PUT", "/api/v1/settings/some_non_config_key") is True
+    # This one only shows or hides pages of coreX
+    assert is_config_change("PUT", "/api/v1/settings/dns_management_enabled") is False
 
 
 def test_is_config_change_unknown_path_defaults_true():

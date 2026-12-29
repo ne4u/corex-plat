@@ -161,7 +161,7 @@ function App() {
             <Route path="/caching" element={<Caching />} />
             <Route path="/fastcgi" element={<Navigate to="/load-balancing" replace />} />
             <Route path="/certificates" element={<Certificates />} />
-            <Route path="/dns" element={<DnsPage />} />
+            <Route path="/dns" element={<FeatureGate settingKey="dns_management_enabled"><DnsPage /></FeatureGate>} />
             <Route path="/certificates/:id/ssllabs" element={<CertificateSslLabs />} />
             <Route path="/security-lists" element={<SecurityLists />} />
             <Route path="/security-rules" element={<SecurityRules />} />

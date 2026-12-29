@@ -269,6 +269,14 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/page-protect/alerts/test$"),
     # --- MaxMind license key (key only; DB files downloaded separately) ---
     ("PUT", r"^/settings/maxmind/license-key$"),
+    # --- Shows or hides DNS management, which changes nothing in the proxy ---
+    ("PUT", r"^/settings/dns_management_enabled$"),
+    # --- Changed at the DNS provider or registrar at once, not in the proxy ---
+    ("POST", r"^/dns/accounts/\d+/zones$"),
+    ("POST", r"^/dns/accounts/\d+/zones/[^/]+/records$"),
+    ("PUT", r"^/dns/accounts/\d+/zones/[^/]+/records/.+$"),
+    ("DELETE", r"^/dns/accounts/\d+/zones/[^/]+/records/.+$"),
+    ("PUT", r"^/dns/accounts/\d+/domains/[^/]+/nameservers$"),
     # --- MCP operational / non-bundle-affecting endpoints ---
     ("POST", r"^/mcp/marketplace/discover-env-vars$"),
     ("POST", r"^/mcp/servers/\d+/oauth/discover$"),

@@ -10,6 +10,7 @@ from app.models.models import DnsNameserverChange
 from app.services import dns_registrars
 from app.services.dns_records import DnsProviderError
 from app.services.dns_registrars import REGISTRARS, DomainNotAtRegistrar
+from app.services.settings import set_setting
 
 ZONE_NS = ["ns1.cloudns.example", "ns2.cloudns.example"]
 OLD_NS = ["dns1.registrar-servers.com", "dns2.registrar-servers.com"]
@@ -247,8 +248,9 @@ def test_only_registered_domains_have_a_registrar(zone, registered):
 
 
 @pytest.fixture
-def accounts(client):
+def accounts(client, db):
     """A ClouDNS account with the zone example.com, and the Namecheap account that registered it."""
+    set_setting(db, "dns_management_enabled", "true")
     ids = {}
     cloudns = {"CLOUDNS_AUTH_ID": "1234", "CLOUDNS_AUTH_PASSWORD": "cloudns-secret"}
     for provider, credentials in (("cloudns", cloudns), ("namecheap", CREDENTIALS["namecheap"])):

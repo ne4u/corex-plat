@@ -48,9 +48,23 @@ from ...services.dns_records import (
     zone_creation_available,
 )
 from ...services.dns_registrars import change_nameservers, nameserver_status
+from ...services.settings import get_setting
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
+
+def _require_dns_management(user=Depends(get_current_user), db: Session = Depends(get_db)) -> None:
+    """Abort with 403 when Global Options → Features has DNS management off."""
+    if (get_setting(db, "dns_management_enabled", "false") or "").strip().lower() not in ("true", "1", "yes"):
+        raise HTTPException(
+            status_code=403,
+            detail="DNS management is not enabled. Enable it under Global Options → Features.",
+        )
+
+
+# Saved accounts and the public IP work without the feature: certificates need them for DNS-01.
 router = APIRouter()
+# Zones, records, name servers and lookups.
+management = APIRouter(dependencies=[Depends(_require_dns_management)])
 
 
 def _certificate_counts(db: Session, account_ids: list[int]) -> dict[int, int]:
@@ -119,7 +133,7 @@ def _limit_lookups(user=Depends(get_current_user)) -> None:
         raise HTTPException(status_code=429, detail="Too many lookups. Try again in a minute.")
 
 
-@router.get("/dns/lookup", response_model=list[DnsLookupResult], dependencies=[Depends(_limit_lookups)])
+@management.get("/dns/lookup", response_model=list[DnsLookupResult], dependencies=[Depends(_limit_lookups)])
 def lookup_dns(
     name: Annotated[list[str], Query(min_length=1, max_length=30, description="Host names or IP addresses")],
     type: Annotated[
@@ -147,7 +161,7 @@ def lookup_dns(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.get("/dns/trace", response_model=DnsTrace, dependencies=[Depends(_limit_lookups)])
+@management.get("/dns/trace", response_model=DnsTrace, dependencies=[Depends(_limit_lookups)])
 def trace_dns(name: str, type: DnsLookupType = "A"):
     """Follow a name from the root servers down to the server that answers, like dig +trace. Changes nothing."""
     try:
@@ -285,7 +299,7 @@ def test_dns_account(
     return DnsAccountTestResult(**test_account(_get_account(db, account_id)))
 
 
-@router.get("/dns/accounts/{account_id}/zones", response_model=list[DnsZone])
+@management.get("/dns/accounts/{account_id}/zones", response_model=list[DnsZone])
 def list_dns_zones(
     account_id: int,
     db: Session = Depends(get_db),
@@ -298,7 +312,7 @@ def list_dns_zones(
         _raise_dns(exc)
 
 
-@router.post("/dns/accounts/{account_id}/zones", response_model=DnsZoneCreated)
+@management.post("/dns/accounts/{account_id}/zones", response_model=DnsZoneCreated)
 def create_dns_zone(
     account_id: int,
     body: DnsZoneCreate,
@@ -312,7 +326,7 @@ def create_dns_zone(
         _raise_dns(exc)
 
 
-@router.get("/dns/accounts/{account_id}/zones/{zone}/nameservers", response_model=DnsNameserverStatus)
+@management.get("/dns/accounts/{account_id}/zones/{zone}/nameservers", response_model=DnsNameserverStatus)
 def get_dns_nameservers(
     account_id: int,
     zone: str,
@@ -327,7 +341,7 @@ def get_dns_nameservers(
         _raise_dns(exc)
 
 
-@router.put("/dns/accounts/{account_id}/domains/{domain}/nameservers", response_model=DnsNameserverChanged)
+@management.put("/dns/accounts/{account_id}/domains/{domain}/nameservers", response_model=DnsNameserverChanged)
 def update_dns_nameservers(
     account_id: int,
     domain: str,
@@ -348,7 +362,7 @@ def update_dns_nameservers(
         _raise_dns(exc)
 
 
-@router.get("/dns/accounts/{account_id}/zones/{zone}/records", response_model=list[DnsRecord])
+@management.get("/dns/accounts/{account_id}/zones/{zone}/records", response_model=list[DnsRecord])
 def list_dns_records(
     account_id: int,
     zone: str,
@@ -362,7 +376,7 @@ def list_dns_records(
         _raise_dns(exc)
 
 
-@router.post("/dns/accounts/{account_id}/zones/{zone}/records", response_model=DnsRecord)
+@management.post("/dns/accounts/{account_id}/zones/{zone}/records", response_model=DnsRecord)
 def create_dns_record(
     account_id: int,
     zone: str,
@@ -377,7 +391,7 @@ def create_dns_record(
         _raise_dns(exc)
 
 
-@router.put("/dns/accounts/{account_id}/zones/{zone}/records/{record_id}", response_model=DnsRecord)
+@management.put("/dns/accounts/{account_id}/zones/{zone}/records/{record_id}", response_model=DnsRecord)
 def update_dns_record(
     account_id: int,
     zone: str,
@@ -393,7 +407,7 @@ def update_dns_record(
         _raise_dns(exc)
 
 
-@router.delete("/dns/accounts/{account_id}/zones/{zone}/records/{record_id}")
+@management.delete("/dns/accounts/{account_id}/zones/{zone}/records/{record_id}")
 def delete_dns_record(
     account_id: int,
     zone: str,
@@ -409,3 +423,6 @@ def delete_dns_record(
     except Exception as exc:
         _raise_dns(exc)
     return {"status": "ok"}
+
+
+router.include_router(management)

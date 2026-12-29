@@ -42,6 +42,14 @@ it('saves a switch at once, adds the page to the menu and links to it', async ()
   window.removeEventListener('feature-flags-changed', menu)
 })
 
+it('switches DNS management, whose page is in the menu only while it is on', async () => {
+  show()
+  await userEvent.click(await screen.findByRole('switch', { name: 'DNS management' }))
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'DNS management' })).toBeChecked())
+  expect(api.settings.update).toHaveBeenCalledWith('dns_management_enabled', { value: 'true' })
+  expect(screen.getByRole('link', { name: 'Set up' })).toHaveAttribute('href', '/dns')
+})
+
 it('leaves a switch as it is when saving fails, and says why', async () => {
   api.settings.update.mockRejectedValue(new Error())
   show()

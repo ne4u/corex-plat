@@ -910,6 +910,10 @@
         "title": "CrowdSec",
         "description": "在安全规则和风险评分中使用 CrowdSec 的封禁和信誉数据。"
       },
+      "dns": {
+        "title": "DNS 管理",
+        "description": "查看和更改您的域名在 DNS 提供商处的实时记录和名称服务器，并查询 DNS 服务器的应答。即使不启用此功能，证书也可以使用已保存的 DNS 账户。"
+      },
       "respTransform": {
         "title": "Response Transforms",
         "description": "在响应发出时进行修改：隐藏个人数据、替换或插入文本。Page Protect 需要此功能才能向页面添加其脚本。"

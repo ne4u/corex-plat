@@ -23,6 +23,7 @@ const apiMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../../services/api', () => ({
+  auth: { me: () => Promise.resolve({ data: { role: 'admin' } }) },
   certificates: { dnsProviders: apiMocks.dnsProviders },
   dns: apiMocks,
   getErrorDetail: (err: any, fallback: string) => err?.response?.data?.detail || fallback,

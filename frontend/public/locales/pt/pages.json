@@ -910,6 +910,10 @@
         "title": "CrowdSec",
         "description": "Usa os banimentos e os dados de reputação do CrowdSec nas regras de segurança e na pontuação de risco."
       },
+      "dns": {
+        "title": "Gerenciamento de DNS",
+        "description": "Mostra e altera os registros e servidores de nomes ativos dos seus domínios no provedor de DNS e consulta o que os servidores DNS respondem. Os certificados podem usar as contas DNS salvas sem ele."
+      },
       "respTransform": {
         "title": "Response Transforms",
         "description": "Altera as respostas na saída: oculta dados pessoais, substitui ou insere um texto. O Page Protect precisa dele para adicionar seu script às páginas."

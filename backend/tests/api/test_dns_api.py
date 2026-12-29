@@ -7,12 +7,18 @@ import pytest
 from app.models.models import Certificate, DnsAccount
 from app.services.dns_accounts import account_credentials
 from app.services.dns_secrets import decrypt_credentials
+from app.services.settings import set_setting
 
 
 def _cf_account(**kw):
     body = {"name": "cf-prod", "provider": "cloudflare", "credentials": {"CF_Token": "secret-token"}}
     body.update(kw)
     return body
+
+
+@pytest.fixture(autouse=True)
+def dns_management(db):
+    set_setting(db, "dns_management_enabled", "true")
 
 
 @pytest.fixture
@@ -720,3 +726,30 @@ def test_ns1_only_uses_its_id_for_a_record_that_is_alone_in_its_set(client):
         for refused in (client.delete(f"{base}/{ids[3]}"), client.put(f"{base}/{ids[3]}", json={"ttl": 60})):
             assert refused.status_code == 400 and "Change it at NS1" in refused.text
     fake.delete_record.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ["false", None])
+def test_feature_off_refuses_everything_but_accounts(client, db, value):
+    """Off is also the default. Certificates need the accounts for DNS-01, so those stay."""
+    from app.api.v1.dns import management
+
+    set_setting(db, "dns_management_enabled", value)
+    assert len(management.routes) >= 10
+    for route in management.routes:
+        path = route.path.format(account_id=1, zone="example.com", domain="example.com", record_id="r1")
+        for method in route.methods:
+            r = client.request(method, f"/api/v1{path}")
+            assert r.status_code == 403 and "Global Options" in r.json()["detail"], (method, path, r.text)
+
+    account = client.post("/api/v1/dns/accounts", json=_cf_account())
+    assert account.status_code == 200, account.text
+    account_id = account.json()["id"]
+    assert [a["id"] for a in client.get("/api/v1/dns/accounts").json()] == [account_id]
+    with patch("app.api.v1.dns.lookup_public_ips", return_value={"ipv4": "192.0.2.1", "ipv6": None}):
+        assert client.get("/api/v1/dns/public-ip").status_code == 200
+    cert = client.post(
+        "/api/v1/certificates",
+        json={"name": "w", "domain": "example.com", "is_wildcard": True, "acme_challenge": "dns", "dns_account_id": account_id},
+    )
+    assert cert.status_code == 200, cert.text
+    assert cert.json()["dns_account_id"] == account_id

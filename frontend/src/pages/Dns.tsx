@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertCircle, CheckCircle, Globe, Pencil, Plus, Search, Trash2 } from 'lucide-react'
+import { cleanName, isDomainName } from '../lib/dns'
 import { certificates, dns, getErrorDetail } from '../services/api'
 import DnsLookup from '../components/DnsLookup'
 import DnsAccountForm, { type DnsProviderMeta } from '../components/DnsAccountForm'
@@ -19,7 +20,6 @@ const VALUE_EXAMPLES: Record<string, string> = {
   NS: 'ns1.example.com',
   CAA: '0 issue "letsencrypt.org"',
 }
-const ZONE_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/
 type LoadState = 'loading' | 'ready' | 'failed'
 // What to say where a list is empty.
 const ZONES_TEXT: Record<LoadState, string> = {
@@ -161,8 +161,8 @@ export default function DnsPage() {
   const addZone = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!selected) return
-    const name = zoneDraft.trim().replace(/\.$/, '').toLowerCase()
-    if (!ZONE_NAME.test(name)) {
+    const name = cleanName(zoneDraft)
+    if (!isDomainName(name)) {
       setZoneError(t('pages:dns.errors.zoneInvalid'))
       return
     }
