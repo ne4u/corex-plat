@@ -1027,6 +1027,11 @@ normalize_data_dir() {
     fi
     mkdir -p "$target" "$target/angie" "$target/certs" "$target/postgresql" "$target/valkey" \
         || die "unable to create persistent data directories under $target"
+    # Unlike Compose, Swarm does not create the source of a bind mount.
+    if [ "$TARGET" = "swarm" ]; then
+        mkdir -p "$target/valkey-replica" \
+            || die "unable to create persistent data directories under $target"
+    fi
 }
 
 warn_insecure_defaults() {
@@ -1420,27 +1425,33 @@ swarm_build_images() {
 }
 
 swarm_deploy() {
-    local ha_enabled sentinel_hosts stack_env deploy_args
+    local ha_enabled sentinel_hosts stack_env deploy_args setting key value
     ha_enabled=$(env_get HA_ENABLED "$INSTALL_DIR/.env")
 
     if is_true "$ha_enabled"; then
         stack_env=(
             "HA_ENABLED=true"
             "SWARM_MODE=true"
-            "SWARM_ANGIE_REPLICAS=${SWARM_ANGIE_REPLICAS:-2}"
-            "SWARM_AGENT_REPLICAS=${SWARM_AGENT_REPLICAS:-1}"
-            "SWARM_VALKEY_REPLICA_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-1}"
-            "SWARM_SENTINEL_REPLICAS=${SWARM_SENTINEL_REPLICAS:-3}"
             # Without this nothing follows a failover: every client stays on
             # the first primary.
             "VALKEY_SENTINEL_ENABLED=true"
         )
+        for setting in SWARM_ANGIE_REPLICAS=2 SWARM_AGENT_REPLICAS=2 \
+            SWARM_VALKEY_REPLICA_REPLICAS=1 SWARM_SENTINEL_REPLICAS=3; do
+            key=${setting%%=*}
+            value=$(provided_env_value "$key")
+            [ -n "$value" ] || value=$(env_get "$key" "$INSTALL_DIR/.env")
+            value=${value:-${setting#*=}}
+            [[ "$value" =~ ^[0-9]+$ ]] || die "$key must be a number, not '$value'"
+            stack_env+=("$key=$value")
+        done
         # An operator can turn this off with an empty CAP_VALKEY_SENTINELS.
         if ! grep -Eq '^[[:space:]]*CAP_VALKEY_SENTINELS=' "$INSTALL_DIR/.env"; then
             sentinel_hosts=$(env_get VALKEY_SENTINEL_HOSTS "$INSTALL_DIR/.env")
             stack_env+=("CAP_VALKEY_SENTINELS=${sentinel_hosts:-valkey-sentinel:26379}")
         fi
     else
+        # Not from .env: .env.example has the counts for HA there.
         stack_env=(
             "HA_ENABLED=false"
             "SWARM_MODE=true"
@@ -1475,10 +1486,11 @@ swarm_deploy() {
 }
 
 swarm_wait_converged() {
-    local attempt output line service replicas current desired all_ready
+    local attempt output line service replicas current desired all_ready states rolled_back
     log_busy "Waiting for Swarm services to converge..."
     attempt=0
-    while [ "$attempt" -lt 30 ]; do
+    # The nodes may still have to pull the images.
+    while [ "$attempt" -lt 150 ]; do
         output=$(docker stack services "$STACK_NAME" --format '{{.Name}} {{.Replicas}}' 2>/dev/null || true)
         all_ready=1
         if [ -n "$output" ]; then
@@ -1495,7 +1507,19 @@ swarm_wait_converged() {
             done <<EOF
 $output
 EOF
+            # shellcheck disable=SC2046 # one argument per service
+            states=$(docker service inspect --format '{{.Spec.Name}} {{with .UpdateStatus}}{{.State}}{{end}}' \
+                $(docker stack services "$STACK_NAME" --quiet) 2>/dev/null || true)
+            if grep -Eq ' (updating|rollback_started)$' <<<"$states"; then
+                all_ready=0
+            fi
             if [ "$all_ready" -eq 1 ]; then
+                # All replicas run then as well, but with the settings from before.
+                rolled_back=$(sed -nE 's/ (paused|rollback_[a-z]+)$//p' <<<"$states" | tr '\n' ' ')
+                if [ -n "$rolled_back" ]; then
+                    warn "Swarm could not update: ${rolled_back% }. The version from before still runs. 'docker service ps --no-trunc <service>' shows why; run the update again after you fixed it"
+                    return 0
+                fi
                 log "Swarm services converged."
                 return 0
             fi
@@ -1503,7 +1527,7 @@ EOF
         attempt=$((attempt + 1))
         sleep 2
     done
-    warn "not all Swarm services converged within 60s; inspect 'docker stack services $STACK_NAME'"
+    warn "not all Swarm services converged within 5 minutes; inspect 'docker stack services $STACK_NAME'"
 }
 
 canonicalize_absolute_path() {

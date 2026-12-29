@@ -141,7 +141,7 @@ test_fresh_install() {
     grep -Fq "VALKEY_URL=\${CAP_VALKEY_URL:-redis://\${VALKEY_PASSWORD:+:\${VALKEY_PASSWORD}@}valkey:6379}" \
         "$current_target/docker-compose.yml" \
         || fail "compose cap service does not pass Valkey credentials"
-    grep -Fq "VALKEY_URL=\${CAP_VALKEY_URL:-redis://\${VALKEY_PASSWORD:+:\${VALKEY_PASSWORD}@}valkey:6379}" \
+    grep -Fq "REDIS_URL=redis://:\${VALKEY_PASSWORD:-}@valkey:6379" \
         "$current_target/docker-swarm.yml" \
         || fail "swarm cap service does not pass Valkey credentials"
 
@@ -984,6 +984,85 @@ test_swarm_prebuilt_deploys_ghcr_refs() {
     fi
 }
 
+# Update a Swarm installation. Prints the number of replicas that `docker stack
+# deploy` gets. $2: SWARM_ANGIE_REPLICAS in the environment, for which this has to
+# run in a subshell.
+swarm_replicas() {
+    local install_dir="$1" shim_dir="$TMP_ROOT/shim-replicas" run_log="$TMP_ROOT/swarm-replicas.log"
+    make_docker_shim "$shim_dir"
+    mv "$shim_dir/docker" "$shim_dir/docker-real"
+    cat >"$shim_dir/docker" <<SHIM
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "stack deploy" ]; then
+    echo "\$SWARM_ANGIE_REPLICAS \$SWARM_AGENT_REPLICAS \$SWARM_VALKEY_REPLICA_REPLICAS \$SWARM_SENTINEL_REPLICAS" \\
+        >"$TMP_ROOT/replicas.seen"
+fi
+exec "\$0-real" "\$@"
+SHIM
+    chmod +x "$shim_dir/docker"
+    [ $# -eq 1 ] || export SWARM_ANGIE_REPLICAS="$2"
+    run_installer_with_shim "$shim_dir" "$TMP_ROOT/shim-replicas.log" 1 \
+        update --path "$install_dir" --target swarm --skip-backup --skip-health-check >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        return 1
+    }
+    cat "$TMP_ROOT/replicas.seen"
+}
+
+test_swarm_replicas_come_from_env() {
+    local install_dir="$TMP_ROOT/install-swarm-replicas" log_file="$TMP_ROOT/swarm-replicas-install.log" seen
+
+    run_installer install --path "$install_dir" --target swarm --no-deploy >"$log_file" 2>&1 || {
+        cat "$log_file" >&2
+        fail "swarm replica fixture install failed"
+    }
+    # .env.example has the numbers for HA, which must not apply without it.
+    seen=$(swarm_replicas "$install_dir")
+    [ "$seen" = "1 1 0 0" ] || fail "swarm without HA got the replicas $seen"
+
+    sed -i.bak -E 's/^HA_ENABLED=.*/HA_ENABLED=true/; s/^SWARM_ANGIE_REPLICAS=.*/SWARM_ANGIE_REPLICAS=5/
+        s/^SWARM_AGENT_REPLICAS=.*/SWARM_AGENT_REPLICAS=/' "$install_dir/.env"
+    seen=$(swarm_replicas "$install_dir")
+    [ "$seen" = "5 2 1 3" ] || fail "swarm with HA got the replicas $seen"
+    seen=$(swarm_replicas "$install_dir" 4)
+    [ "$seen" = "4 2 1 3" ] || fail "swarm did not take the replicas from the environment: $seen"
+    if seen=$(swarm_replicas "$install_dir" two 2>/dev/null); then
+        fail "swarm took a number of replicas that is none"
+    fi
+    grep -q "SWARM_ANGIE_REPLICAS must be a number, not 'two'" "$TMP_ROOT/swarm-replicas.log" \
+        || fail "swarm did not say which number of replicas is wrong"
+}
+
+test_swarm_rollback_is_reported() {
+    local install_dir="$TMP_ROOT/install-swarm-replicas" shim_dir="$TMP_ROOT/shim-rollback" \
+        run_log="$TMP_ROOT/swarm-rollback.log" state
+
+    make_docker_shim "$shim_dir"
+    mv "$shim_dir/docker" "$shim_dir/docker-real"
+    cat >"$shim_dir/docker" <<SHIM
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "service inspect" ]; then
+    printf '%s\n' "corex_angie \$(cat "$TMP_ROOT/rollback.state")" 'corex_api completed' 'corex_cap '
+fi
+exec "\$0-real" "\$@"
+SHIM
+    chmod +x "$shim_dir/docker"
+    for state in rollback_completed completed; do
+        echo "$state" >"$TMP_ROOT/rollback.state"
+        run_installer_with_shim "$shim_dir" "$TMP_ROOT/shim-rollback.log" 1 \
+            update --path "$install_dir" --target swarm --skip-backup --skip-health-check >"$run_log" 2>&1 || {
+            cat "$run_log" >&2
+            fail "swarm update with a service that is $state failed"
+        }
+        if [ "$state" = completed ]; then
+            grep -q 'Swarm services converged' "$run_log" || fail "a finished swarm update was not reported"
+        else
+            grep -q 'Swarm could not update: corex_angie\.' "$run_log" \
+                || { cat "$run_log" >&2; fail "a rolled back swarm service was not reported"; }
+        fi
+    done
+}
+
 test_update_removes_unused_corex_images() {
     local install_dir="$TMP_ROOT/install-prune-images" shim_dir="$TMP_ROOT/shim-prune-images" \
         shim_log="$TMP_ROOT/shim-prune-images.log" run_log="$TMP_ROOT/prune-images.log" rc
@@ -1812,6 +1891,8 @@ test_target_changes_are_refused
 test_missing_prebuilt_falls_back_to_build
 test_build_local_forces_build
 test_swarm_prebuilt_deploys_ghcr_refs
+test_swarm_replicas_come_from_env
+test_swarm_rollback_is_reported
 test_skip_build_pins_previous_commit_tag
 test_update_removes_unused_corex_images
 test_podman_update_removes_unused_corex_images

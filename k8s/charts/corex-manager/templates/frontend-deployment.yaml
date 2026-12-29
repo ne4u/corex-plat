@@ -24,8 +24,8 @@ spec:
           image: {{ include "corex-manager.image" .Values.image.frontend }}
           imagePullPolicy: {{ .Values.image.frontend.pullPolicy }}
           env:
-            - name: VITE_API_URL
-              value: "http://{{ .Release.Name }}-api:8000"
+            - name: API_UPSTREAM
+              value: "{{ .Release.Name }}-api.{{ include "corex-manager.serviceDomain" . }}:8000"
           ports:
             - name: http
               containerPort: 80

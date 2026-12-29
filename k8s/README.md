@@ -21,9 +21,18 @@ This is required because:
    syslog input, and its remote-node receiver over `127.0.0.1`, avoiding
    network hops.
 
-`shareProcessNamespace: true` is set so the API container can signal the
-policy-agent PID for restarts (the Kubernetes API cannot restart a single
-container in a pod without rolling the whole pod).
+The API reloads and restarts the other containers by running `kill` in them, which
+signals process 1. Leave `corexPod.shareProcessNamespace` off: with it, process 1
+is the pause process of the pod, so a reload does nothing and a restart takes down
+the whole pod.
+
+### Permissions
+
+The chart creates a ServiceAccount, Role and RoleBinding (`serviceAccount.create`).
+The API may only read, exec into, read the logs of and delete the coreX pods
+themselves, by name. No other container gets the token. Change the number of pods
+with `corexPod.replicas`, not with `kubectl scale`: the names in the Role are made
+from it.
 
 ### Runtime Backend Selection
 
@@ -37,25 +46,53 @@ auto-detects the deployment environment:
   API (`COREX_POD_NAME`, `COREX_POD_NAMESPACE`).
 - **None**: Graceful degradation — falls back to local binaries where available.
 
-Set `COREX_RUNTIME=kubernetes` explicitly, or leave it as `auto` and the
-backend will detect the K8s service account token automatically.
+The chart sets `COREX_RUNTIME=kubernetes`. With `auto`, the backend detects the
+service account token.
 
 ### Angie DNS Resolver
 
 The Angie config's runtime-DNS `resolver` directive is deployment-global and
-unnamed (Angie does not have HAProxy-style named resolver sections). It is
-parameterized via:
+unnamed (Angie does not have HAProxy-style named resolver sections). The chart
+leaves `env.HAPROXY_RESOLVER_NAMESERVER` empty, which means the DNS server that
+Kubernetes gives the pod. Set it (`"10.96.0.10:53"`) only to use another one.
+`HAPROXY_RESOLVER_NAME` is legacy/unused.
 
-- `HAPROXY_RESOLVER_NAMESERVER` (default: `127.0.0.11:53`)
+Angie does not use the search domains of the pod. Give backends in the cluster
+their full name, like `shop.default.svc.cluster.local`. If the domain of your
+cluster is not `cluster.local`, set `clusterDomain`.
 
-`HAPROXY_RESOLVER_NAME` is legacy/unused and is retained only for environment
-compatibility. For Kubernetes, set the nameserver to the cluster's CoreDNS IP
-(default in the chart: `169.254.25.10:53`). Override via `values.yaml`:
+### Storage
+
+`angie-data` (the running config, WAF rules, GeoIP databases) and `certs` are on
+persistent volumes by default. Without `angieData.persistence.enabled`, a new pod
+answers every request with 503 until the next Apply.
+
+### More Than One Pod
 
 ```yaml
-env:
-  HAPROXY_RESOLVER_NAMESERVER: "10.96.0.10:53"  # your cluster's DNS IP
+corexPod:
+  replicas: 2
+valkey:
+  replicas: 2
+ha:
+  enabled: true
+  sentinel:
+    enabled: true
+secrets:
+  remoteNodeApiPassword: "strong-password"
+angieData:
+  persistence:
+    storageClass: "your-shared-storage"
+    accessMode: ReadWriteMany
+certs:
+  persistence:
+    storageClass: "your-shared-storage"
+    accessMode: ReadWriteMany
 ```
+
+Every pod has an API that can apply a config, and all pods use the same two
+volumes. With `ReadWriteOnce` they can only run on one node. After an Apply, the
+API tells the Angie of the other pods to reload.
 
 ### Database and Cache
 
@@ -106,6 +143,15 @@ in-chart Valkey StatefulSet must recreate that StatefulSet during upgrade
 (its PVCs can be retained). Plan a maintenance window and treat in-memory
 CAPTCHA/token/policy state as disposable or export it before recreation.
 
+The same goes for the coreX StatefulSet, whose governing service is now
+`<release>-corex-headless`. Before the upgrade:
+
+```bash
+kubectl delete statefulset corex-corex -n corex
+```
+
+If `angieData.persistence` was off until now, Apply once after the upgrade.
+
 ## Quick Start
 
 ### Prerequisites
@@ -117,18 +163,22 @@ CAPTCHA/token/policy state as disposable or export it before recreation.
 
 ### 1. Build Images
 
+Or use the published ones: set each `image.*.repository` to
+`ghcr.io/ne4u/<name below>` and its `tag` to the first 12 characters of a commit
+on `main`.
+
 ```bash
 # Build all images
-docker build -t corex-api:latest -f backend/Dockerfile .
+docker build -t corex-plat-api:latest -f backend/Dockerfile .
 docker build -t corex-plat-angie:latest -f angie/Dockerfile .
-docker build -t corex-plat-policy-agent:latest -f policy-agent/Dockerfile ./policy-agent
-docker build -t corex-frontend:latest -f frontend/Dockerfile .
+docker build -t corex-plat-policy-agent:latest -f policy-agent/Dockerfile .
+docker build -t corex-plat-frontend:latest -f frontend/Dockerfile ./frontend
 
 # Load into kind
-kind load docker-image corex-api:latest corex-plat-angie:latest corex-plat-policy-agent:latest corex-frontend:latest
+kind load docker-image corex-plat-api:latest corex-plat-angie:latest corex-plat-policy-agent:latest corex-plat-frontend:latest
 
 # Or load into minikube
-minikube image load corex-api:latest corex-plat-angie:latest corex-plat-policy-agent:latest corex-frontend:latest
+minikube image load corex-plat-api:latest corex-plat-angie:latest corex-plat-policy-agent:latest corex-plat-frontend:latest
 ```
 
 ### 2. Create a Values File
@@ -140,6 +190,7 @@ cp k8s/charts/corex-manager/values.yaml my-values.yaml
 #   secrets.adminPassword
 #   secrets.remoteNodeApiPassword
 #   postgres.password
+#   cap.adminKey (at least 12 characters)
 ```
 
 ### 3. Install the Chart
@@ -159,7 +210,7 @@ kubectl port-forward svc/corex-frontend -n corex 3443:443
 # Open https://localhost:3443
 ```
 
-### 5. Expose HAProxy
+### 5. Expose Angie
 
 ```bash
 # For LoadBalancer type (cloud clusters):
@@ -168,6 +219,10 @@ kubectl get svc corex-corex -n corex
 # For local clusters, use port-forward:
 kubectl port-forward svc/corex-corex -n corex 8080:80 8443:443
 ```
+
+Kubernetes may replace the address of visitors with that of a node, which IP rules,
+rate limits and GeoIP then see. `corexService.externalTrafficPolicy: Local` keeps
+it; only nodes with a coreX pod take traffic then.
 
 ## Deploy Script
 
@@ -217,13 +272,16 @@ sections:
 |---------|-------------|
 | `image.*` | Container image repos/tags/pull policies |
 | `corexPod.*` | Sidecar pod config (resources, capabilities, sysctls) |
-| `angieData.persistence` | PVC for shared angie-data volume |
+| `serviceAccount.*` | Account and rights of the api container |
+| `clusterDomain` | DNS domain of the cluster |
+| `angieData.persistence` | PVC for the config, WAF rules and GeoIP databases |
 | `certs.persistence` | PVC for certificates |
+| `ha.*` | More than one pod, Valkey Sentinel |
 | `postgres.enabled` | In-cluster PostgreSQL (StatefulSet) vs external |
 | `valkey.enabled` | In-cluster Valkey (StatefulSet) vs external |
 | `cap.enabled` | CAPTCHA service |
 | `frontend.service` | Frontend Service type and ports |
-| `corexService` | HAProxy Service (LoadBalancer/NodePort/ClusterIP) |
+| `corexService` | Angie Service (LoadBalancer/NodePort/ClusterIP) |
 | `mcpGateway.enabled` | MCP Gateway sidecar |
 | `mcpServer.enabled` | MCP Server sidecar |
 | `ingress.enabled` | Ingress resource |

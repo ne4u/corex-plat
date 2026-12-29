@@ -63,7 +63,7 @@ spec:
               {{- if $haReplicas }}
               # The name Sentinel knows it by. Listed by name and by address, it
               # would be told to follow itself after a failover.
-              DOMAIN=valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local
+              DOMAIN=valkey-headless.{{ include "corex-manager.serviceDomain" . }}
               set -- "$@" --replica-announce-ip "$POD_NAME.$DOMAIN"
               # The first pod starts as the primary, the others follow it.
               if [ "${POD_NAME##*-}" != "0" ]; then
@@ -136,6 +136,29 @@ spec:
       port: 6379
       targetPort: valkey
       protocol: TCP
+{{- if $haReplicas }}
+---
+# The second Valkey pod, under the name by which the HA page looks for it
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey-replica
+  namespace: {{ include "corex-manager.namespace" . }}
+  labels:
+    {{- include "corex-manager.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: corex-manager
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: valkey
+    statefulset.kubernetes.io/pod-name: valkey-1
+  ports:
+    - name: valkey
+      port: 6379
+      targetPort: valkey
+      protocol: TCP
+{{- end }}
 {{- if and .Values.ha.enabled .Values.ha.sentinel.enabled }}
 ---
 # Valkey Sentinel — monitors the primary and fails over to a replica
@@ -174,7 +197,7 @@ spec:
               port 26379
               sentinel resolve-hostnames yes
               sentinel announce-hostnames yes
-              sentinel monitor {{ .Values.ha.sentinel.service }} valkey-0.valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local 6379 {{ .Values.ha.sentinel.quorum }}
+              sentinel monitor {{ .Values.ha.sentinel.service }} valkey-0.valkey-headless.{{ include "corex-manager.serviceDomain" . }} 6379 {{ .Values.ha.sentinel.quorum }}
               sentinel down-after-milliseconds {{ .Values.ha.sentinel.service }} {{ .Values.ha.sentinel.downAfterMilliseconds }}
               sentinel failover-timeout {{ .Values.ha.sentinel.service }} {{ .Values.ha.sentinel.failoverTimeout }}
               sentinel parallel-syncs {{ .Values.ha.sentinel.service }} 1

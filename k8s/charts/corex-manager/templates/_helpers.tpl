@@ -33,13 +33,50 @@ Namespace helper
 {{- end }}
 
 {{/*
+What follows the name of a service in its full DNS name
+*/}}
+{{- define "corex-manager.serviceDomain" -}}
+{{ include "corex-manager.namespace" . }}.svc.{{ .Values.clusterDomain }}
+{{- end }}
+
+{{/*
+ServiceAccount of the sidecar Pod
+*/}}
+{{- define "corex-manager.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create -}}
+{{ .Values.serviceAccount.name | default (printf "%s-corex" .Release.Name) }}
+{{- else -}}
+{{ .Values.serviceAccount.name | default "default" }}
+{{- end -}}
+{{- end }}
+
+{{/*
+Port of the remote-node receiver in the angie container
+*/}}
+{{- define "corex-manager.receiverPort" -}}
+{{- if .Values.ha.enabled }}{{ .Values.ha.peerPort }}{{ else }}9100{{ end -}}
+{{- end }}
+
+{{/*
+All Angie pods, as HAPROXY_INSTANCES has them: name=url;name=url
+*/}}
+{{- define "corex-manager.instances" -}}
+{{- $pods := list -}}
+{{- range $i := until (int .Values.corexPod.replicas) -}}
+{{- $pod := printf "%s-corex-%d" $.Release.Name $i -}}
+{{- $pods = append $pods (printf "%s=http://%s.%s-corex-headless.%s:%v" $pod $pod $.Release.Name (include "corex-manager.serviceDomain" $) $.Values.ha.peerPort) -}}
+{{- end -}}
+{{ join ";" $pods }}
+{{- end }}
+
+{{/*
 PostgreSQL connection string
 */}}
 {{- define "corex-manager.databaseUrl" -}}
 {{- if .Values.postgres.enabled -}}
-postgresql+psycopg://{{ .Values.postgres.user }}:{{ .Values.postgres.password }}@postgres:5432/{{ .Values.postgres.database }}
+postgresql+psycopg2://{{ .Values.postgres.user | urlquery | replace "+" "%20" }}:{{ .Values.postgres.password | urlquery | replace "+" "%20" }}@postgres:5432/{{ .Values.postgres.database }}
 {{- else -}}
-postgresql+psycopg://{{ .Values.postgres.external.user }}:{{ .Values.postgres.external.password }}@{{ .Values.postgres.external.host }}:{{ .Values.postgres.external.port | default 5432 }}/{{ .Values.postgres.external.database }}
+postgresql+psycopg2://{{ .Values.postgres.external.user | urlquery | replace "+" "%20" }}:{{ .Values.postgres.external.password | urlquery | replace "+" "%20" }}@{{ .Values.postgres.external.host }}:{{ .Values.postgres.external.port | default 5432 }}/{{ .Values.postgres.external.database }}
 {{- end -}}
 {{- end }}
 
@@ -50,7 +87,7 @@ Valkey URL
 {{- if .Values.valkey.enabled -}}
 {{- $host := "valkey" -}}
 {{- if and .Values.ha.enabled (gt (int (.Values.valkey.replicas | default 1)) 1) -}}
-{{- $host = printf "valkey-0.valkey-headless.%s.svc.cluster.local" (include "corex-manager.namespace" .) -}}
+{{- $host = printf "valkey-0.valkey-headless.%s" (include "corex-manager.serviceDomain" .) -}}
 {{- end -}}
 {{- if .Values.valkey.password -}}
 valkey://:{{ .Values.valkey.password | urlquery | replace "+" "%20" }}@{{ $host }}:6379/0

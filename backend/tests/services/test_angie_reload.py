@@ -518,12 +518,26 @@ def test_a_config_that_every_node_refuses_is_undone(db, client, files, monkeypat
         (name, "/bundle", running["agent.json"]) for name in ("n1", "n2")]
 
 
+def test_swarm_leaves_the_check_of_a_config_to_the_nodes(monkeypatch):
+    """The api has no Angie there, and no container to run `angie -t` in."""
+    from app.services import runtime
+
+    monkeypatch.undo()  # the `angie -t` that this module replaces
+    monkeypatch.setattr(runtime, "get_runtime", runtime.NullRuntime)
+    monkeypatch.setattr(angie.settings, "SWARM_MODE", False)
+    assert angie.validate_config_text("events {}")[0] is False
+    monkeypatch.setattr(angie.settings, "SWARM_MODE", True)
+    assert angie.validate_config_text("events {}") == (True, "")
+
+
 def test_a_config_that_one_node_refuses_is_reported(db, files, monkeypatch):
-    _nodes(monkeypatch, n1=OK, n2=REFUSES)
+    requests = _nodes(monkeypatch, n1=OK, n2=REFUSES)
     result = angie.apply_config(db)
     assert result["status"] == "ok"
     assert result["notice"] == "n2: Remote node error: Angie rejected the new configuration"
     assert files()["angie.conf"]
+    # It keeps the old config, so it must keep the bundle that goes with it.
+    assert [name for name, path, _ in requests if path == "/bundle"] == ["n1"]
 
 
 def test_a_node_without_the_files_gets_no_config(db, files, monkeypatch):

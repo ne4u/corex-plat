@@ -1,4 +1,6 @@
-# Internal headless service for the StatefulSet (required for stable network identity)
+# Headless service that gives each pod of the StatefulSet a DNS name:
+# <pod>.<release>-corex-headless.<namespace>.svc.<cluster domain>
+# With HA, the api of one pod sends the config to the receivers of the others.
 apiVersion: v1
 kind: Service
 metadata:
@@ -8,6 +10,8 @@ metadata:
     {{- include "corex-manager.labels" . | nindent 4 }}
 spec:
   clusterIP: None
+  # A pod that is not ready needs its config as well.
+  publishNotReadyAddresses: true
   selector:
     {{- include "corex-manager.podSelectorLabels" . | nindent 4 }}
   ports:
@@ -15,6 +19,12 @@ spec:
       port: 8000
       targetPort: api-http
       protocol: TCP
+    {{- if .Values.ha.enabled }}
+    - name: remote-node
+      port: {{ .Values.ha.peerPort }}
+      targetPort: remote-node
+      protocol: TCP
+    {{- end }}
 ---
 # ClusterIP service for the API (used by the frontend to reach the backend)
 apiVersion: v1

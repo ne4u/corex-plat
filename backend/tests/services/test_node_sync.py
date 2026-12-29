@@ -69,7 +69,7 @@ def cluster(db, tmp_path, monkeypatch):
         "CRS_DIR": "crs", "CUSTOM_RULES_DIR": "custom-rules", "SECURITY_LISTS_DIR": "lists",
     }.items():
         monkeypatch.setattr(s, name, str(home / value))
-    for state in ("_rejected", "_reported", "_hashes"):
+    for state in ("_rejected", "_reported", "_hashes", "_loaded"):
         monkeypatch.setattr(node_sync, state, {})
 
     one, two = _start_receiver(monkeypatch, home), _start_receiver(monkeypatch, tmp_path / "two")
@@ -216,6 +216,39 @@ def test_nodes_reload_for_a_new_certificate(db, cluster):
         assert (cluster.two.reloads, cluster.one.reloads) == (before + n, 0)
 
 
+def test_pods_with_one_folder_reload_for_a_new_config(db, cluster, monkeypatch):
+    """On Kubernetes, `one` is another pod with our volume. Nothing told its
+    Angie of an Apply here."""
+    node_sync.sync_nodes(db, in_apply=True)
+    assert cluster.one.reloads == 0  # without Kubernetes it is our own
+
+    monkeypatch.setattr(node_sync.settings, "COREX_POD_NAME", "corex-corex-0")
+    for change, reloads in [(None, 1), (None, 1), ("config 2", 2), ("config 2", 2)]:
+        if change:
+            (cluster.home / "angie.conf").write_text(change)
+        assert node_sync.sync_nodes(db, in_apply=True) == {}
+        assert cluster.one.reloads == reloads
+
+    # A pod that could not reload is told again.
+    (cluster.home / "angie.conf").write_text("config 3")
+    reload = cluster.one.module._reload
+    cluster.one.module._reload = lambda: {"status": "error", "message": "busy"}
+    assert "busy" in node_sync.sync_nodes(db, in_apply=True)["one"]
+    cluster.one.module._reload = reload
+    assert node_sync.sync_nodes(db) == {}
+    assert cluster.one.reloads == 3
+
+    # Our own Angie has it from the Apply, but not a certificate that the API
+    # of another pod renewed.
+    monkeypatch.setattr(node_sync.settings, "COREX_POD_NAME", "one")
+    (cluster.home / "angie.conf").write_text("config 4")
+    node_sync.sync_nodes(db)
+    assert cluster.one.reloads == 3
+    set_setting(db, node_sync.RELOAD_WANTED, "now")
+    node_sync.sync_nodes(db)
+    assert cluster.one.reloads == 4
+
+
 def test_ha_apply_gives_no_config_to_a_node_without_the_files(client, db, cluster, monkeypatch):
     def write_config(db, written=None, **kwargs):
         (cluster.home / "policy-agent.json").write_text('{"version": 2}')
@@ -283,13 +316,50 @@ def test_nothing_is_sent_without_ha(db, cluster):
 
 
 def test_swarm_replicas_behind_one_name(db, monkeypatch):
-    monkeypatch.setattr(node_sync.settings, "SWARM_MODE", True)
+    monkeypatch.setattr(ha.settings, "SWARM_MODE", True)
+    monkeypatch.setattr(ha.socket, "getaddrinfo", _swarm_dns)
+    # The name of the service itself leads to one address, which is not a node.
+    for host in ("tasks.angie", "angie"):
+        nodes = ha.replicas(ha.HaproxyInstance("angie", f"http://{host}:9100", "u", "p"))
+        assert [(n.name, n.url, n.user) for n in nodes] == [
+            ("angie (10.0.0.2)", "http://10.0.0.2:9100", "u"), ("angie (10.0.0.3)", "http://10.0.0.3:9100", "u")]
+    outside = ha.HaproxyInstance("n1", "http://n1.example.com:9100")
+    assert ha.replicas(outside) == [outside]
+
+
+def _swarm_dns(host, port, *args):
+    """What Docker's DNS says in a stack with two replicas of Angie."""
+    known = {"tasks.angie": ["10.0.0.3", "10.0.0.2"], "angie": ["10.0.0.9"], "n1.example.com": ["192.0.2.1"]}
+    if host not in known:
+        raise OSError("Name does not resolve")
+    return [(0, 0, 0, "", (ip, port)) for ip in known[host]]
+
+
+def test_every_swarm_replica_gets_config_bundle_and_reload(db, monkeypatch):
+    """Two replicas on one node share a data folder, so node_sync leaves them
+    alone: only the push makes both of them load the new config."""
+    asked = []
+
+    def answer(what):
+        def request(*args, base_url, user, password):
+            asked.append((what, base_url, user, password))
+            return {"status": "ok"}
+        return request
+
+    monkeypatch.setattr(ha.settings, "SWARM_MODE", True)
+    monkeypatch.setattr(ha.socket, "getaddrinfo", _swarm_dns)
     monkeypatch.setattr(ha, "get_haproxy_instances", lambda db: [
         ha.HaproxyInstance("angie", "http://tasks.angie:9100", "u", "p")])
-    monkeypatch.setattr(node_sync.socket, "getaddrinfo", lambda *a: [
-        (0, 0, 0, "", (ip, 9100)) for ip in ("10.0.0.3", "10.0.0.2")])
-    assert [(n.name, n.url, n.user) for n in node_sync._replicas(ha.get_haproxy_instances(db)[0])] == [
-        ("angie (10.0.0.2)", "http://10.0.0.2:9100", "u"), ("angie (10.0.0.3)", "http://10.0.0.3:9100", "u")]
+    for name in ("push_config", "push_bundle", "reload_remote"):
+        monkeypatch.setattr(ha.dataplane, name, answer(name))
+
+    names = ["angie (10.0.0.2)", "angie (10.0.0.3)"]
+    assert list(ha.push_config_to_all_instances(db, "config")) == names
+    assert list(ha.push_bundle_to_all_instances(db, "bundle", {names[0]: "refused"})) == names
+    assert list(ha.reload_all_instances(db)) == names
+    two, three = (("http://10.0.0.2:9100", "u", "p"), ("http://10.0.0.3:9100", "u", "p"))
+    assert asked == [("push_config", *two), ("push_config", *three), ("push_bundle", *three),
+                     ("reload_remote", *two), ("reload_remote", *three)]
 
 
 def test_apply_says_which_node_is_behind(db, monkeypatch):

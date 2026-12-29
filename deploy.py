@@ -1380,7 +1380,14 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         print("Error: rsync failed.", file=sys.stderr)
         return 1
 
-    # Ensure data directories exist on remote
+    print("\nEnsuring .env exists on remote...")
+    _remote_docker(
+        host, user, ssh_password, sudo_prefix, remote_path,
+        "test -f .env || cp .env.example .env",
+    )
+
+    # After it, because DATA_DIR comes from there. Unlike Compose, Swarm does not
+    # create the source of a bind mount.
     print("\nEnsuring data directories exist on remote...")
     ha_dirs_cmd = ""
     if ha_enabled:
@@ -1397,11 +1404,6 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         ssh_password,
     )
 
-    print("\nEnsuring .env exists on remote...")
-    _remote_docker(
-        host, user, ssh_password, sudo_prefix, remote_path,
-        "test -f .env || cp .env.example .env",
-    )
     print("Ensuring MCP tokens are set (required by stack deploy)...")
     _remote_docker(
         host, user, ssh_password, sudo_prefix, remote_path,

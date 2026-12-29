@@ -651,11 +651,11 @@ python3 deploy.py --target swarm \
 
 When `HA_ENABLED=true` + `SWARM_MODE=true`:
 - **Angie**: 2 replicas, Swarm ingress mesh provides the VIP (no keepalived)
-- **Policy-agent**: 2 replicas (dnsrr), reached over TCP XNAP `policy-agent:9000`
+- **Policy-agent**: 2 replicas behind one service address, reached over TCP XNAP `policy-agent:9000`
 - **Valkey**: primary + replica + 3 Sentinels for quorum failover
 - **Policy state**: strict rate-limit counters, post-trip bans, and Page-Protect trust/cxid state replicate through Valkey when HA is enabled or multiple policy-agent replicas are configured; `local` rate rules remain per-agent, and `POLICY_STATE_SHARED=never` restores the legacy memory-only behavior
 - **Config sync**: the API pushes `angie.conf` + the policy bundle to every
-  instance via each replica's receiver API (`tasks.angie` dnsrr)
+  replica's receiver API (`tasks.angie` resolves to all of them)
 - **File sync**: see below
 - **No keepalived**: Swarm's routing mesh handles failover
 
@@ -775,6 +775,50 @@ Operational caveats:
   bring-up. Production Sentinel deployments should use three independent
   Sentinel instances and quorum 2.
 
+#### Number of replicas
+
+With `HA_ENABLED=true`, `install.sh` takes `SWARM_ANGIE_REPLICAS` (2),
+`SWARM_AGENT_REPLICAS` (2), `SWARM_VALKEY_REPLICA_REPLICAS` (1) and
+`SWARM_SENTINEL_REPLICAS` (3) from its environment, or else from `.env`. Without
+HA there is one Angie and one policy agent, whatever `.env` says.
+
+#### Data folders on other nodes
+
+Swarm does not create a missing folder for a service. `install.sh` and `deploy.py`
+create them on the manager. On every other node, create `angie`, `certs` and
+`valkey-replica` below the same `DATA_DIR` yourself. Without them, Swarm rejects
+tasks there with "bind source path does not exist" and may go back to the settings
+from before the update; `install.sh` then names the service. Create the folders and
+run the update again.
+
+Do not create `postgresql` and `valkey` there: PostgreSQL and the Valkey primary
+could then start on that node with an empty folder instead of your data.
+
+#### Visitor addresses in Swarm
+
+Swarm's routing mesh replaces the address of every visitor with an internal one,
+like `10.0.0.2`. IP rules, bans, GeoIP and rate limits per address then see all
+visitors as one, so a ban or a limit that one of them trips applies to everybody.
+As in Kubernetes (see below), every visitor is also believed about
+`X-Forwarded-Proto` and the PROXY protocol. There are two ways around this:
+
+- A load balancer in front that sends the address in a header. Turn on **Restore
+  Client IP** for the backend, and let nobody but the load balancer reach the nodes:
+  anyone else could send any address in that header.
+- Ports in host mode. Then each node only takes traffic for its own Angie, so run
+  at most one per node and put a load balancer or DNS in front of several nodes:
+
+  ```bash
+  docker service update --update-order stop-first \
+    --publish-rm 80 --publish-rm 443 \
+    --publish-add mode=host,published=80,target=80 \
+    --publish-add mode=host,published=443,target=443 \
+    corex_angie
+  ```
+
+  An update of coreX puts the ports of `docker-swarm.yml` back, so repeat this
+  after each one.
+
 ### Swarm-specific options
 
 | Option | Description | Default |
@@ -828,16 +872,17 @@ python3 deploy.py --target k8s-remote \
 | `--values-file` | Path to Helm values.yaml override | — |
 | `--image-tag` | Docker image tag for rebuilt images | `latest` |
 
-### Visitor addresses
+### Visitor addresses in Kubernetes
 
 By default, Kubernetes replaces the address of a visitor with that of a node. Bans,
 rate limits and logs then see only nodes. Every visitor is also believed about
 `X-Forwarded-Proto` and the PROXY protocol, because coreX believes private networks
 as long as there are no lists under **Restore Client IP — Trusted Proxy/CDN Sources**.
-This keeps the addresses (the service is called `<release name>-corex`):
+This in your values file keeps the addresses:
 
-```bash
-kubectl -n corex patch service corex-corex -p '{"spec":{"externalTrafficPolicy":"Local"}}'
+```yaml
+corexService:
+  externalTrafficPolicy: Local
 ```
 
 If your load balancer is a proxy itself, put only its addresses on such a list.

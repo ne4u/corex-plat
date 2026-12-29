@@ -11,12 +11,14 @@ Covers:
 
 import inspect
 import os
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import pytest
+import yaml
 
 import deploy
 
@@ -200,6 +202,52 @@ def test_gateway_and_captcha_follow_a_valkey_failover():
     templates = REPO_ROOT / "k8s/charts/corex-manager/templates"
     assert (templates / "statefulset.yaml").read_text().count("name: VALKEY_SENTINEL_ENABLED") == 2
     assert "name: VALKEY_SENTINELS" in (templates / "cap.yaml").read_text()
+
+
+def test_swarm_data_folders_are_made_after_env():
+    """The command reads .env. Without the folders, Swarm rejects the tasks."""
+    src = inspect.getsource(deploy._deploy_swarm)
+    assert src.index("cp .env.example .env") < src.index("mkdir -p \\\"$DATA_DIR")
+
+
+def _swarm_services():
+    return yaml.safe_load((REPO_ROOT / "docker-swarm.yml").read_text())["services"]
+
+
+@pytest.mark.parametrize("name", list(_swarm_services()))
+def test_swarm_can_deploy_the_service(name):
+    """What `docker compose config` accepts and `docker stack deploy` does not."""
+    service = _swarm_services()[name]
+    # "port published with ingress mode can't be used with dnsrr mode". And
+    # Angie would keep the address of an agent from before its restart.
+    assert "endpoint_mode" not in service["deploy"]
+    assert service.get("entrypoint") != []  # ignored: the image's own one runs
+    # Three failures in the whole life of a service would be its end. On the
+    # first start, the api fails until postgres is up.
+    assert "max_attempts" not in service["deploy"]["restart_policy"]
+    # The inner variable would not be replaced.
+    assert not re.search(r"\$\{[^}]*\$\{", (REPO_ROOT / "docker-swarm.yml").read_text())
+
+
+def test_swarm_nodes_need_no_file_of_the_manager():
+    """A path next to docker-swarm.yml exists on the manager only."""
+    for name, service in _swarm_services().items():
+        for volume in service.get("volumes", []):
+            assert not str(volume).startswith("./"), name
+
+
+def test_swarm_sentinels_have_the_settings_of_the_file():
+    """They write it themselves, see above."""
+    script = _swarm_services()["valkey-sentinel"]["command"][-1].replace("$$S", "mymaster")
+    for line in (REPO_ROOT / "valkey" / "sentinel.conf").read_text().splitlines():
+        if line and not line.startswith("#"):
+            assert line in script
+
+
+def test_swarm_angie_asks_the_agent_over_tcp():
+    """.env has the unix socket of the other installations, and must not win."""
+    assert "POLICY_AGENT_SOCKET=tcp:policy-agent:9000" in _swarm_services()["api"]["environment"]
+    assert "POLICY_AGENT_SOCKET=unix:" in (REPO_ROOT / ".env.example").read_text()
 
 
 def test_every_swarm_valkey_announces_its_service_name():

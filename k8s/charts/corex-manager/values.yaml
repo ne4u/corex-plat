@@ -5,8 +5,14 @@
 # -- Global namespace override (defaults to .Release.Namespace)
 namespaceOverride: ""
 
+# -- DNS domain of the cluster. Angie needs full names: unlike other programs,
+# it does not use the search domains of the pod.
+clusterDomain: cluster.local
+
 # -- Image references. For local dev, build the Dockerfiles and load into
-# kind/minikube, then set pullPolicy: Never. For prod, push to a registry.
+# kind/minikube, then set pullPolicy: Never. For prod, push to a registry, or
+# use the published images: repository ghcr.io/ne4u/corex-plat-api (and so on)
+# with the first 12 characters of a commit on main as the tag.
 image:
   api:
     repository: corex-plat-api
@@ -41,9 +47,14 @@ image:
 corexPod:
   # -- replicas (Angie is stateful; keep 1 unless you have a multi-node plan)
   # -- When ha.enabled is true, set this to 2+ for Angie redundancy.
+  # Set it here, not with `kubectl scale`: the pods may only control themselves
+  # by name, and the names are made from this number.
   replicas: 1
-  # -- shareProcessNamespace allows the api container to signal the policy-agent PID
-  shareProcessNamespace: true
+  # -- Keep this off. The api reloads and restarts Angie, the policy agent and
+  # Vector by a signal to process 1 of their container. With a shared process
+  # namespace that is the pause process of the pod: a reload would do nothing,
+  # and the restart of one container would restart all of them.
+  shareProcessNamespace: false
   # -- Angie (edge) container config
   angie:
     # -- run as root (needed for angie master worker + socket + NET_ADMIN)
@@ -52,9 +63,14 @@ corexPod:
       add:
         - NET_ADMIN
         - NET_RAW
-    sysctls:
-      - net.core.somaxconn=65535
-      - net.ipv4.tcp_max_syn_backlog=65535
+    # -- Kernel settings of the pod, for many new connections per second.
+    # Kubernetes calls these two unsafe: a node refuses the pod
+    # (SysctlForbidden) unless its kubelet allows them with
+    # --allowed-unsafe-sysctls=net.core.somaxconn,net.ipv4.tcp_max_syn_backlog
+    # sysctls:
+    #   - net.core.somaxconn=65535
+    #   - net.ipv4.tcp_max_syn_backlog=65535
+    sysctls: []
     resources:
       requests:
         cpu: 100m
@@ -96,10 +112,22 @@ corexPod:
 vector:
   enabled: true
 
+# -- What the api may do in the cluster: read its own pod, its logs, run commands
+# in its containers (check and reload Angie), and delete it (last resort of a
+# restart). Only the api container gets the token.
+serviceAccount:
+  # -- Create the ServiceAccount, Role and RoleBinding. If false, `name` must be
+  # an account that has these rights.
+  create: true
+  # -- Defaults to <release>-corex (or "default" if create is false)
+  name: ""
+  annotations: {}
+
 # -- High Availability (HA) — disabled by default.
-# When enabled, set corexPod.replicas to 2+ and valkey.replicas to 2+.
-# The chart adds a headless service for pod discovery, the remote-node
-# receiver port on the angie container, Valkey Sentinel, and HA env vars.
+# When enabled, set corexPod.replicas to 2+ and valkey.replicas to 2+, and
+# secrets.remoteNodeApiPassword.
+# The chart opens the remote-node receiver port on the angie container, tells
+# the api of all pods, and adds Valkey Sentinel and HA env vars.
 ha:
   enabled: false
   # -- Remote-node receiver port between Angie instances
@@ -125,19 +153,23 @@ ha:
     downAfterMilliseconds: 5000
     failoverTimeout: 30000
 
-# -- Persistence for angie-data (shared volume)
+# -- Persistence for angie-data: the running config, WAF rules and GeoIP
+# databases. Without it, a new pod answers every request with 503 until the next
+# Apply. All pods share this volume: with replicas on more than one node, use a
+# storage class and accessMode for ReadWriteMany, or the second pod does not start.
 angieData:
   persistence:
-    enabled: false
+    enabled: true
     # -- Storage class (e.g. standard, gp2, local-path). If empty, uses cluster default.
     storageClass: ""
     size: 5Gi
     accessMode: ReadWriteOnce
 
-# -- Persistence for certs
+# -- Persistence for certs. Without it, a new pod starts without the
+# certificates. All pods share this volume as well.
 certs:
   persistence:
-    enabled: false
+    enabled: true
     storageClass: ""
     size: 1Gi
     accessMode: ReadWriteOnce
@@ -149,7 +181,7 @@ postgres:
   image: postgres:19-alpine
   database: haproxy_manager
   user: haproxy
-  password: ""  # -- set a strong password!
+  password: ""  # -- required: set a strong password!
   persistence:
     storageClass: ""
     size: 10Gi
@@ -208,6 +240,7 @@ valkey:
 cap:
   enabled: true
   image: tiago2/cap:4.1.5
+  # -- Required: at least 12 characters, or Cap does not start
   adminKey: ""
   resources:
     requests:
@@ -239,6 +272,10 @@ corexService:
   nodePort: ""
   # -- LoadBalancer annotations (e.g. for cloud provider config)
   annotations: {}
+  # -- "Local" keeps the visitor's address, which IP rules, rate limits and GeoIP
+  # need. Only nodes with a coreX pod then take traffic. The Kubernetes default,
+  # "Cluster", can replace it with the address of a node.
+  externalTrafficPolicy: ""
 
 # -- MCP Gateway (Rust; optional)
 mcpGateway:
@@ -295,8 +332,10 @@ env:
   ACME_SH_ENABLED: "true"
   # Legacy/unused: Angie resolvers are unnamed and deployment-global.
   HAPROXY_RESOLVER_NAME: "kube-dns"
-  # Cluster DNS nameserver used by server resolve entries.
-  HAPROXY_RESOLVER_NAMESERVER: "169.254.25.10:53"
+  # DNS server that Angie asks for the names of backends. Empty: the one that
+  # Kubernetes gives the pod. Use full names for backends in the cluster, like
+  # shop.default.svc.cluster.local.
+  HAPROXY_RESOLVER_NAMESERVER: ""
   # Connections per Angie worker. Unset: 16384 to 65535, depending on the number
   # of workers, which is Angie's CPU limit (corexPod.angie.resources). Each one
   # reserves about 420 bytes in every worker.
@@ -315,6 +354,7 @@ secrets:
   secretKey: ""
   adminPassword: ""
   remoteNodeApiUser: "admin"
+  # -- Required with ha.enabled
   remoteNodeApiPassword: ""
   # -- Use an existing Secret for all secret env vars
   existingSecret: ""

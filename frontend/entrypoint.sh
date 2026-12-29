@@ -32,4 +32,14 @@ if [ -n "$RESOLVER" ] && [ -f "$ANGIE_CONF" ]; then
     echo "Angie resolver set to: $RESOLVER"
 fi
 
+# host:port of the API. Angie's resolver ignores the search domains, so on
+# Kubernetes this has to be a full name, which the Helm chart sets.
+if [ -n "$API_UPSTREAM" ] && [ -f "$ANGIE_CONF" ]; then
+    case "$API_UPSTREAM" in
+        *[!A-Za-z0-9.:_-]*) echo "API_UPSTREAM must be host:port, not: $API_UPSTREAM" >&2; exit 1 ;;
+    esac
+    sed -i "s/^    server .* resolve;/    server $API_UPSTREAM resolve;/" "$ANGIE_CONF"
+    echo "API upstream set to: $API_UPSTREAM"
+fi
+
 exec "$@"
