@@ -161,7 +161,7 @@ export default function VirtualPatchesTab({ data: site }: { data: Pick<WafData, 
                     </select>
                   </td>
                   <td className="py-2.5 pe-4 tabular-nums">
-                    {p.hits_24h > 0 ? <Link to={`/waf?tab=events&module=waf&search=${commonStart(p.rule_ids)}`} className={LINK}>{p.hits_24h}</Link> : 0}
+                    {p.hits_24h > 0 ? <Link to={`/logs?tab=events&module=waf&search=${commonStart(p.rule_ids)}`} className={LINK}>{p.hits_24h}</Link> : 0}
                   </td>
                   <td className="py-2.5 pe-4"><IconButton icon={Eye} aria-label={t('common:actions.details')} onClick={() => setDetail(p.id)} /></td>
                 </tr>

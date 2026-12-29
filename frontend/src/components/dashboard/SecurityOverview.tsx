@@ -15,7 +15,7 @@ const AttackChart = lazy(() => import('./AttackChart'))
 /** Cards before "Show all". */
 const FIRST = 6
 const DAY = 86400 * 1000
-const EVENTS = '/waf?tab=events&module=waf'
+const EVENTS = '/logs?tab=events&module=waf'
 
 /** The names that the WAF page has for the attack types of the metrics. */
 const TYPES: Record<string, string> = {

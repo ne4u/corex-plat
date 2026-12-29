@@ -116,7 +116,7 @@ export default function PoliciesTab({ data, health, onAdd, onVersions, onRefresh
                       <div className="mt-1 text-xs text-muted-foreground">
                         {mode === 'block' && p.action !== 'block' && <div>{t(`pages:waf.actions.${p.action}`)}</div>}
                         {mode === 'block' && p.action === 'block' && <div>{t('pages:waf.policies.status', { status: p.status_code ?? 403 })}</div>}
-                        {mode === 'detect' && <Link to={`/waf?tab=events&module=waf&result=wouldBlock${p.listener_id ? `&listener=${p.listener_id}` : ''}`} className={LINK}>{t('pages:waf.policies.wouldBlock')}</Link>}
+                        {mode === 'detect' && <Link to={`/logs?tab=events&module=waf&result=wouldBlock${p.listener_id ? `&listener=${p.listener_id}` : ''}`} className={LINK}>{t('pages:waf.policies.wouldBlock')}</Link>}
                         {p.fail_open && <div>{t('pages:waf.policies.failOpen')}</div>}
                       </div>
                     </td>
