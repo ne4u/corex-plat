@@ -353,7 +353,7 @@
     },
     "processCharts": {
       "dataplaneCpuLoad": "تحميل معالج coreX",
-      "dataplaneMemoryUsage": "استخدام ذاكرة coreX"
+      "dataplaneMemoryUsage": "مناطق الذاكرة المشتركة"
     },
     "serverStatusTable": {
       "title": "حالة الخادم",

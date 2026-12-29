@@ -353,7 +353,7 @@
     },
     "processCharts": {
       "dataplaneCpuLoad": "coreX CPU 부하",
-      "dataplaneMemoryUsage": "coreX 메모리 사용량"
+      "dataplaneMemoryUsage": "공유 메모리 영역"
     },
     "serverStatusTable": {
       "title": "서버 상태",

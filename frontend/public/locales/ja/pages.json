@@ -353,7 +353,7 @@
     },
     "processCharts": {
       "dataplaneCpuLoad": "coreX CPU負荷",
-      "dataplaneMemoryUsage": "coreXメモリ使用量"
+      "dataplaneMemoryUsage": "共有メモリゾーン"
     },
     "serverStatusTable": {
       "title": "サーバーステータス",

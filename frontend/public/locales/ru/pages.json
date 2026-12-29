@@ -353,7 +353,7 @@
     },
     "processCharts": {
       "dataplaneCpuLoad": "Загрузка CPU coreX",
-      "dataplaneMemoryUsage": "Использование памяти coreX"
+      "dataplaneMemoryUsage": "Зоны общей памяти"
     },
     "serverStatusTable": {
       "title": "Статус серверов",

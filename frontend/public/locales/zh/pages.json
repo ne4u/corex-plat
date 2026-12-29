@@ -353,7 +353,7 @@
     },
     "processCharts": {
       "dataplaneCpuLoad": "coreX CPU 负载",
-      "dataplaneMemoryUsage": "coreX 内存使用"
+      "dataplaneMemoryUsage": "共享内存区"
     },
     "serverStatusTable": {
       "title": "服务器状态",

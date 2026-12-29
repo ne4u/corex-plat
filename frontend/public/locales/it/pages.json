@@ -353,7 +353,7 @@
     },
     "processCharts": {
       "dataplaneCpuLoad": "Carico CPU coreX",
-      "dataplaneMemoryUsage": "Utilizzo memoria coreX"
+      "dataplaneMemoryUsage": "Zone di memoria condivisa"
     },
     "serverStatusTable": {
       "title": "Stato Server",

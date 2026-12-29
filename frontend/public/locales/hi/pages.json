@@ -353,7 +353,7 @@
     },
     "processCharts": {
       "dataplaneCpuLoad": "coreX CPU लोड",
-      "dataplaneMemoryUsage": "coreX मेमोरी उपयोग"
+      "dataplaneMemoryUsage": "साझा मेमोरी ज़ोन"
     },
     "serverStatusTable": {
       "title": "सर्वर स्थिति",

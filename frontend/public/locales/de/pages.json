@@ -353,7 +353,7 @@
     },
     "processCharts": {
       "dataplaneCpuLoad": "coreX CPU-Auslastung",
-      "dataplaneMemoryUsage": "coreX-Speichernutzung"
+      "dataplaneMemoryUsage": "Shared-Memory-Zonen"
     },
     "serverStatusTable": {
       "title": "Server-Status",

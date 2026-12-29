@@ -418,7 +418,7 @@
     },
     "processCharts": {
       "dataplaneCpuLoad": "coreX CPU load",
-      "dataplaneMemoryUsage": "coreX memory usage"
+      "dataplaneMemoryUsage": "Shared memory zones"
     },
     "serverStatusTable": {
       "title": "Server Status",
