@@ -46,6 +46,18 @@ def test_create_rejects_unknown_ca(client):
     assert r.status_code == 400
 
 
+def test_unknown_provider_is_an_error_that_names_the_known_ones(client, db):
+    r = client.post("/api/v1/certificates", json=_le(provider="upload"))
+    assert r.status_code == 422
+    error = r.json()["detail"][0]
+    assert error["loc"] == ["body", "provider"]
+    assert "'letsencrypt' or 'custom'" in error["msg"]
+    assert db.query(Certificate).count() == 0
+
+    cert_id = client.post("/api/v1/certificates", json=_le()).json()["id"]
+    assert client.put(f"/api/v1/certificates/{cert_id}", json={"provider": "upload"}).status_code == 422
+
+
 def test_create_rejects_duplicate_domain(client):
     assert client.post("/api/v1/certificates", json=_le()).status_code == 200
     r = client.post("/api/v1/certificates", json=_le(name="site-2"))
