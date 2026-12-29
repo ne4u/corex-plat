@@ -133,9 +133,10 @@ export function problemsOf(r: RateLimit, data: Pick<LimitsData, 'noAsn' | 'noLog
   ].filter((problem): problem is string => !!problem)
 }
 
-/** Whether the kernel drops all that comes from who a limit by this key blocks (mirror_rate_ban in policy-agent/src/agent.rs). */
-export function dropsInKernel(key: string, xdp: XdpState | null): boolean {
+/** Whether the kernel drops all that comes from who a limit by this key blocks (mirror_rate_ban and drop_in_kernel in policy-agent/src/agent.rs). */
+export function dropsInKernel(action: string, key: string, xdp: XdpState | null): boolean {
+  if (!['block', 'tarpit'].includes(action)) return false
   if (!xdp?.settings.enabled || !xdp.settings.mirror_rate_bans || !xdp.preflight.ready) return false
-  if (key === 'ja4t') return xdp.settings.ja4t_mode === 'enforce'
+  if (key === 'ja4t') return action === 'block' && xdp.settings.ja4t_mode === 'enforce'
   return key === 'src' && xdp.settings.mode === 'enforce' && !xdpProblem(xdp)
 }

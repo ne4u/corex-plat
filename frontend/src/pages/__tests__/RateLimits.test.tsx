@@ -418,6 +418,20 @@ describe('RateLimits dialog', () => {
     set('Keep blocking for', '')
     expect(dialog().queryByText(/^XDP takes over this block/)).not.toBeInTheDocument()
   })
+
+  it('says that nobody gets an answer when XDP drops who has to wait otherwise', async () => {
+    await add({ xdp: { ...XDP, settings: { ...XDP.settings, ja4t_mode: 'enforce' } } })
+    const waits = () => !!dialog().queryByText(/^Requests over the limit have to wait 5 seconds/)
+    const dropped = () => !!dialog().queryByText(/^Host Defense takes over: the client gets no answer/)
+    await choose('When there are more', 'tarpit')
+    await waitFor(() => expect([dropped(), waits()]).toEqual([true, false]))
+    expect(dialog().queryByText(/^XDP takes over this block/)).not.toBeInTheDocument()
+    await choose('Count separately by', 'ja4t')
+    expect([dropped(), waits()]).toEqual([false, true])
+    await choose('Count separately by', 'src')
+    set('Keep blocking for', '')
+    expect([dropped(), waits()]).toEqual([false, true])
+  })
 })
 
 describe('texts', () => {

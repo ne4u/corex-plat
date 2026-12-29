@@ -135,22 +135,30 @@ impl BanTables {
         true
     }
 
-    /// Edge-only source ban (see [`Self::edge_ips`]).
-    pub fn ban_edge_ip(&self, ip: IpAddr, ttl: Duration) {
+    /// Edge-only source ban (see [`Self::edge_ips`]). A ban that ends later
+    /// stays as it is: it may be of another rate limit. False if the table is
+    /// full.
+    pub fn ban_edge_ip(&self, ip: IpAddr, ttl: Duration) -> bool {
         let ip = corex_xdp::ban_addr(ip);
         // Bounded: a spoofed-source flood must not grow memory without limit.
         // Refusals are healed by the next trip of the same rate limit.
         if self.edge_ips_len.load(Ordering::Relaxed) >= EDGE_IPS_MAX
             && !self.edge_ips.contains_key(&ip)
         {
-            return;
+            return false;
         }
-        if self.edge_ips.insert(ip, Instant::now() + ttl).is_none() {
-            self.edge_ips_len.fetch_add(1, Ordering::Relaxed);
-        }
+        let until = Instant::now() + ttl;
+        self.edge_ips
+            .entry(ip)
+            .and_modify(|end| *end = until.max(*end))
+            .or_insert_with(|| {
+                self.edge_ips_len.fetch_add(1, Ordering::Relaxed);
+                until
+            });
         if let Some(o) = self.observer.get() {
             o.ip_banned(ip, ttl);
         }
+        true
     }
 
     pub fn unban_ip(&self, ip: &IpAddr) -> bool {
@@ -384,17 +392,29 @@ mod tests {
             }
         }
         assert_eq!(t.edge_ips.len(), EDGE_IPS_MAX);
-        t.ban_edge_ip(ip(EDGE_IPS_MAX), hour);
+        assert!(!t.ban_edge_ip(ip(EDGE_IPS_MAX), hour), "full");
         assert!(!t.edge_ips.contains_key(&ip(EDGE_IPS_MAX)), "full");
-        t.ban_edge_ip(ip(0), hour);
-        t.ban_edge_ip(ip(1), Duration::ZERO);
+        assert!(t.ban_edge_ip(ip(0), hour), "known");
         assert!(*t.edge_ips.get(&ip(0)).unwrap() > Instant::now(), "known");
+        t.unban_ip(&ip(1));
         t.sweep();
-        t.ban_edge_ip(ip(EDGE_IPS_MAX), hour);
+        assert!(t.ban_edge_ip(ip(EDGE_IPS_MAX), hour));
         assert!(t.edge_ips.contains_key(&ip(EDGE_IPS_MAX)));
         t.clear_all();
         t.ban_edge_ip(ip(1), hour);
         assert_eq!((t.edge_ips.len(), t.edge_ips_len.load(Ordering::Relaxed)), (1, 1));
+    }
+
+    #[test]
+    fn a_shorter_edge_ban_does_not_cut_a_longer_one() {
+        let t = BanTables::default();
+        let ip = "203.0.113.7".parse().unwrap();
+        for (secs, left) in [(60, 60), (3600, 3600), (60, 3600)] {
+            t.ban_edge_ip(ip, Duration::from_secs(secs));
+            let edge = t.active_edge_ips();
+            assert_eq!(edge.len(), 1);
+            assert!((left - 5..=left).contains(&edge[0].1.as_secs()), "{secs}: {:?}", edge[0].1);
+        }
     }
 
     #[test]

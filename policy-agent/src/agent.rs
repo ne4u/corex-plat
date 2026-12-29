@@ -109,6 +109,7 @@ use crate::modules::rules::{self, src_ip, PreparedAst, RuleEngine, RuleHit, Rule
 use crate::modules::state::{SharedState, StateEvent};
 use crate::modules::transforms::{self, Transforms};
 use crate::modules::waf::{self, OnMatch, Waf};
+use crate::modules::NO_ANSWER;
 
 /// HAProxy `http-request tarpit` held the request for `timeout tarpit`
 /// (falling back to the generated 5s `timeout connect`) before denying.
@@ -797,6 +798,18 @@ impl PolicyAgent {
                 self.ban_ja4t(fp, ttl);
             }
         }
+    }
+
+    /// `tarpit` where Host Defense takes over: the kernel drops the client for
+    /// `ttl`, and nobody holds or answers its requests any more. False if the
+    /// kernel only counts, cannot be reached or lets this client through, and
+    /// for limits that go by anything but the address.
+    fn drop_in_kernel(&self, cfg: &RateLimitCfg, req: &Request, ttl: Duration) -> bool {
+        if cfg.action != "tarpit" || !rate_limit_is_ip_keyed(cfg) || !self.xdp.wants_rate_ip_bans() {
+            return false;
+        }
+        let Some(ip) = src_ip(req) else { return false };
+        self.bans.ban_edge_ip(ip, ttl) && self.xdp.drops_banned_ip(ip)
     }
 
     /// Current bundle snapshot — the debug API reads agent state through
@@ -2711,28 +2724,41 @@ impl PolicyAgent {
                     }
                 },
                 // block | tarpit — both deny and apply the post-trip ban; tarpit
-                // first holds this stream open for TARPIT_DELAY.
+                // first holds this stream open for TARPIT_DELAY, or leaves the
+                // client to the kernel.
                 _ => {
-                    let status = cfg.response_code.unwrap_or(own_status);
-                    let (left, detail) = match over {
+                    let (left, for_secs, mut detail) = match over {
                         Over::Banned => {
-                            let left = self.bans.remaining_key_secs(&rate_ban_key(cfg, key));
-                            (left.map(u64::from), json!({"msg": format!("{kind} '{name}' ban")}))
+                            let left = self.bans.remaining_key_secs(&rate_ban_key(cfg, key)).map(u64::from);
+                            // Unknown in its last second.
+                            (left, left.unwrap_or(1), json!({"msg": format!("{kind} '{name}' ban")}))
                         }
                         Over::Tripped { retry_after_secs } => {
                             ban(if cfg.action == "tarpit" { ban_secs.max(1) } else { ban_secs });
                             self.mirror_rate_ban(&cfg.rate_key, &cfg.action, req, Duration::from_secs(ban_secs));
-                            (Some(retry_after_secs), json!({
+                            (Some(retry_after_secs), ban_secs, json!({
                                 "msg": format!("{kind} '{name}' tripped"),
                                 "window_secs": window_secs,
                                 "retry_after_secs": retry_after_secs,
                             }))
                         }
                     };
+                    // Also for a ban that is known already: another agent, or
+                    // this one before a restart, may have made it.
+                    let dropped = ban_secs > 0 && self.drop_in_kernel(cfg, req, Duration::from_secs(for_secs));
+                    let status = if dropped { NO_ANSWER as u16 } else { cfg.response_code.unwrap_or(own_status) };
                     if cfg.log {
+                        if dropped {
+                            detail["dropped_for_secs"] = for_secs.into();
+                        }
                         self.events.record(req, "ratelimit", EvAction::Deny(status), detail);
                     }
                     let v = Verdict::deny(status as i32, &format!("policy: {kind} {name}"));
+                    if dropped {
+                        // Not kept by Angie: there is hardly a next request, and
+                        // one after the ban was lifted must get through.
+                        return OverLimit::Deny(Box::new(maybe_cache_rate_deny(v, false, None, no_log || cfg.no_log)));
+                    }
                     // A kept verdict would answer the next requests at once, and
                     // they have to wait as well. In a flood, that is what we want.
                     let held = self.tarpit_delay_if(&cfg.action).await;
@@ -4800,6 +4826,111 @@ mod tests {
         assert!(edge.iter().any(|(i, ttl)| *i == ip && ttl.as_secs() > 60));
         // The agent keeps its own per-rule verdict; no blanket 403 ban.
         assert!(!agent.bans.is_banned_ip(&ip));
+    }
+
+    /// An agent whose kernel maps are in memory. The sidecar allows 10.0.0.0/8.
+    fn agent_on_maps(bundle: PolicyBundle) -> (Arc<PolicyAgent>, corex_xdp::mem::MemSource) {
+        use crate::modules::xdp::{Applied, XdpMirror};
+        let mem = corex_xdp::mem::MemSource::new();
+        corex_xdp::XdpMaps::new(Box::new(mem.clone()), Duration::from_secs(60))
+            .put_net(corex_xdp::NetSet::Allow, "10.0.0.0/8".parse().unwrap(), None, 0, corex_xdp::REASON_ALLOW)
+            .unwrap();
+        let applied = Applied::from_bundle(&bundle);
+        let mut agent = PolicyAgent::new(bundle, None).unwrap();
+        // The table tells its bans to the first one it was given.
+        agent.bans = Arc::new(BanTables::default());
+        let maps = mem.clone();
+        agent.xdp = XdpMirror::with_source(&agent.bans, move || Box::new(maps.clone()));
+        agent.xdp.apply(applied);
+        until(|| agent.xdp.status_json()["available"] == true);
+        (Arc::new(agent), mem)
+    }
+
+    /// Waits for the thread that writes the maps.
+    fn until(f: impl Fn() -> bool) {
+        for _ in 0..400 {
+            if f() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("not reached in time");
+    }
+
+    fn enforcing(rate_key: &str, action: &str) -> PolicyBundle {
+        let mut bundle = xdp_bundle(rate_key, action, true);
+        bundle.xdp.mode = crate::config::XdpMode::Enforce;
+        bundle
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tarpit_leaves_the_client_to_the_kernel_without_an_answer() {
+        let (agent, mem) = agent_on_maps(enforcing("src", "tarpit"));
+        let began = tokio::time::Instant::now();
+        // The second one was on its way when the ban was made.
+        for hit in ["trip", "ban"] {
+            let v = agent.handle(&http_request()).await;
+            assert_eq!((v.action.as_str(), v.status), ("deny", Some(NO_ANSWER)), "{hit}");
+            assert_eq!((v.body, v.cache_ttl), (None, None), "{hit}");
+        }
+        assert_eq!(began.elapsed(), Duration::ZERO, "nothing is held");
+        until(|| mem.dump(corex_xdp::MAP_BAN_V4).len() == 1);
+        let (key, val) = mem.dump(corex_xdp::MAP_BAN_V4).remove(0);
+        assert_eq!(key, [192, 0, 2, 1]);
+        let val = corex_xdp::Val::from_bytes(&val).unwrap();
+        // The clock of these maps stands still at one second.
+        assert_eq!(val.expires_ns, 1_000_000_000 + 120 * 1_000_000_000, "until the ban ends");
+
+        // Lifted: the kernel lets it through again, and so do we.
+        agent.bans.clear_all();
+        until(|| mem.dump(corex_xdp::MAP_BAN_V4).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tarpit_ban_of_another_agent_gets_to_the_kernel_with_the_next_request() {
+        let (agent, mem) = agent_on_maps(enforcing("src", "tarpit"));
+        agent.bans.ban_key("rlb:rl-flood:192.0.2.1", Duration::from_secs(90));
+        assert_eq!(agent.handle(&http_request()).await.status, Some(NO_ANSWER));
+        until(|| mem.dump(corex_xdp::MAP_BAN_V4).len() == 1);
+        let (_, ttl) = agent.bans.active_edge_ips()[0];
+        assert!((80..=90).contains(&ttl.as_secs()), "{ttl:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tarpit_holds_and_answers_where_the_kernel_does_not_drop() {
+        let from = |ip: [u8; 4]| {
+            let mut req = http_request();
+            req.fields.insert("src-ip".into(), Value::Ipv4(ip.into()));
+            req
+        };
+        let changed = |change: fn(&mut PolicyBundle)| {
+            let mut bundle = enforcing("src", "tarpit");
+            change(&mut bundle);
+            bundle
+        };
+        let cases = [
+            ("only counts", changed(|b| b.xdp.mode = crate::config::XdpMode::Monitor), http_request()),
+            ("sees a load balancer", changed(|b| b.xdp.mirror_ip_bans = false), http_request()),
+            ("is not told about limits", changed(|b| b.xdp.mirror_rate_bans = false), http_request()),
+            ("has no time to go by", changed(|b| b.rate_limits[0].duration_secs = 0), http_request()),
+            ("allows it, by the bundle", changed(|b| b.xdp.allow_cidrs = vec!["192.0.2.0/24".into()]), http_request()),
+            ("allows it, by the sidecar", changed(|_| {}), from([10, 1, 2, 3])),
+            ("knows no headers", changed(|b| b.rate_limits[0].rate_key = "header".into()), http_request()),
+        ];
+        for (kernel, bundle, req) in cases {
+            let (agent, _mem) = agent_on_maps(bundle);
+            let began = tokio::time::Instant::now();
+            let v = agent.handle(&req).await;
+            assert_eq!((v.action.as_str(), v.status), ("deny", Some(429)), "{kernel}");
+            assert_eq!(began.elapsed(), TARPIT_DELAY, "{kernel}");
+        }
+    }
+
+    #[tokio::test]
+    async fn block_still_answers_when_the_kernel_takes_over() {
+        let (agent, mem) = agent_on_maps(enforcing("src", "block"));
+        assert_eq!(agent.handle(&http_request()).await.status, Some(429));
+        until(|| mem.dump(corex_xdp::MAP_BAN_V4).len() == 1);
     }
 
     #[tokio::test]

@@ -49,7 +49,7 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use corex_xdp::{
     ban_addr, ja4t, Config, Ja4tKey, MapSource, NetSet, XdpMaps, MAP_BAN_V4, MAP_CONFIG,
     REASON_FEED, STAT_NAMES,
@@ -244,6 +244,10 @@ struct Shared {
     crowdsec: Mutex<Arc<Vec<(IpNet, Instant)>>>,
     /// Set by request paths when the queue overflowed.
     dirty: AtomicBool,
+    /// The networks that the kernel lets through whatever is banned, also those
+    /// that only the sidecar allows. None while the maps are out of reach or
+    /// the kernel does not have our modes.
+    passes: ArcSwapOption<Vec<IpNet>>,
 }
 
 enum Op {
@@ -327,6 +331,7 @@ impl XdpMirror {
                 snap: Mutex::new(Snapshot::default()),
                 crowdsec: Mutex::default(),
                 dirty: AtomicBool::new(false),
+                passes: ArcSwapOption::empty(),
             }),
             tx: OnceLock::new(),
             factory,
@@ -347,6 +352,19 @@ impl XdpMirror {
     pub fn wants_rate_ip_bans(&self) -> bool {
         let c = self.cfg.load();
         c.enabled && c.mirror_ip_bans && c.mirror_rate_bans
+    }
+
+    /// Whether the kernel drops what comes from `ip` once it is banned there,
+    /// so that nobody has to answer it: not if it only counts, cannot be
+    /// reached, or always lets this address through. Takes no lock.
+    pub fn drops_banned_ip(&self, ip: IpAddr) -> bool {
+        let c = self.cfg.load();
+        if !c.enabled || !c.mirror_ip_bans || c.mode != XdpMode::Enforce || !edge_safe_ip(ip) {
+            return false;
+        }
+        let ip = ip.to_canonical();
+        let passes = self.shared.passes.load();
+        passes.as_ref().is_some_and(|nets| !nets.iter().any(|net| net.contains(&ip)))
     }
 
     /// True when a JA4T-keyed trip should be mirrored.
@@ -875,6 +893,7 @@ impl Worker {
         };
         if !m.available() {
             self.available = false;
+            self.shared.passes.store(None);
             if let Ok(mut s) = self.shared.snap.lock() {
                 s.available = false;
                 s.last_error = Some("xdp-guard maps are not pinned (sidecar not running?)".into());
@@ -909,18 +928,31 @@ impl Worker {
             sample_rate: cfg.sample_rate,
             initialized: true,
         };
-        match m.read_config() {
-            Ok(cur) if cur == Some(want) => {}
-            Ok(_) => {
-                if let Err(e) = m.write_config(want) {
+        let configured = match m.read_config() {
+            Ok(cur) if cur == Some(want) => true,
+            Ok(_) => match m.write_config(want) {
+                Ok(()) => true,
+                Err(e) => {
                     report["config"] = json!({"error": e.to_string()});
                     first_err.get_or_insert(format!("config: {e}"));
+                    false
                 }
-            }
+            },
             Err(e) => {
                 first_err.get_or_insert(format!("config: {e}"));
+                false
             }
-        }
+        };
+        // Read back, as the sidecar allows networks that no bundle names.
+        let passes = match m.list_nets(NetSet::Allow) {
+            Ok(nets) if configured => Some(Arc::new(nets.into_iter().map(|(net, _)| net).collect())),
+            Ok(_) => None,
+            Err(e) => {
+                first_err.get_or_insert(format!("allow: {e}"));
+                None
+            }
+        };
+        self.shared.passes.store(passes);
         note(
             "ports",
             m.sync_ports(&cfg.ports),
@@ -1504,6 +1536,7 @@ mod tests {
             snap: Mutex::new(Snapshot::default()),
             crowdsec: Mutex::default(),
             dirty: AtomicBool::new(false),
+            passes: ArcSwapOption::empty(),
         });
         let src: Box<dyn MapSource> = Box::new(mem.clone());
         let bans = Arc::new(BanTables::default());
@@ -1752,6 +1785,53 @@ mod tests {
         mem.set_missing(false);
         mirror.send(Op::Reconcile);
         wait_for(|| count(&mem, MAP_BAN_V4) == 1 && mirror.status_json()["available"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn the_kernel_drops_a_banned_address_only_if_it_enforces_and_does_not_allow_it() {
+        let visitor = ip(198, 51, 100, 30);
+        let mem = MemSource::new();
+        // Only the sidecar knows about this one.
+        XdpMaps::new(Box::new(mem.clone()), Duration::from_secs(60))
+            .put_net(NetSet::Allow, "10.0.0.0/8".parse().unwrap(), None, 0, corex_xdp::REASON_ALLOW)
+            .unwrap();
+        let (_bans, mirror) = agent(&mem, 1);
+        assert!(!mirror.drops_banned_ip(visitor), "not configured");
+        let apply = |change: fn(&mut XdpCfg)| {
+            let mut cfg = cfg_on();
+            change(&mut cfg);
+            let before = mirror.shared.counters.reconciles.load(Ordering::Relaxed);
+            mirror.apply(Applied { cfg, allow: vec!["203.0.113.0/24".parse().unwrap()], ..Default::default() });
+            if mirror.enabled() {
+                // The writer has started on it, and the next one comes after that.
+                wait_for(|| mirror.shared.counters.reconciles.load(Ordering::Relaxed) > before);
+                mirror.send(Op::Reconcile);
+                wait_for(|| mirror.shared.counters.reconciles.load(Ordering::Relaxed) > before + 1);
+            }
+        };
+
+        apply(|_| {});
+        wait_for(|| mirror.drops_banned_ip(visitor));
+        assert!(mirror.drops_banned_ip("::ffff:198.51.100.30".parse().unwrap()));
+        assert!(mirror.drops_banned_ip("2001:db8::1".parse().unwrap()));
+        for passed in ["203.0.113.7", "::ffff:203.0.113.7", "10.1.2.3", "127.0.0.1"] {
+            assert!(!mirror.drops_banned_ip(passed.parse().unwrap()), "{passed}");
+        }
+
+        apply(|cfg| cfg.mode = XdpMode::Monitor);
+        assert!(!mirror.drops_banned_ip(visitor), "only counts");
+        apply(|cfg| cfg.mirror_ip_bans = false);
+        assert!(!mirror.drops_banned_ip(visitor), "sees a load balancer");
+        apply(|cfg| cfg.enabled = false);
+        assert!(!mirror.drops_banned_ip(visitor), "off");
+
+        apply(|_| {});
+        wait_for(|| mirror.drops_banned_ip(visitor));
+        mem.set_missing(true);
+        wait_for(|| !mirror.drops_banned_ip(visitor));
+        mem.set_missing(false);
+        mirror.send(Op::Reconcile);
+        wait_for(|| mirror.drops_banned_ip(visitor));
     }
 
     #[test]
