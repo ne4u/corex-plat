@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Eye, Pencil, Trash2 } from 'lucide-react'
-import { isHtml, listenersOf, pageFor, pageTitle, ResponsePage, statusLabel, typeName } from '../../lib/responsePages'
+import { isHtml, isOnlyForRefused, listenersOf, pageFor, pageTitle, ResponsePage, statusLabel, typeName } from '../../lib/responsePages'
 import { isHttp } from '../../lib/headers'
 import { Problem } from '../pageProtect/layout'
 import { Badge, IconButton } from '../ui'
@@ -62,6 +62,7 @@ export default function ResponsePageCard({ page, pages, labels, listeners, rules
           {isHtml(page.content_type) && <p className="[overflow-wrap:anywhere]"><bdi>{pageTitle(page)}</bdi></p>}
           <div className="space-y-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
             {where() && <p>{where()}</p>}
+            {shown.length > 0 && isOnlyForRefused(page.code) && <p>{t('pages:customResponsePages.onlyRefused')}</p>}
             {rules.length > 0 && <p>{t('pages:customResponsePages.usedByRules', { names: rules.join(', ') })}</p>}
           </div>
           {never && rules.length === 0 && <Problem>{t('pages:customResponsePages.replaced', { name: instead })}</Problem>}

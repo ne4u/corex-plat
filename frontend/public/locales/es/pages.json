@@ -781,6 +781,7 @@
       "onlyRules": "Solo la muestran las reglas"
     },
     "usedByRules": "Usada por las reglas: {{names}}",
+    "onlyRefused": "Solo para solicitudes que una regla o un límite rechaza con este estado.",
     "replacedOn": "No se muestra en {{listeners}}. Allí los visitantes ven «{{name}}»."
   },
   "globalOptions": {
@@ -2458,7 +2459,7 @@
       "block": "Las solicitudes que superan el límite se rechazan y nunca llegan a la aplicación.",
       "challenge": "Los visitantes que superan el límite deben resolver un desafío. Después, este límite los deja pasar y las comprobaciones siguientes se siguen aplicando.",
       "tarpit": "Las solicitudes que superan el límite deben esperar 5 segundos y luego se rechazan. Esto frena a los clientes que esperan cada respuesta.",
-      "tarpitDropped": "Host Defense se encarga: el cliente no recibe respuesta. Hasta que termine el bloqueo, el servidor descarta todo lo que envía, en todos los listeners. Las direcciones que nunca se descartan esperan 5 segundos y luego se rechazan.",
+      "tarpitDropped": "Host Defense se encarga: el cliente no recibe respuesta. Hasta que termine el bloqueo, el servidor descarta todo lo que envía a los puertos protegidos. En otros puertos, y desde direcciones que nunca se descartan, las solicitudes esperan 5 segundos y luego se rechazan.",
       "log": "No se detiene nada. Cada solicitud que supera el límite añade un evento a los registros.",
       "allow": "Estas solicitudes omiten los límites de abajo, excepto los que cuentan coincidencias del WAF. El WAF las sigue comprobando.",
       "allowOver": "Solo las solicitudes que superan el límite omiten los de abajo.",
@@ -2548,7 +2549,7 @@
       "challengeFor": "Seguir preguntando durante",
       "whileOverHint": "Vacío: solo mientras se supere el límite.",
       "status": "Código de estado para los visitantes",
-      "xdp": "XDP se encarga de este bloqueo: hasta que termine, el servidor descarta todo lo de este cliente, en todos los listeners.",
+      "xdp": "XDP se encarga de este bloqueo: hasta que termine, el servidor descarta todo lo que este cliente envía a los puertos protegidos, sea cual sea el listener.",
       "allListeners": "Todos los listeners",
       "burst": "Margen para picos breves",
       "burstHints": {

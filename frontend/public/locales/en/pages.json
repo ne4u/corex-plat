@@ -959,6 +959,7 @@
       "onlyRules": "Only shown by rules"
     },
     "usedByRules": "Used by rules: {{names}}",
+    "onlyRefused": "Only for requests that a rule or limit refuses with this status.",
     "replacedOn": "Not shown on {{listeners}}. Visitors see “{{name}}” there."
   },
   "globalOptions": {
@@ -3174,7 +3175,7 @@
       "block": "Requests over the limit are refused and never reach the application.",
       "challenge": "Visitors over the limit have to pass a challenge. Once they have, this limit lets them through, and the checks after it still apply.",
       "tarpit": "Requests over the limit have to wait 5 seconds and are then refused. This slows down clients that wait for each answer.",
-      "tarpitDropped": "Host Defense takes over: the client gets no answer. Until the block ends, the server drops everything it sends, on all listeners. Addresses that are never dropped wait 5 seconds and are then refused.",
+      "tarpitDropped": "Host Defense takes over: the client gets no answer. Until the block ends, the server drops everything it sends to the guarded ports. On other ports, and from addresses that are never dropped, requests wait 5 seconds and are then refused.",
       "log": "Nothing is stopped. Each request over the limit adds an event to the logs.",
       "allow": "These requests skip the limits below, except limits that count WAF hits. The WAF still checks them.",
       "allowOver": "Only requests over the limit skip the limits below.",
@@ -3264,7 +3265,7 @@
       "challengeFor": "Keep asking for",
       "whileOverHint": "Empty: only while over the limit.",
       "status": "Status code for visitors",
-      "xdp": "XDP takes over this block: until it ends, the server drops everything from this client, on all listeners.",
+      "xdp": "XDP takes over this block: until it ends, the server drops everything that this client sends to the guarded ports, whatever the listener.",
       "allListeners": "All listeners",
       "burst": "Extra for short peaks",
       "burstHints": {

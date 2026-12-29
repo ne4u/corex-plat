@@ -244,10 +244,18 @@ struct Shared {
     crowdsec: Mutex<Arc<Vec<(IpNet, Instant)>>>,
     /// Set by request paths when the queue overflowed.
     dirty: AtomicBool,
-    /// The networks that the kernel lets through whatever is banned, also those
-    /// that only the sidecar allows. None while the maps are out of reach or
-    /// the kernel does not have our modes.
-    passes: ArcSwapOption<Vec<IpNet>>,
+    /// None while the maps are out of reach or the kernel does not have our
+    /// modes.
+    guard: ArcSwapOption<Guard>,
+}
+
+/// What the kernel drops banned addresses for, as read back from its maps.
+struct Guard {
+    /// The networks that it lets through whatever is banned, also those that
+    /// only the sidecar allows.
+    passes: Vec<IpNet>,
+    /// The only ports that it drops anything on.
+    ports: Vec<u16>,
 }
 
 enum Op {
@@ -331,7 +339,7 @@ impl XdpMirror {
                 snap: Mutex::new(Snapshot::default()),
                 crowdsec: Mutex::default(),
                 dirty: AtomicBool::new(false),
-                passes: ArcSwapOption::empty(),
+                guard: ArcSwapOption::empty(),
             }),
             tx: OnceLock::new(),
             factory,
@@ -354,17 +362,18 @@ impl XdpMirror {
         c.enabled && c.mirror_ip_bans && c.mirror_rate_bans
     }
 
-    /// Whether the kernel drops what comes from `ip` once it is banned there,
-    /// so that nobody has to answer it: not if it only counts, cannot be
-    /// reached, or always lets this address through. Takes no lock.
-    pub fn drops_banned_ip(&self, ip: IpAddr) -> bool {
+    /// Whether the kernel drops what comes from `ip` to `port` once it is
+    /// banned there, so that nobody has to answer it: not if it only counts,
+    /// cannot be reached, or always lets this address or port through. Takes no
+    /// lock.
+    pub fn drops_banned_ip(&self, ip: IpAddr, port: u16) -> bool {
         let c = self.cfg.load();
         if !c.enabled || !c.mirror_ip_bans || c.mode != XdpMode::Enforce || !edge_safe_ip(ip) {
             return false;
         }
         let ip = ip.to_canonical();
-        let passes = self.shared.passes.load();
-        passes.as_ref().is_some_and(|nets| !nets.iter().any(|net| net.contains(&ip)))
+        let guard = self.shared.guard.load();
+        guard.as_ref().is_some_and(|g| g.ports.contains(&port) && !g.passes.iter().any(|net| net.contains(&ip)))
     }
 
     /// True when a JA4T-keyed trip should be mirrored.
@@ -893,7 +902,7 @@ impl Worker {
         };
         if !m.available() {
             self.available = false;
-            self.shared.passes.store(None);
+            self.shared.guard.store(None);
             if let Ok(mut s) = self.shared.snap.lock() {
                 s.available = false;
                 s.last_error = Some("xdp-guard maps are not pinned (sidecar not running?)".into());
@@ -943,22 +952,28 @@ impl Worker {
                 false
             }
         };
-        // Read back, as the sidecar allows networks that no bundle names.
-        let passes = match m.list_nets(NetSet::Allow) {
-            Ok(nets) if configured => Some(Arc::new(nets.into_iter().map(|(net, _)| net).collect())),
-            Ok(_) => None,
-            Err(e) => {
-                first_err.get_or_insert(format!("allow: {e}"));
-                None
-            }
-        };
-        self.shared.passes.store(passes);
         note(
             "ports",
             m.sync_ports(&cfg.ports),
             &mut report,
             &mut first_err,
         );
+        // Read back, as the sidecar allows networks that no bundle names, and
+        // not every port has to have got there.
+        let guard = match (m.list_nets(NetSet::Allow), m.read_ports()) {
+            (Ok(nets), Ok(ports)) => configured.then(|| {
+                Arc::new(Guard { passes: nets.into_iter().map(|(net, _)| net).collect(), ports })
+            }),
+            (Err(e), _) => {
+                first_err.get_or_insert(format!("allow: {e}"));
+                None
+            }
+            (_, Err(e)) => {
+                first_err.get_or_insert(format!("ports: {e}"));
+                None
+            }
+        };
+        self.shared.guard.store(guard);
 
         // IP bans.
         let ips: Vec<(IpAddr, Duration)> = if cfg.mirror_ip_bans {
@@ -1536,7 +1551,7 @@ mod tests {
             snap: Mutex::new(Snapshot::default()),
             crowdsec: Mutex::default(),
             dirty: AtomicBool::new(false),
-            passes: ArcSwapOption::empty(),
+            guard: ArcSwapOption::empty(),
         });
         let src: Box<dyn MapSource> = Box::new(mem.clone());
         let bans = Arc::new(BanTables::default());
@@ -1788,7 +1803,7 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_drops_a_banned_address_only_if_it_enforces_and_does_not_allow_it() {
+    fn the_kernel_drops_a_banned_address_only_if_it_enforces_and_does_not_let_it_through() {
         let visitor = ip(198, 51, 100, 30);
         let mem = MemSource::new();
         // Only the sidecar knows about this one.
@@ -1796,7 +1811,7 @@ mod tests {
             .put_net(NetSet::Allow, "10.0.0.0/8".parse().unwrap(), None, 0, corex_xdp::REASON_ALLOW)
             .unwrap();
         let (_bans, mirror) = agent(&mem, 1);
-        assert!(!mirror.drops_banned_ip(visitor), "not configured");
+        assert!(!mirror.drops_banned_ip(visitor, 443), "not configured");
         let apply = |change: fn(&mut XdpCfg)| {
             let mut cfg = cfg_on();
             change(&mut cfg);
@@ -1811,27 +1826,34 @@ mod tests {
         };
 
         apply(|_| {});
-        wait_for(|| mirror.drops_banned_ip(visitor));
-        assert!(mirror.drops_banned_ip("::ffff:198.51.100.30".parse().unwrap()));
-        assert!(mirror.drops_banned_ip("2001:db8::1".parse().unwrap()));
+        wait_for(|| mirror.drops_banned_ip(visitor, 443));
+        assert!(mirror.drops_banned_ip("::ffff:198.51.100.30".parse().unwrap(), 443));
+        assert!(mirror.drops_banned_ip("2001:db8::1".parse().unwrap(), 443));
         for passed in ["203.0.113.7", "::ffff:203.0.113.7", "10.1.2.3", "127.0.0.1"] {
-            assert!(!mirror.drops_banned_ip(passed.parse().unwrap()), "{passed}");
+            assert!(!mirror.drops_banned_ip(passed.parse().unwrap(), 443), "{passed}");
+        }
+        for (port, guarded) in [(80, true), (8443, false), (22, false)] {
+            assert_eq!(mirror.drops_banned_ip(visitor, port), guarded, "{port}");
+        }
+        apply(|cfg| cfg.ports = vec![22, 8443]);
+        for (port, guarded) in [(443, false), (8443, true), (22, false)] {
+            assert_eq!(mirror.drops_banned_ip(visitor, port), guarded, "{port}");
         }
 
         apply(|cfg| cfg.mode = XdpMode::Monitor);
-        assert!(!mirror.drops_banned_ip(visitor), "only counts");
+        assert!(!mirror.drops_banned_ip(visitor, 443), "only counts");
         apply(|cfg| cfg.mirror_ip_bans = false);
-        assert!(!mirror.drops_banned_ip(visitor), "sees a load balancer");
+        assert!(!mirror.drops_banned_ip(visitor, 443), "sees a load balancer");
         apply(|cfg| cfg.enabled = false);
-        assert!(!mirror.drops_banned_ip(visitor), "off");
+        assert!(!mirror.drops_banned_ip(visitor, 443), "off");
 
         apply(|_| {});
-        wait_for(|| mirror.drops_banned_ip(visitor));
+        wait_for(|| mirror.drops_banned_ip(visitor, 443));
         mem.set_missing(true);
-        wait_for(|| !mirror.drops_banned_ip(visitor));
+        wait_for(|| !mirror.drops_banned_ip(visitor, 443));
         mem.set_missing(false);
         mirror.send(Op::Reconcile);
-        wait_for(|| mirror.drops_banned_ip(visitor));
+        wait_for(|| mirror.drops_banned_ip(visitor, 443));
     }
 
     #[test]

@@ -52,6 +52,20 @@ it('says where another page is shown instead', async () => {
   expect((await card('Both')).getByText('Not shown on shop. Visitors see “403 Forbidden – Shop” there.')).toBeInTheDocument()
 })
 
+it('says which pages are only for what rules and limits refuse', async () => {
+  api.errorPages.list.mockResolvedValue({ data: [page(1, 204, 'Quiet'), page(2, 499, 'Old'), page(3, 499, 'Gone'), page(4, 302, 'Moved')] })
+  render(<ResponsePagesTab />)
+  const note = 'Only for requests that a rule or limit refuses with this status.'
+  for (const [title, only] of [['Quiet', true], ['Old', false], ['Gone', true], ['Moved', false]] as const) {
+    expect([title, !!(await card(title)).queryByText(note)]).toEqual([title, only])
+  }
+  expect((await card('Old')).getByText(/^Never shown/)).toBeInTheDocument()
+  await userEvent.click((await card('Quiet')).getByRole('button', { name: 'Edit' }))
+  expect(dialog().getByText(note)).toBeInTheDocument()
+  await userEvent.selectOptions(dialog().getByLabelText('HTTP Status Code'), '502 Bad Gateway')
+  expect(dialog().queryByText(note)).not.toBeInTheDocument()
+})
+
 it('does not delete a page that a rule uses', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
   render(<ResponsePagesTab />)

@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isHttp } from '../../lib/headers'
-import { listenersOf, ResponsePage, STATUS_NAMES, statusLabel, TEMPLATE_VARIABLES } from '../../lib/responsePages'
+import { isOnlyForRefused, listenersOf, ResponsePage, STATUS_NAMES, statusLabel, TEMPLATE_VARIABLES } from '../../lib/responsePages'
 import FormDialog from '../FormDialog'
 import { Field, Fields } from '../pageProtect/formFields'
 import ScopeField from '../ScopeField'
@@ -60,7 +60,7 @@ export default function ResponsePageDialog({ page, listeners, onSave, onClose }:
   return (
     <FormDialog title={t(page ? 'customResponsePages.modal.editTitle' : 'customResponsePages.modal.addTitle')} read={read} onSave={onSave} onClose={onClose}>
       <Fields>
-        <Field label={t('customResponsePages.modal.code')} help={t('customResponsePages.modal.codeHelp')}>
+        <Field label={t('customResponsePages.modal.code')} help={t(Number(code) >= 200 && isOnlyForRefused(Number(code)) ? 'customResponsePages.onlyRefused' : 'customResponsePages.modal.codeHelp')}>
           {(id) => (
             <div className="flex gap-2">
               <select id={id} className="input" value={otherCode ? '' : code} onChange={(e) => chooseCode(e.target.value)}>

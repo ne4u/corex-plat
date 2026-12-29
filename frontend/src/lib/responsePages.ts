@@ -18,6 +18,10 @@ export const pageFor = (listenerId: number, code: number, pages: ResponsePage[])
     .filter((page) => page.code === code && (listenersOf(page)?.includes(listenerId) ?? true))
     .sort((a, b) => Number(!!listenersOf(b)) - Number(!!listenersOf(a)) || b.id - a.id)[0]
 
+/** Whether only the policy agent shows pages for this status, for what it refuses: Angie takes no `error_page` for it
+ * (_is_error_code in backend/app/services/angie.py). */
+export const isOnlyForRefused = (code: number) => code < 300 || code === 499
+
 export const STATUS_NAMES: Record<number, string> = {
   400: 'Bad Request',
   401: 'Unauthorized',

@@ -781,6 +781,7 @@
       "onlyRules": "Mostrada apenas por regras"
     },
     "usedByRules": "Usada pelas regras: {{names}}",
+    "onlyRefused": "Só para solicitações que uma regra ou um limite recusa com este status.",
     "replacedOn": "Não é mostrada em {{listeners}}. Aí, os visitantes veem “{{name}}”."
   },
   "globalOptions": {
@@ -2458,7 +2459,7 @@
       "block": "As solicitações acima do limite são recusadas e nunca chegam à aplicação.",
       "challenge": "Visitantes acima do limite precisam passar por um desafio. Depois disso, este limite os deixa passar, e as verificações seguintes continuam valendo.",
       "tarpit": "As solicitações acima do limite esperam 5 segundos e depois são recusadas. Isso freia clientes que aguardam cada resposta.",
-      "tarpitDropped": "O Host Defense assume: o cliente não recebe resposta. Até o bloqueio terminar, o servidor descarta tudo o que ele envia, em todos os listeners. Endereços que nunca são descartados esperam 5 segundos e depois são recusados.",
+      "tarpitDropped": "O Host Defense assume: o cliente não recebe resposta. Até o bloqueio terminar, o servidor descarta tudo o que ele envia às portas protegidas. Em outras portas, e de endereços que nunca são descartados, as solicitações esperam 5 segundos e depois são recusadas.",
       "log": "Nada é interrompido. Cada solicitação acima do limite adiciona um evento aos logs.",
       "allow": "Estas solicitações ignoram os limites abaixo, exceto os que contam detecções do WAF. O WAF ainda as verifica.",
       "allowOver": "Somente solicitações acima do limite ignoram os limites abaixo.",
@@ -2548,7 +2549,7 @@
       "challengeFor": "Continuar perguntando por",
       "whileOverHint": "Vazio: somente enquanto estiver acima do limite.",
       "status": "Código de status para visitantes",
-      "xdp": "O XDP assume este bloqueio: até ele terminar, o servidor descarta tudo o que vem deste cliente, em todos os listeners.",
+      "xdp": "O XDP assume este bloqueio: até ele terminar, o servidor descarta tudo o que este cliente envia às portas protegidas, seja qual for o listener.",
       "allListeners": "Todos os listeners",
       "burst": "Folga para picos curtos",
       "burstHints": {

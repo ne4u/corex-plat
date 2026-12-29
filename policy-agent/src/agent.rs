@@ -802,14 +802,16 @@ impl PolicyAgent {
 
     /// `tarpit` where Host Defense takes over: the kernel drops the client for
     /// `ttl`, and nobody holds or answers its requests any more. False if the
-    /// kernel only counts, cannot be reached or lets this client through, and
-    /// for limits that go by anything but the address.
+    /// kernel only counts, cannot be reached, lets this client through or does
+    /// not guard the port it came to, and for limits that go by anything but
+    /// the address.
     fn drop_in_kernel(&self, cfg: &RateLimitCfg, req: &Request, ttl: Duration) -> bool {
         if cfg.action != "tarpit" || !rate_limit_is_ip_keyed(cfg) || !self.xdp.wants_rate_ip_bans() {
             return false;
         }
         let Some(ip) = src_ip(req) else { return false };
-        self.bans.ban_edge_ip(ip, ttl) && self.xdp.drops_banned_ip(ip)
+        let port = crate::modules::request_u64(req, "dst-port").and_then(|p| u16::try_from(p).ok());
+        self.bans.ban_edge_ip(ip, ttl) && port.is_some_and(|port| self.xdp.drops_banned_ip(ip, port))
     }
 
     /// Current bundle snapshot — the debug API reads agent state through
@@ -4863,13 +4865,19 @@ mod tests {
         bundle
     }
 
+    fn https_request() -> Request {
+        let mut req = http_request();
+        req.fields.insert("dst-port".into(), Value::Uint(443));
+        req
+    }
+
     #[tokio::test(start_paused = true)]
     async fn tarpit_leaves_the_client_to_the_kernel_without_an_answer() {
         let (agent, mem) = agent_on_maps(enforcing("src", "tarpit"));
         let began = tokio::time::Instant::now();
         // The second one was on its way when the ban was made.
         for hit in ["trip", "ban"] {
-            let v = agent.handle(&http_request()).await;
+            let v = agent.handle(&https_request()).await;
             assert_eq!((v.action.as_str(), v.status), ("deny", Some(NO_ANSWER)), "{hit}");
             assert_eq!((v.body, v.cache_ttl), (None, None), "{hit}");
         }
@@ -4890,7 +4898,7 @@ mod tests {
     async fn a_tarpit_ban_of_another_agent_gets_to_the_kernel_with_the_next_request() {
         let (agent, mem) = agent_on_maps(enforcing("src", "tarpit"));
         agent.bans.ban_key("rlb:rl-flood:192.0.2.1", Duration::from_secs(90));
-        assert_eq!(agent.handle(&http_request()).await.status, Some(NO_ANSWER));
+        assert_eq!(agent.handle(&https_request()).await.status, Some(NO_ANSWER));
         until(|| mem.dump(corex_xdp::MAP_BAN_V4).len() == 1);
         let (_, ttl) = agent.bans.active_edge_ips()[0];
         assert!((80..=90).contains(&ttl.as_secs()), "{ttl:?}");
@@ -4899,8 +4907,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tarpit_holds_and_answers_where_the_kernel_does_not_drop() {
         let from = |ip: [u8; 4]| {
-            let mut req = http_request();
+            let mut req = https_request();
             req.fields.insert("src-ip".into(), Value::Ipv4(ip.into()));
+            req
+        };
+        let to_port = |port: u64| {
+            let mut req = http_request();
+            req.fields.insert("dst-port".into(), Value::Uint(port));
             req
         };
         let changed = |change: fn(&mut PolicyBundle)| {
@@ -4909,13 +4922,15 @@ mod tests {
             bundle
         };
         let cases = [
-            ("only counts", changed(|b| b.xdp.mode = crate::config::XdpMode::Monitor), http_request()),
-            ("sees a load balancer", changed(|b| b.xdp.mirror_ip_bans = false), http_request()),
-            ("is not told about limits", changed(|b| b.xdp.mirror_rate_bans = false), http_request()),
-            ("has no time to go by", changed(|b| b.rate_limits[0].duration_secs = 0), http_request()),
-            ("allows it, by the bundle", changed(|b| b.xdp.allow_cidrs = vec!["192.0.2.0/24".into()]), http_request()),
+            ("only counts", changed(|b| b.xdp.mode = crate::config::XdpMode::Monitor), https_request()),
+            ("sees a load balancer", changed(|b| b.xdp.mirror_ip_bans = false), https_request()),
+            ("is not told about limits", changed(|b| b.xdp.mirror_rate_bans = false), https_request()),
+            ("has no time to go by", changed(|b| b.rate_limits[0].duration_secs = 0), https_request()),
+            ("allows it, by the bundle", changed(|b| b.xdp.allow_cidrs = vec!["192.0.2.0/24".into()]), https_request()),
             ("allows it, by the sidecar", changed(|_| {}), from([10, 1, 2, 3])),
-            ("knows no headers", changed(|b| b.rate_limits[0].rate_key = "header".into()), http_request()),
+            ("knows no headers", changed(|b| b.rate_limits[0].rate_key = "header".into()), https_request()),
+            ("does not guard the port", changed(|_| {}), to_port(8443)),
+            ("guards other ports", changed(|b| b.xdp.ports = vec![8443]), https_request()),
         ];
         for (kernel, bundle, req) in cases {
             let (agent, _mem) = agent_on_maps(bundle);
@@ -4929,7 +4944,7 @@ mod tests {
     #[tokio::test]
     async fn block_still_answers_when_the_kernel_takes_over() {
         let (agent, mem) = agent_on_maps(enforcing("src", "block"));
-        assert_eq!(agent.handle(&http_request()).await.status, Some(429));
+        assert_eq!(agent.handle(&https_request()).await.status, Some(429));
         until(|| mem.dump(corex_xdp::MAP_BAN_V4).len() == 1);
     }
 

@@ -72,7 +72,7 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
   const showsRefused = counts === 'requests' && !(stops && lasts)
   const total = Number(limit) + Number(burst)
   const startsLate = action === 'allow' && numbered && total > 0
-  const dropped = lasts > 0 && dropsInKernel(action, key, xdp)
+  const dropped = lasts > 0 && dropsInKernel(action, key, xdp, data.listeners.find((one) => one.id === listener)?.bind_port)
   const keyIssue = keyProblem(key, data)
   const number = (n: number) => n.toLocaleString(i18n.language)
 

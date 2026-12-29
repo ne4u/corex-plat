@@ -55,6 +55,7 @@ export interface XdpState {
     ja4t_mode?: 'off' | 'monitor' | 'enforce'
     mirror_crowdsec: boolean
     mirror_rate_bans?: boolean
+    ports?: number[]
     allow_cidrs?: string[]
   }
   /** The kernel sees a CDN or load balancer instead of visitors. */

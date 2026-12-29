@@ -781,6 +781,7 @@
       "onlyRules": "Mostrata solo dalle regole"
     },
     "usedByRules": "Usata dalle regole: {{names}}",
+    "onlyRefused": "Solo per le richieste che una regola o un limite rifiuta con questo stato.",
     "replacedOn": "Non mostrata su {{listeners}}. Lì i visitatori vedono “{{name}}”."
   },
   "globalOptions": {
@@ -2458,7 +2459,7 @@
       "block": "Le richieste oltre il limite vengono rifiutate e non raggiungono mai l'applicazione.",
       "challenge": "I visitatori oltre il limite devono superare una verifica. Dopo, questo limite li lascia passare e i controlli successivi valgono comunque.",
       "tarpit": "Le richieste oltre il limite devono attendere 5 secondi e poi vengono rifiutate. Questo rallenta i client che attendono ogni risposta.",
-      "tarpitDropped": "Se ne occupa Host Defense: il client non riceve alcuna risposta. Finché dura il blocco, il server scarta tutto ciò che invia, su tutti i listener. Gli indirizzi che non vengono mai scartati attendono 5 secondi e poi vengono rifiutati.",
+      "tarpitDropped": "Se ne occupa Host Defense: il client non riceve alcuna risposta. Finché dura il blocco, il server scarta tutto ciò che invia alle porte protette. Sulle altre porte, e da indirizzi che non vengono mai scartati, le richieste attendono 5 secondi e poi vengono rifiutate.",
       "log": "Non viene fermato nulla. Ogni richiesta oltre il limite aggiunge un evento ai log.",
       "allow": "Queste richieste saltano i limiti sottostanti, tranne quelli che contano i rilevamenti del WAF. Il WAF le controlla comunque.",
       "allowOver": "Solo le richieste oltre il limite saltano quelli sottostanti.",
@@ -2548,7 +2549,7 @@
       "challengeFor": "Continuare a chiedere per",
       "whileOverHint": "Vuoto: solo finché il limite è superato.",
       "status": "Codice di stato per i visitatori",
-      "xdp": "XDP si occupa di questo blocco: finché dura, il server scarta tutto ciò che arriva da questo client, su tutti i listener.",
+      "xdp": "XDP si occupa di questo blocco: finché dura, il server scarta tutto ciò che questo client invia alle porte protette, qualunque sia il listener.",
       "allListeners": "Tutti i listener",
       "burst": "Margine per brevi picchi",
       "burstHints": {

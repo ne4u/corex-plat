@@ -781,6 +781,7 @@
       "onlyRules": "Affichée uniquement par des règles"
     },
     "usedByRules": "Utilisée par les règles : {{names}}",
+    "onlyRefused": "Uniquement pour les requêtes qu'une règle ou une limite refuse avec ce statut.",
     "replacedOn": "Non affichée sur {{listeners}}. Les visiteurs y voient « {{name}} »."
   },
   "globalOptions": {
@@ -2458,7 +2459,7 @@
       "block": "Les requêtes au-delà de la limite sont refusées et n'atteignent jamais l'application.",
       "challenge": "Les visiteurs au-delà de la limite doivent réussir un défi. Ensuite, cette limite les laisse passer et les contrôles suivants s'appliquent toujours.",
       "tarpit": "Les requêtes au-delà de la limite attendent 5 secondes, puis sont refusées. Cela ralentit les clients qui attendent chaque réponse.",
-      "tarpitDropped": "Host Defense prend le relais : le client ne reçoit aucune réponse. Jusqu'à la fin du blocage, le serveur rejette tout ce qu'il envoie, sur tous les listeners. Les adresses qui ne sont jamais rejetées attendent 5 secondes, puis sont refusées.",
+      "tarpitDropped": "Host Defense prend le relais : le client ne reçoit aucune réponse. Jusqu'à la fin du blocage, le serveur rejette tout ce qu'il envoie aux ports protégés. Sur les autres ports, et depuis les adresses qui ne sont jamais rejetées, les requêtes attendent 5 secondes, puis sont refusées.",
       "log": "Rien n'est arrêté. Chaque requête au-delà de la limite ajoute un événement aux journaux.",
       "allow": "Ces requêtes ignorent les limites en dessous, sauf celles qui comptent les détections du WAF. Le WAF les contrôle toujours.",
       "allowOver": "Seules les requêtes au-delà de la limite ignorent celles en dessous.",
@@ -2548,7 +2549,7 @@
       "challengeFor": "Continuer à demander pendant",
       "whileOverHint": "Vide : seulement tant que la limite est dépassée.",
       "status": "Code de statut pour les visiteurs",
-      "xdp": "XDP prend ce blocage en charge : jusqu'à sa fin, le serveur rejette tout ce qui vient de ce client, sur tous les listeners.",
+      "xdp": "XDP prend ce blocage en charge : jusqu'à sa fin, le serveur rejette tout ce que ce client envoie aux ports protégés, quel que soit le listener.",
       "allListeners": "Tous les listeners",
       "burst": "Marge pour les pics brefs",
       "burstHints": {

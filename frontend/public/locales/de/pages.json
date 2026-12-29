@@ -781,6 +781,7 @@
       "onlyRules": "Wird nur von Regeln angezeigt"
     },
     "usedByRules": "Von Regeln verwendet: {{names}}",
+    "onlyRefused": "Nur für Anfragen, die eine Regel oder ein Limit mit diesem Status ablehnt.",
     "replacedOn": "Wird nicht angezeigt auf: {{listeners}}. Besucher sehen dort „{{name}}“."
   },
   "globalOptions": {
@@ -2458,7 +2459,7 @@
       "block": "Anfragen über dem Limit werden abgelehnt und erreichen die Anwendung nie.",
       "challenge": "Besucher über dem Limit müssen eine Challenge lösen. Danach lässt dieses Limit sie durch, und die Prüfungen danach gelten weiterhin.",
       "tarpit": "Anfragen über dem Limit müssen 5 Sekunden warten und werden dann abgelehnt. Das bremst Clients, die auf jede Antwort warten.",
-      "tarpitDropped": "Host Defense übernimmt: Der Client bekommt keine Antwort. Bis die Sperre endet, verwirft der Server alles, was er sendet, auf allen Listenern. Adressen, die nie verworfen werden, warten 5 Sekunden und werden dann abgelehnt.",
+      "tarpitDropped": "Host Defense übernimmt: Der Client bekommt keine Antwort. Bis die Sperre endet, verwirft der Server alles, was er an die geschützten Ports sendet. Auf anderen Ports und von Adressen, die nie verworfen werden, warten Anfragen 5 Sekunden und werden dann abgelehnt.",
       "log": "Nichts wird aufgehalten. Jede Anfrage über dem Limit schreibt ein Ereignis in die Logs.",
       "allow": "Diese Anfragen überspringen die Limits darunter, außer Limits, die WAF-Treffer zählen. Die WAF prüft sie weiterhin.",
       "allowOver": "Nur Anfragen über dem Limit überspringen die Limits darunter.",
@@ -2548,7 +2549,7 @@
       "challengeFor": "Weiter fragen für",
       "whileOverHint": "Leer: nur solange über dem Limit.",
       "status": "Statuscode für Besucher",
-      "xdp": "XDP übernimmt diese Sperre: Bis sie endet, verwirft der Server alles von diesem Client, auf allen Listenern.",
+      "xdp": "XDP übernimmt diese Sperre: Bis sie endet, verwirft der Server alles, was dieser Client an die geschützten Ports sendet, egal an welchen Listener.",
       "allListeners": "Alle Listener",
       "burst": "Reserve für kurze Spitzen",
       "burstHints": {
