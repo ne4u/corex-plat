@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     POLICY_AGENT_LOG_PATH: str = "data/policy-agent.log"
     POLICY_AGENT_SOCKET: str = "unix:/run/xngin/policy.sock"
     POLICY_AGENT_CONTAINER_NAME: str = "policy-agent"
-    # Agent debug/state API — System → Zones viewer reads agent tables.
+    # Agent debug/state API — System → Diagnostics viewer reads agent tables.
     POLICY_AGENT_DEBUG_URL: str = "http://policy-agent:9200"
     # Shared bearer token for the agent debug API. Normally auto-generated
     # and persisted in the DB on first bundle generation; set explicitly to
@@ -193,7 +193,7 @@ class Settings(BaseSettings):
     VALKEY_PORT: int = 6379
     VALKEY_DB: int = 0
     VALKEY_PASSWORD: str | None = None
-    # Valkey inspector (System → Valkey tab). The scanned key list per namespace
+    # Valkey inspector (System → Diagnostics). The scanned key list per namespace
     # is cached for VALKEY_INSPECT_CACHE_TTL_SECONDS so repeated pagination clicks
     # don't rescan. SCAN is bounded by VALKEY_INSPECT_MAX_SCAN_BATCHES batches of
     # ~200 keys each (default 1000 → ~200k keys max) to avoid unbounded scans on
@@ -257,12 +257,6 @@ class Settings(BaseSettings):
     SERVER_TIMING_METRICS_ENABLED: bool = False
 
     # Response compression (toggled via Global Options GUI; stored in DB settings).
-    # Disk cache (toggled via Global Options GUI; stored in DB settings).
-    # When enabled, the disk cache (file-backed) option becomes available
-    # per-backend in the Caching page. Memory cache (HAProxy native) is always
-    # available and does not require this toggle.
-    DISK_CACHE_ENABLED: bool = False
-
     # Response transforms (toggled via Global Options GUI; stored in DB settings).
     # When enabled, the haproxy-resp-transform Rust Lua module is loaded
     # (via the combined modules.lua loader) and replace/inject/mask rules
@@ -401,7 +395,7 @@ class Settings(BaseSettings):
     BEACON_TRUST_SIGNING_KEY: str = ""  # HMAC key for IP-bound cxids; auto-generated if empty
     BEACON_TRUST_PERSIST_INTERVAL_SECONDS: int = 60  # export trust table to Valkey
 
-    # Stick-table viewer (System → Tables tab). The full parsed entry list for a
+    # Stick-table viewer (System → Diagnostics). The full parsed entry list for a
     # table is cached in Valkey for this many seconds so repeated pagination
     # clicks on a 100k+ entry table don't re-dump the whole table over the socket.
     # The cache is invalidated on clear-entry/clear-all, so a longer TTL only

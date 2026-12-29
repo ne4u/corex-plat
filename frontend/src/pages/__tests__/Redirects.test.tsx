@@ -191,7 +191,7 @@ describe('a redirect', () => {
     const form = await open('Add Redirect')
     await userEvent.type(form.getByRole('textbox', { name: 'Path' }), '/checkout')
     await userEvent.click(form.getByRole('button', { name: 'Show a page' }))
-    expect(form.getByRole('link')).toHaveAttribute('href', '/global-options')
+    expect(form.getByRole('link')).toHaveAttribute('href', '/global-options?tab=pages')
     await userEvent.click(form.getByRole('button', { name: 'Save' }))
     expect(form.getByRole('alert')).toHaveTextContent('Add a response page first')
   })

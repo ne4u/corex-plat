@@ -180,7 +180,7 @@ export default function RuleDialog({ data, rule, isNew, suggestedName = '', onSa
                 </Field>
                 {pages.length === 0 && (
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {t('pages:securityRules.modal.noPages')} <Link to="/global-options" className={LINK}>{t('nav:items.globalOptions')}</Link>
+                    {t('pages:securityRules.modal.noPages')} <Link to="/global-options?tab=pages" className={LINK}>{t('nav:items.globalOptions')}</Link>
                   </p>
                 )}
               </div>

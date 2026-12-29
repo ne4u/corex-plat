@@ -1,8 +1,10 @@
 """Pydantic schemas for the High Availability (HA) feature."""
 
+import re
+from ipaddress import ip_interface
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 # ---------------------------------------------------------------------------
 # Instance inventory
@@ -121,6 +123,22 @@ class KeepalivedConfigUpdate(BaseModel):
     advert_int: int | None = None
     preempt: bool | None = None
     track_script: str | None = None
+
+    @field_validator("vip")
+    @classmethod
+    def _vip_is_an_address(cls, value: str | None) -> str | None:
+        """An address, with what Keepalived takes after it, e.g. ``10.0.0.100/24 dev eth0``."""
+        value = value.strip() if value else value
+        if not value:
+            return value
+        address, _, options = value.partition(" ")
+        try:
+            ip_interface(address)
+        except ValueError:
+            raise ValueError("The virtual IP must be an IP address, such as 10.0.0.100 or 10.0.0.100/24.") from None
+        if not re.fullmatch(r"[\w.:/ -]*", options, re.ASCII):
+            raise ValueError("The options after the virtual IP are not valid.")
+        return value
 
 
 class HaConfigUpdate(BaseModel):

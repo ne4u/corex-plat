@@ -464,20 +464,13 @@ def _render_caching(args: dict[str, Any]) -> str:
         f"1. Call `list_backends` and resolve {backend_hint} to its numeric `id`. TCP-mode backends cannot "
         "be cached; stop and say so if that is the only choice.",
     ]
-    if prof.get("requires_disk"):
-        steps.append(
-            "2. Call `get_cache_status`. If `disk_cache_globally_enabled` is false, stop: the user must "
-            "turn on the disk cache in Settings first, or choose a memory profile."
-        )
-    else:
-        steps.append("2. (No global setting needed for the memory tier.)")
     steps.append(
-        "3. Call `list_cache_configs`. If the backend already has one, call `update_cache_config` with "
+        "2. Call `list_cache_configs`. If the backend already has one, call `update_cache_config` with "
         "`backend_id` and the body below; otherwise call `create_cache_config` with the body plus "
         "`backend_id`:\n" + _block(config)
     )
     steps.append(
-        "4. Call `list_cache_rules` for the backend. Rules are first match wins and new rules are appended, "
+        "3. Call `list_cache_rules` for the backend. Rules are first match wins and new rules are appended, "
         "so call `create_cache_rule` once per rule below, **in this order**, skipping any rule whose "
         "`match_type`, `pattern`, `action`, and `tier` already exist:\n" + _block(rules)
     )
@@ -493,7 +486,7 @@ def _render_caching(args: dict[str, Any]) -> str:
         + "\nSteps:\n"
         + "\n".join(steps)
         + "\n"
-        + _finish(5, "Caching wizard", "Cache hit rates appear on the Caching page once traffic flows.")
+        + _finish(4, "Caching wizard", "Cache hit rates appear on the Caching page once traffic flows.")
     )
 
 

@@ -15,7 +15,7 @@ windows, beacon trust) comes from the policy-agent's debug API
 /debug/clear``; engine-zone counters remain read-only.
 
 API contract is identical to the old service (``list_tables`` / ``get_table`` /
-``clear_*`` returning the same dict shapes) so the System → Tables UI and its
+``clear_*`` returning the same dict shapes) so the System → Diagnostics UI and its
 tests keep working.
 """
 

@@ -5,14 +5,11 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from ...core.config import get_settings
 from ...models.models import *
 from ...schemas.cache import *
 from ...services.cache import *
-from ...services.settings import get_setting
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
-settings = get_settings()
 router = APIRouter()
 
 
@@ -20,18 +17,8 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 
 
-def _disk_cache_globally_enabled(db: Session) -> bool:
-    return get_setting(db, "disk_cache_enabled", str(settings.DISK_CACHE_ENABLED)).lower() in ("true", "1", "yes")
-
-
 def _rule_count(db: Session, cache_config_id: int) -> int:
     return db.query(CacheRule).filter(CacheRule.cache_config_id == cache_config_id, CacheRule.enabled == True).count()  # noqa: E712
-
-
-@router.get("/cache/status", response_model=CacheStatusResponse)
-def get_cache_status(db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
-    """Return global cache status (whether disk cache is enabled in Global Options)."""
-    return CacheStatusResponse(disk_cache_globally_enabled=_disk_cache_globally_enabled(db))
 
 
 @router.get("/cache/configs", response_model=list[CacheConfigResponse])
@@ -61,8 +48,6 @@ def create_cache_config(
     existing = db.query(CacheConfig).filter(CacheConfig.backend_id == cc_in.backend_id).first()
     if existing:
         raise HTTPException(status_code=409, detail="Cache config already exists for this backend")
-    if cc_in.disk_cache_enabled and not _disk_cache_globally_enabled(db):
-        raise HTTPException(status_code=400, detail="Disk cache is not enabled in Global Options")
     cc = CacheConfig(**cc_in.model_dump())
     db.add(cc)
     db.commit()
@@ -101,9 +86,6 @@ def update_cache_config(
     if not cc:
         raise HTTPException(status_code=404, detail="No cache config for this backend")
     data = cc_in.model_dump(exclude_unset=True)
-    # Validate disk cache global toggle if enabling disk cache
-    if data.get("disk_cache_enabled") and not _disk_cache_globally_enabled(db):
-        raise HTTPException(status_code=400, detail="Disk cache is not enabled in Global Options")
     for k, v in data.items():
         setattr(cc, k, v)
     db.commit()

@@ -195,11 +195,11 @@
     },
     {
       "surface": "backend",
-      "field": "options.compression_algorithm,options.compression_quality,options.compression_level,options.compression_content_types,options.compression_window,options.compression_offload",
+      "field": "options.compression_algorithm,options.compression_effort,options.compression_quality,options.compression_level,options.compression_content_types,options.compression_window,options.compression_offload",
       "status": "partial",
       "consumer": "angie",
       "ui": "visible",
-      "notes": "gzip/brotli/zstd render with semantic differences; deflate and raw-deflate intentionally collapse to gzip on (Angie has no raw-deflate output filter). UI compression_level drives gzip/zstd; compression_quality drives brotli."
+      "notes": "The UI offers zstd, brotli and gzip together (compression_algorithm zstd) with compression_effort fast, balanced or smallest, which sets the level of all three. For the API a known effort is enough: it counts more than an algorithm and its level, except for the algorithm none. A single algorithm with its own level (compression_level for gzip/zstd, compression_quality and compression_window for brotli) still works for backends that have it and through the API; deflate and raw-deflate are gzip."
     },
     {
       "surface": "backend",
@@ -359,7 +359,7 @@
       "status": "implemented",
       "consumer": "angie",
       "ui": "visible (Global Options > Performance & limits, admin only)",
-      "notes": "Deployment-global defaults emitted at http/main/stream scope and inherited by every proxy location; there are no per-backend timeout_connect/timeout_server columns (see timeout_tunnel for longer ones). Lookup order: settings row, then the upper-cased env var (ANGIE_PROXY_CONNECT_TIMEOUT), then the built-in default. Values are validated before emit (invalid falls back to the default, empty omits the directive); the proxy buffer trio is validated as a group and proxy_busy_buffers_size is derived when unset; worker_connections is ANGIE_MAXCONN or, when unset, 262144 divided by the workers (16384 to 65535); worker_rlimit_nofile is derived as twice that (capped at 1048576) when unset. Enabling quic_bpf makes config apply check the Angie container for CAP_BPF/CAP_SYS_ADMIN. quic_gso, quic_bpf, quic_retry, aio_threads, ssl_certificate_cache, http3_* and access_log_buffer are opt-in. The UI form covers the common keys and the opt-in toggles (GET/PUT /settings/angie/tuning returns stored overrides plus deployment defaults; frontend/src/pages/angieTuning.ts mirrors the built-in defaults); http3_*, ssl_certificate_cache, worker_rlimit_nofile and the remaining knobs stay settings API / env only. See backend/app/services/angie_tuning.py."
+      "notes": "Deployment-global defaults emitted at http/main/stream scope and inherited by every proxy location; there are no per-backend timeout_connect/timeout_server columns (see timeout_tunnel for longer ones). Lookup order: settings row, then the upper-cased env var (ANGIE_PROXY_CONNECT_TIMEOUT), then the built-in default. Values are validated before emit (invalid falls back to the default, empty omits the directive); the proxy buffer trio is validated as a group and proxy_busy_buffers_size is derived when unset; worker_connections is ANGIE_MAXCONN or, when unset, 262144 divided by the workers (16384 to 65535); worker_rlimit_nofile is derived as twice that (capped at 1048576) when unset. Enabling quic_bpf makes config apply check the Angie container for CAP_BPF/CAP_SYS_ADMIN. quic_gso, quic_bpf, quic_retry, aio_threads, ssl_certificate_cache, http3_* and access_log_buffer are opt-in. The UI form covers the common keys and the opt-in toggles (GET/PUT /settings/angie/tuning returns stored overrides plus deployment defaults; frontend/src/lib/angieTuning.ts mirrors the built-in defaults); http3_*, ssl_certificate_cache, worker_rlimit_nofile and the remaining knobs stay settings API / env only. See backend/app/services/angie_tuning.py."
     }
   ]
 }

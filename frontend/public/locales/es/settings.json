@@ -1,29 +1,26 @@
 {
-  "title": "Ajustes del sistema",
   "geoip": {
     "title": "MaxMind GeoIP",
-    "description": "La clave de licencia se usa para descargar las bases de datos GeoLite2 Country, City y ASN cada 24 horas. La base de datos City habilita búsquedas de región/código postal/zona horaria/latitud/longitud en las reglas de seguridad y logs de acceso. Las búsquedas GeoIP usan el módulo ngx_http_geoip2_module de Angie y el lector MMDB nativo del agente de políticas con recarga en caliente.",
+    "description": "Con una clave de licencia de MaxMind, coreX descarga cada 24 horas las bases de datos GeoLite2 de países, ciudades y ASN. Las reglas de seguridad y los logs las usan para saber de dónde viene un visitante.",
     "licenseKey": "Clave de licencia",
-    "licenseKeyPlaceholder": "pH3xK7mZq9Va2N_yB4wC8rLfS1uD6gJ_eR0vQnIz",
-    "saveLicenseKey": "Guardar clave de licencia",
     "downloadNow": "Descargar ahora",
     "downloading": "Descargando...",
-    "saved": "Clave de licencia guardada.",
-    "saveFailed": "Error al guardar la clave de licencia.",
-    "couldNotLoad": "No se pudieron cargar los ajustes",
-    "lastUpdated": "Última actualización:",
-    "never": "Nunca",
+    "lastUpdated": "Última descarga",
     "missing": "Falta",
-    "dbSuffix": "BD",
-    "downloaded": "Se descargaron {{count}} bases de datos.",
+    "downloaded": "Las bases de datos se han descargado.",
     "downloadFailed": "Error de descarga: {{errors}}",
-    "downloadTriggerFailed": "Error al iniciar la descarga."
+    "licenseKeyHelp": "Déjelo vacío para detener las descargas.",
+    "saveFirst": "Guarde primero la nueva clave.",
+    "databases": {
+      "Country": "Base de datos de países",
+      "City": "Base de datos de ciudades",
+      "ASN": "Base de datos de redes (ASN)"
+    }
   },
   "snapshots": {
-    "title": "Snapshots de configuración",
+    "title": "Retención",
     "description": "Número máximo de snapshots de configuración a conservar. Los snapshots más antiguos se eliminan automáticamente.",
-    "saved": "Número máximo de snapshots guardado.",
-    "saveFailed": "Error al guardar el número máximo de snapshots."
+    "max": "Instantáneas que se conservan"
   },
   "session": {
     "title": "Gestión de sesiones",
@@ -31,83 +28,81 @@
     "timeoutLabel": "Tiempo de espera de sesión (minutos)",
     "warningLabel": "Cuenta atrás de advertencia (segundos)",
     "timeoutRange": "5 — 1440 minutos",
-    "warningRange": "5 — 120 segundos",
-    "timeoutInvalid": "El tiempo de espera de sesión debe estar entre 5 y 1440 minutos.",
-    "warningInvalid": "La cuenta atrás de advertencia debe estar entre 5 y 120 segundos.",
-    "save": "Guardar ajustes de sesión",
-    "saved": "Ajustes de sesión guardados.",
-    "saveFailed": "Error al guardar los ajustes de sesión."
+    "warningRange": "5 — 120 segundos"
   },
   "backup": {
-    "title": "Copia de seguridad y restauración del sistema",
-    "description": "Exporta la configuración en ejecución completa — todas las tablas de la base de datos, certificados, configuraciones de coreX/policy-agent, listas de seguridad, conjuntos de reglas WAF, bases de datos GeoIP y el historial de snapshots de configuración — en un archivo descargable. La restauración reemplaza el estado actual del sistema y recarga coreX.",
+    "title": "Copia de seguridad completa",
+    "description": "Todo el sistema en un archivo: ajustes, certificados, listas de seguridad, reglas WAF, bases de datos GeoIP e instantáneas.",
     "export": {
       "title": "Exportar",
-      "exportSecrets": "Exportar secretos (certificados, credenciales DNS, clave MaxMind, cuentas de usuario)",
-      "exportMetrics": "Exportar métricas y logs (métricas coreX, eventos WAF, log de auditoría)",
-      "passwordLabel": "Contraseña del archivo (opcional — cifra con AES)",
-      "passwordPlaceholder": "Dejar en blanco para sin cifrado",
+      "exportSecrets": "Incluir secretos",
+      "exportMetrics": "Incluir métricas y logs",
+      "passwordLabel": "Contraseña del archivo (opcional)",
       "button": "Exportar sistema",
       "exporting": "Exportando...",
       "success": "Exportación descargada correctamente.",
-      "failed": "Error de exportación."
+      "help": "Descargue un archivo de copia de este sistema.",
+      "exportSecretsHelp": "Credenciales de DNS, clave de MaxMind, contraseñas de HA, cuentas de usuario e instantáneas de configuración. Los certificados y sus claves privadas se incluyen siempre.",
+      "exportMetricsHelp": "Métricas, eventos del WAF y el log de auditoría. Pueden hacer el archivo mucho más grande.",
+      "passwordHelp": "Cifra el archivo con AES. Sin la contraseña no se puede restaurar."
     },
     "restore": {
       "title": "Restaurar",
       "fileLabel": "Archivo (.zip)",
-      "chooseFile": "Elegir archivo",
       "passwordLabel": "Contraseña del archivo (si está protegido)",
       "passwordPlaceholder": "Dejar en blanco si no está cifrado",
       "selectFile": "Por favor, selecciona un archivo.",
       "button": "Restaurar sistema",
-      "restoring": "Restaurando...",
       "complete": "Restauración completa: {{tables}} tablas, {{files}} archivos restaurados. {{applied}}",
       "configApplied": "Configuración aplicada y coreX recargado.",
       "configNotApplied": "Configuración no aplicada.",
-      "failed": "Error de restauración.",
-      "confirmTitle": "Confirmar restauración del sistema",
-      "confirmWarning": "Esto reemplazará <strong>TODA</strong> la configuración actual, certificados, reglas WAF y ajustes con el contenido del archivo. Esto no se puede deshacer. La configuración se aplicará y coreX se recargará automáticamente.",
-      "typeConfirm": "Escribe RESTORE para confirmar",
-      "confirmPlaceholder": "RESTORE",
-      "restoreNow": "Restaurar ahora"
+      "confirmWarning": "Esto sustituye toda la configuración, los certificados, las reglas WAF y los ajustes por el contenido del archivo, y aplica la configuración. No se puede deshacer.",
+      "typeConfirm": "Escriba {{word}} para confirmar",
+      "restoreNow": "Restaurar ahora",
+      "help": "Sustituya este sistema por el contenido de un archivo de copia."
     }
   },
   "ssllabs": {
-    "title": "SSL Labs Scan Retention",
-    "description": "Maximum number of completed SSL Labs scans to keep per host. Older completed scans are automatically deleted when a new scan finishes.",
-    "maxScansLabel": "Max Scans Per Host",
-    "maxScansRange": "1 — 100",
-    "invalid": "Max scans per host must be between 1 and 100.",
-    "save": "Save SSL Labs Settings",
-    "saved": "SSL Labs settings saved.",
-    "saveFailed": "Failed to save SSL Labs settings."
+    "title": "Conservación de los análisis de SSL Labs",
+    "description": "Número máximo de análisis de SSL Labs completados que se conservan por host. Los más antiguos se eliminan automáticamente cuando termina uno nuevo.",
+    "maxScansLabel": "Máx. de análisis por host",
+    "maxScansRange": "1 — 100"
   },
   "passwordPolicy": {
     "title": "Política de Contraseñas",
     "description": "Configura los requisitos de complejidad de contraseña y el período de rotación. Los usuarios con una contraseña expirada deberán cambiarla en su próximo inicio de sesión antes de poder acceder al sistema.",
     "minLengthLabel": "Longitud Mínima",
     "minLengthRange": "8 — 128",
-    "requireUppercase": "Requerir letra mayúscula",
-    "requireLowercase": "Requerir letra minúscula",
-    "requireDigit": "Requerir dígito",
-    "requireSymbol": "Requerir símbolo",
     "rotationLabel": "Período de Rotación (meses)",
-    "rotationRange": "0 — 24 (0 = deshabilitado)",
     "rotationHint": "Los usuarios deben cambiar su contraseña después de este número de meses. Establecer en 0 para deshabilitar la rotación.",
-    "invalidMinLength": "La longitud mínima debe estar entre 8 y 128.",
-    "invalidRotation": "El período de rotación debe estar entre 0 y 24 meses.",
-    "save": "Guardar Política de Contraseñas",
-    "saved": "Política de contraseñas guardada.",
-    "saveFailed": "Error al guardar la política de contraseñas."
+    "mustContain": "Una contraseña debe contener",
+    "uppercase": "Letra mayúscula",
+    "lowercase": "Letra minúscula",
+    "digit": "Dígito",
+    "symbol": "Símbolo"
   },
   "terraform": {
     "title": "Exportar Terraform",
     "description": "Exporta toda la configuración de coreX como un proyecto Terraform estructurado basado en módulos — un punto de partida para construir configuraciones de Terraform de producción desde su entorno actual.",
     "includeSecrets": "Incluir secretos (contraseñas, claves, certificados)",
     "includeSecretsHint": "Cuando está desmarcado, los secretos se exportan como marcadores de posición de variables para que los complete.",
+    "includeCerts": "Incluir certificados",
+    "includeCertsHint": "Incluye directamente los archivos PEM reales de certificados y claves. Si no se marca, se generan certificados ficticios de relleno.",
+    "includeUsersIdentities": "Incluir usuarios e identidades",
+    "includeUsersIdentitiesHint": "Incluye directamente las contraseñas de los usuarios y los secretos de las identidades MCP. Los demás secretos pasan a ser marcadores de variables.",
+    "includeSystemSecrets": "Incluir secretos del sistema",
+    "includeSystemSecretsHint": "Incluye directamente la clave de MaxMind, los secretos de captcha, las credenciales de DNS, los secretos de autenticación de los servidores MCP y las contraseñas de HA. Los demás secretos pasan a ser marcadores de variables.",
     "button": "Exportar Terraform",
     "exporting": "Generando...",
     "success": "Configuración de Terraform descargada con éxito.",
-    "failed": "Error en la exportación."
+    "secrets": "Secretos",
+    "secretsHelp": "Lo que deje fuera se convierte en una variable o un marcador que usted rellena."
+  },
+  "services": {
+    "description": "Servicios de Internet que coreX usa para consultas y pruebas."
+  },
+  "signIn": {
+    "title": "Reglas de inicio de sesión",
+    "description": "Estas reglas se aplican a todos los usuarios."
   }
 }

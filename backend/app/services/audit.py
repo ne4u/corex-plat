@@ -177,6 +177,7 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/config/snapshots/\d+/rollback$"),
     # --- Config lifecycle: max snapshots setting (not read by any generator) ---
     ("PUT", r"^/config/snapshots/max$"),
+    ("POST", r"^/system/export$"),
     # --- Captcha keys (proxy to external Cap service, no DB/config change) ---
     ("POST", r"^/captcha/keys$"),
     ("PUT", r"^/captcha/keys/[^/]+/config$"),

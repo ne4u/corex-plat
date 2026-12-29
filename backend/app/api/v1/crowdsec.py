@@ -20,11 +20,11 @@ logger = logging.getLogger(__name__)
 
 
 def _require_crowdsec_feature(db: Session = Depends(get_db)):
-    """Abort with 403 when Systems → Feature Flags has CrowdSec off."""
+    """Abort with 403 when Global Options → Features has CrowdSec off."""
     if not crowdsec_svc.feature_enabled(db):
         raise HTTPException(
             status_code=403,
-            detail="CrowdSec feature is not enabled. Enable it under System → Feature Flags.",
+            detail="CrowdSec feature is not enabled. Enable it under Global Options → Features.",
         )
 
 

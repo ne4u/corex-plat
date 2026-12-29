@@ -27,7 +27,6 @@ export default function Caching() {
   const confirmDelete = useConfirmedDelete()
   const [configs, setConfigs] = useState<CacheConfig[]>([])
   const [allBackends, setAllBackends] = useState<Backend[]>([])
-  const [diskAllowed, setDiskAllowed] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [dialog, setDialog] = useState<Dialog | null>(null)
@@ -41,10 +40,9 @@ export default function Caching() {
 
   const load = useCallback(async () => {
     try {
-      const [configsRes, backendsRes, statusRes] = await Promise.all([cache.listConfigs(), backends.list(), cache.status()])
+      const [configsRes, backendsRes] = await Promise.all([cache.listConfigs(), backends.list()])
       setConfigs(configsRes.data)
       setAllBackends(backendsRes.data)
-      setDiskAllowed(statusRes.data.disk_cache_globally_enabled)
       setLoadError('')
     } catch (err) {
       setLoadError(getErrorDetail(err, t('pages:caching.failedToLoadCacheData')))
@@ -151,7 +149,6 @@ export default function Caching() {
           configs={configs}
           metrics={metrics?.all.backends}
           range={range}
-          diskAllowed={diskAllowed}
           isTcp={isTcp}
           onEdit={(config) => setDialog({ type: 'edit', config })}
           onRules={(config) => setDialog({ type: 'rules', config })}
@@ -194,7 +191,6 @@ export default function Caching() {
         <CacheConfigDialog
           config={dialog.type === 'edit' ? dialog.config : undefined}
           backends={uncached}
-          diskAllowed={diskAllowed}
           onClose={close}
           onSaved={saved}
         />

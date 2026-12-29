@@ -654,33 +654,23 @@
   },
   "snapshots": {
     "title": "Instantanés de configuration",
-    "createSnapshot": "Créer un instantané",
     "tableHeaders": {
-      "id": "ID",
       "comment": "Commentaire",
       "createdAt": "Créé le",
-      "actions": "Actions",
       "createdBy": "Par"
-    },
-    "modal": {
-      "createTitle": "Créer un instantané",
-      "editTitle": "Modifier l'instantané",
-      "comment": "Commentaire",
-      "commentPlaceholder": "Décrivez cet instantané..."
     },
     "revert": "Restaurer",
     "review": "Examiner",
     "noSnapshots": "Aucun instantané pour le moment.",
     "confirmRevert": "Restaurer vers cet instantané ? Cela remplacera la configuration actuelle.",
-    "confirmDelete": "Supprimer cet instantané ?",
     "revertedSuccessfully": "Instantané restauré avec succès.",
-    "snapshotDeleted": "Instantané supprimé.",
     "revertStarted": "Restauration démarrée...",
     "revertFailed": "Échec de la restauration",
     "modalTitle": "Instantané {{date}}",
     "noDiff": "Aucun diff enregistré",
     "revertToThis": "Restaurer vers cet instantané",
-    "snapshotPruned": "Snapshot file no longer available (pruned)"
+    "snapshotPruned": "Le fichier de l’instantané n’est plus disponible (supprimé lors du nettoyage)",
+    "description": "Un instantané est pris à chaque application de la configuration. Voyez ce qui a changé ou revenez à un état antérieur."
   },
   "users": {
     "title": "Utilisateurs",
@@ -688,33 +678,45 @@
     "tableHeaders": {
       "username": "Nom d'utilisateur",
       "role": "Rôle",
-      "createdAt": "Créé le",
-      "actions": "Actions",
-      "email": "Email",
-      "organization": "Organization",
-      "lastLogin": "Dernière Connexion"
+      "email": "E-mail",
+      "lastLogin": "Dernière Connexion",
+      "twoFactor": "Connexion à deux facteurs"
     },
     "modal": {
       "editTitle": "Modifier l'utilisateur",
       "addTitle": "Ajouter un utilisateur",
       "username": "Nom d'utilisateur",
       "password": "Mot de passe",
-      "newPassword": "Nouveau mot de passe (laisser vide pour conserver)",
-      "passwordPlaceholder": "Laisser vide pour conserver l'existant",
+      "newPassword": "Nouveau mot de passe",
       "passwordRequired": "Le mot de passe est requis pour les nouveaux utilisateurs",
       "role": "Rôle",
-      "roleAdmin": "Admin",
-      "roleUser": "Utilisateur",
-      "firstName": "First Name",
-      "lastName": "Last Name",
-      "email": "Email",
-      "organization": "Organization",
-      "fieldRequired": "{{field}} is required."
+      "firstName": "Prénom",
+      "lastName": "Nom",
+      "email": "E-mail",
+      "organization": "Organisation",
+      "fieldRequired": "{{field}} est obligatoire.",
+      "keepPassword": "Laissez vide pour conserver le mot de passe actuel.",
+      "ownRole": "Vous ne pouvez pas modifier votre propre rôle."
     },
     "confirmDelete": "Supprimer l'utilisateur \"{{username}}\" ?",
-    "userDeleted": "Utilisateur supprimé.",
-    "userSaved": "Utilisateur enregistré.",
-    "noUsers": "Aucun utilisateur pour le moment."
+    "description": "Toutes les personnes qui peuvent se connecter ici, et ce qu'elles peuvent faire.",
+    "you": "Vous",
+    "ownTwoFactor": "À configurer dans votre profil",
+    "adminTwoFactor": "Recommandée pour les administrateurs",
+    "roles": {
+      "admin": {
+        "label": "Administrateur",
+        "help": "Peut tout faire, y compris gérer les utilisateurs et les paramètres système."
+      },
+      "operator": {
+        "label": "Opérateur",
+        "help": "Peut modifier la configuration, mais pas les utilisateurs ni les paramètres système."
+      },
+      "viewer": {
+        "label": "Lecteur",
+        "help": "Peut consulter tout ce qui n'est pas réservé aux administrateurs, mais ne peut rien modifier."
+      }
+    }
   },
   "customResponsePages": {
     "title": "Pages de réponse personnalisées",
@@ -722,29 +724,29 @@
     "tableHeaders": {
       "code": "Code",
       "contentType": "Content-Type",
-      "description": "Description",
-      "actions": "Actions",
-      "listener": "Listener",
-      "length": "Length"
+      "listeners": "Listeners",
+      "usedBy": "Utilisé par"
     },
     "modal": {
       "editTitle": "Modifier la page de réponse",
       "addTitle": "Ajouter une page de réponse",
       "code": "Code de statut HTTP",
       "contentType": "Content-Type",
-      "description": "Description",
-      "body": "Corps (HTML)",
       "bodyPlaceholder": "<html><body><h1>Accès refusé</h1></body></html>",
-      "listenersNoneAll": "Listeners (aucun = tous)",
-      "htmlContent": "Contenu HTML",
-      "all": "Tous"
+      "codeHelp": "La page est affichée pour les réponses avec ce code.",
+      "codeInvalid": "Saisissez un code de statut entre 200 et 599.",
+      "contentTypeMissing": "Saisissez un type de contenu.",
+      "listenersMissing": "Choisissez au moins un listener.",
+      "contentMissing": "Saisissez le contenu.",
+      "listenersHelp": "Si plusieurs pages ont le même code, un listener affiche la plus ancienne.",
+      "noListeners": "Aucun listener pour le moment.",
+      "content": "Contenu"
     },
-    "confirmDelete": "Supprimer cette page de réponse ?",
+    "confirmDelete": "Supprimer la page de réponse {{name}} ?",
     "noPages": "Aucune page de réponse personnalisée pour le moment.",
     "templateVars": {
       "title": "Utiliser des variables de modèle",
-      "description": "Le contenu des pages de réponse personnalisées prend en charge les espaces réservés {{placeholder}}. coreX les remplace par les valeurs de requête en direct lors de la diffusion de la page. Par exemple, ajouter {{requestId}} à une page de blocage WAF ou autre vous permet de corréler l'événement avec le journal coreX complet.",
-      "common": "Variables communes :",
+      "description": "Cliquez sur un nom pour l'insérer. À l'affichage de la page, il est remplacé par la valeur de la requête. Avec {{requestId}}, par exemple, un visiteur peut vous indiquer quelle requête a été bloquée, et vous la retrouvez dans le log.",
       "vars": {
         "requestId": "ID de requête unique",
         "wafUniqueId": "ID unique d'événement WAF (alias de request_id)",
@@ -769,137 +771,26 @@
     },
     "actions": {
       "preview": "Aperçu"
-    }
+    },
+    "description": "Ce que voient les visiteurs lorsqu'une requête est bloquée ou échoue, à la place de la page par défaut du proxy.",
+    "stillUsed": "Encore utilisée par : {{names}}. Choisissez d'abord une autre page à cet endroit.",
+    "replaced": "Jamais affichée : {{name}} est plus ancienne et couvre les mêmes listeners.",
+    "previewNote": "Affichée avec des valeurs d'exemple."
   },
   "globalOptions": {
     "title": "Options globales",
     "tabs": {
-      "features": "Indicateurs de fonctionnalités",
-      "advanced": "Options coreX avancées",
+      "features": "Fonctionnalités",
+      "advanced": "Options avancées",
       "ciphers": "Suites de chiffrement",
-      "customPages": "Pages Personnalisées",
-      "performance": "Performances et limites"
-    },
-    "saveSettings": "Enregistrer les paramètres",
-    "settingsSaved": "Paramètres enregistrés.",
-    "failedToSaveSettings": "Échec de l'enregistrement des paramètres.",
-    "couldNotLoad": "Impossible de charger les options globales coreX.",
-    "sections": {
-      "general": "Général",
-      "compression": "Compression",
-      "ssl": "SSL/TLS",
-      "performance": "Performance",
-      "logging": "Journalisation",
-      "dns": "DNS",
-      "advanced": "Avancé"
-    },
-    "fields": {
-      "maxconn": "Connexions max.",
-      "timeoutConnect": "Délai de connexion (ms)",
-      "timeoutClient": "Délai client (ms)",
-      "timeoutServer": "Délai serveur (ms)",
-      "timeoutHttpRequest": "Délai de requête HTTP (ms)",
-      "timeoutQueue": "Délai de file d'attente (ms)",
-      "timeoutTunnel": "Délai de tunnel (ms)",
-      "compressionEnabled": "Compression activée",
-      "compressionAlgorithm": "Algorithme de compression",
-      "sslMinVersion": "Version TLS minimale",
-      "statsEnabled": "Statistiques activées",
-      "statsUri": "URI des statistiques",
-      "statsAuth": "Authentification des statistiques",
-      "dnsResolvers": "Résolveurs DNS",
-      "nbthread": "Nombre de threads",
-      "tuneSslLifetime": "Durée de session SSL (secondes)",
-      "tuneBufSize": "Taille du tampon (octets)",
-      "tuneMaxRewrite": "Tampon max. de réécriture (octets)",
-      "logFormat": "Format de journal"
-    },
-    "ja4": {
-      "title": "Empreinte JA4 TLS",
-      "description": "Calcule les empreintes client JA4 TLS à partir du ClientHello. Utilisé par les Security Rules référençant <code>http.request.ja4</code>. La désactivation désactivera automatiquement toutes les règles de sécurité qui référencent JA4 ; la réactivation les remettra en marche.",
-      "enable": "Activer l'empreinte JA4",
-      "save": "Enregistrer le paramètre JA4",
-      "enabled": "Empreinte JA4 activée.",
-      "disabled": "Empreinte JA4 désactivée.",
-      "failedToSave": "Échec de l'enregistrement du paramètre JA4."
-    },
-    "reqFp": {
-      "title": "Empreinte de requête HTTP",
-      "description": "Calcule une empreinte de requête HTTP à 15 champs stockée dans <code>$xngin_req_fp</code>. Disponible pour les formats de journal et en-têtes personnalisés via <code>$xngin_req_fp</code>.",
-      "enable": "Activer l'empreinte de requête",
-      "save": "Enregistrer le paramètre d'empreinte de requête",
-      "enabled": "Empreinte de requête activée.",
-      "disabled": "Empreinte de requête désactivée.",
-      "failedToSave": "Échec de l'enregistrement du paramètre d'empreinte de requête.",
-      "parseBody": {
-        "enable": "Analyser les corps de requête pour les paramètres d'empreinte",
-        "description": "Lorsqu'activé, les corps de requête form-urlencoded et JSON sont analysés pour extraire les clés, types et longueurs des paramètres dans les champs param de l'empreinte. Si aucune autre fonctionnalité n'inspecte déjà les corps de requête, cela active également la capture des corps pour l'agent de politique. Lorsque API Armor est activé sur un listener, il analyse les corps automatiquement et ce paramètre n'a aucun effet supplémentaire. Les corps plus grands que la taille d'inspection maximale configurée sont soit rejetés avec HTTP 413 (si l'application est activée), soit ignorent l'analyse du corps ; les paramètres de query-string restent inclus dans l'empreinte et la requête se poursuit normalement.",
-        "save": "Enregistrer le paramètre d'analyse du corps",
-        "enabled": "Analyse du corps activée.",
-        "disabled": "Analyse du corps désactivée.",
-        "failedToSave": "Échec de l'enregistrement du paramètre d'analyse du corps."
-      },
-      "maxBodyBytes": {
-        "label": "Taille maximale d'inspection du corps",
-        "description": "Taille maximale du corps de requête (en octets) qui sera analysée pour les paramètres d'empreinte. Les corps plus grands sont soit rejetés (si l'application est activée), soit ignorent l'analyse du corps. Il ne s'agit pas d'une limite générale de taille de requête et cela n'affecte pas les limites d'inspection du WAF ou d'API Armor. La valeur par défaut est 1048576 (1 Mo) ; 0 signifie illimité.",
-        "save": "Enregistrer la taille max du corps",
-        "saved": "Taille maximale du corps enregistrée.",
-        "failedToSave": "Échec de l'enregistrement de la taille maximale du corps."
-      },
-      "enforceMaxBody": {
-        "enable": "Appliquer la taille maximale d'inspection du corps",
-        "description": "Lorsqu'activé, les requêtes JSON et form-urlencoded avec des corps plus grands que la taille d'inspection maximale sont rejetées avec HTTP 413. Lorsque désactivé, les corps surdimensionnés ignorent l'analyse du corps et la requête se poursuit normalement. L'application est inactive tant que l'analyse du corps est désactivée.",
-        "save": "Enregistrer le paramètre d'application",
-        "enabled": "Application activée — les corps trop grands sont rejetés avec 413.",
-        "disabled": "Application désactivée — les corps trop grands ignorent l'analyse du corps.",
-        "failedToSave": "Échec de l'enregistrement du paramètre d'application."
-      },
-      "requiredByApiArmor": "Requis par API Armor."
-    },
-    "diskCache": {
-      "title": "Cache disque",
-      "description": "Active la mise en cache disque basée sur des fichiers pour les objets volumineux. Lorsqu'activé, l'option de cache disque devient disponible par backend sur la page Caching. Le cache mémoire (coreX natif) est toujours disponible et ne nécessite pas ce commutateur.",
-      "enable": "Activer le cache disque pour la mise en cache de fichiers volumineux",
-      "save": "Enregistrer le paramètre de cache disque",
-      "enabled": "Cache disque activé.",
-      "disabled": "Cache disque désactivé.",
-      "failedToSave": "Échec de l'enregistrement du paramètre de cache disque.",
-      "hint": "Cette bascule seule ne change rien — activez aussi le cache disque par backend dans la page Caching."
-    },
-    "respTransform": {
-      "title": "Transformations de réponse",
-      "description": "Active la réécriture, l'injection et le masquage/démasquage bidirectionnel du corps de réponse dans l'agent de politique. Lorsqu'activé, les règles de transformation deviennent configurables par backend sur la page Transformations de réponse. Le mode masquage utilise Valkey (tokenisation) ou AES-256-GCM (chiffrement) pour la protection des données sensibles.",
-      "enable": "Activer le module de transformations de réponse",
-      "save": "Enregistrer le paramètre de transformations de réponse",
-      "enabled": "Module de transformations de réponse activé.",
-      "disabled": "Module de transformations de réponse désactivé.",
-      "failedToSave": "Échec de l'enregistrement du paramètre de transformations de réponse."
-    },
-    "apiArmor": {
-      "title": "API Armor",
-      "description": "Active la protection API et GraphQL : analyse de requêtes GraphQL, validation de schéma JSON, validation d'authentification JWT/API-key et profilage comportemental multidimensionnel. Lorsqu'activé, la mise en mémoire tampon conditionnelle du corps est activée sur les listeners avec API Armor activé, et req_fp v2 analyse les corps de requête (fusionnant les paramètres du corps dans l'empreinte). Configuration par listener via l'option API Armor du listener. Paramètres complets disponibles sur la page API Armor.",
-      "enable": "Activer le module API Armor",
-      "save": "Enregistrer le paramètre API Armor",
-      "enabled": "API Armor activé.",
-      "disabled": "API Armor désactivé.",
-      "failedToSave": "Échec de l'enregistrement du paramètre API Armor."
-    },
-    "serverTimingMetrics": {
-      "title": "Métriques Server-Timing",
-      "description": "Ajoute des métriques de temps de connexion, de réponse et total (en millisecondes) à l'en-tête de réponse Server-Timing sur toutes les réponses. Visible dans les outils de développement du navigateur et via l'API Resource Timing. Lorsque la confiance du beacon Page Protect est également activée, le cxid et les métriques de temps sont combinés dans un seul en-tête Server-Timing sur les réponses HTML.",
-      "enable": "Activer les métriques Server-Timing",
-      "save": "Enregistrer",
-      "enabledMsg": "Métriques Server-Timing activées.",
-      "disabledMsg": "Métriques Server-Timing désactivées.",
-      "saveFailed": "Échec de l'enregistrement du paramètre des métriques Server-Timing."
+      "performance": "Performances et limites",
+      "client": "Identification des clients",
+      "pages": "Pages de réponse"
     },
     "performance": {
       "title": "Performances et limites",
       "description": "Réglage d'Angie à l'échelle du déploiement : délais, nouvelles tentatives, tampons et sockets. Les valeurs par défaut sont sûres ; ne modifiez une valeur que si vous avez mesuré un problème. Les changements enregistrés prennent effet après l'application de la configuration.",
       "saved": "Enregistré. Appliquez la configuration pour activer les changements.",
-      "saveFailed": "Échec de l'enregistrement des paramètres.",
-      "loadFailed": "Impossible de charger les paramètres de performance.",
-      "save": "Enregistrer",
       "resetToDefaults": "Rétablir les valeurs par défaut",
       "noDefault": "Non défini",
       "defaultHint": "Par défaut : {{value}}.",
@@ -960,13 +851,13 @@
         "omitted": "Cette directive est actuellement omise (enregistrée vide). Saisissez une valeur ou utilisez Rétablir les valeurs par défaut pour la restaurer."
       },
       "tooltips": {
-        "proxyConnectTimeout": "Durée pendant laquelle Angie attend l'ouverture d'une connexion vers le backend. La valeur par défaut est 5s.",
-        "proxyReadTimeout": "Durée pendant laquelle Angie attend entre deux lectures successives depuis le backend. La valeur par défaut est 60s.",
-        "proxySendTimeout": "Durée pendant laquelle Angie attend entre deux écritures successives vers le backend. La valeur par défaut est 60s.",
-        "clientHeaderTimeout": "Durée pendant laquelle Angie attend que le client envoie l'en-tête de requête complet. La valeur par défaut est 10s.",
-        "clientBodyTimeout": "Durée pendant laquelle Angie attend entre deux lectures successives du corps de requête client. La valeur par défaut est 30s.",
-        "sendTimeout": "Durée pendant laquelle Angie attend entre deux écritures successives de la réponse vers le client. La valeur par défaut est 60s.",
-        "keepaliveRequests": "Nombre maximal de requêtes servies sur une connexion keepalive client avant sa fermeture. La valeur par défaut est 1000.",
+        "proxyConnectTimeout": "Durée pendant laquelle Angie attend l'ouverture d'une connexion vers le backend.",
+        "proxyReadTimeout": "Durée pendant laquelle Angie attend entre deux lectures successives depuis le backend.",
+        "proxySendTimeout": "Durée pendant laquelle Angie attend entre deux écritures successives vers le backend.",
+        "clientHeaderTimeout": "Durée pendant laquelle Angie attend que le client envoie l'en-tête de requête complet.",
+        "clientBodyTimeout": "Durée pendant laquelle Angie attend entre deux lectures successives du corps de requête client.",
+        "sendTimeout": "Durée pendant laquelle Angie attend entre deux écritures successives de la réponse vers le client.",
+        "keepaliveRequests": "Nombre maximal de requêtes servies sur une connexion keepalive client avant sa fermeture.",
         "largeClientHeaderBuffers": "Nombre et taille des tampons pour les grands en-têtes de requête client, par exemple 4 16k.",
         "proxyBuffers": "Nombre et taille des tampons utilisés pour lire la réponse du backend, par exemple 8 16k."
       },
@@ -980,6 +871,99 @@
         "bufferCount": "Les tampons de réponse nécessitent au moins 2 tampons.",
         "buffersTooSmall": "Les tampons de réponse sont trop petits : (nombre - 1) x taille doit valoir au moins {{min}}. Ajoutez des tampons ou augmentez leur taille.",
         "busyRange": "La taille des tampons occupés doit être comprise entre {{min}} et {{max}} avec ces paramètres de tampons."
+      },
+      "sectionHelp": {
+        "upstream": "Combien de temps le proxy attend vos serveurs.",
+        "retries": "Quand une requête est envoyée à un autre serveur.",
+        "clientLimits": "Combien de temps le proxy attend les visiteurs, et quelle quantité de données il accepte d'eux.",
+        "buffers": "Quelle part d'une réponse est conservée en mémoire ou sur disque.",
+        "sockets": "Comment le proxy utilise la machine sur laquelle il s'exécute."
+      }
+    },
+    "description": "Paramètres qui s'appliquent à tous les listeners et backends.",
+    "adminOnly": "Seuls les administrateurs peuvent ouvrir « {{name}} ».",
+    "advanced": {
+      "description": "Directives pour le bloc http d'Angie, pour ce qui n'a pas de paramètre dédié. La configuration est vérifiée avant d'être appliquée."
+    },
+    "features": {
+      "description": "Activez ce dont vous avez besoin. Chaque interrupteur est enregistré immédiatement. Ce qu'il change dans le proxy prend effet lorsque vous appliquez la configuration.",
+      "setUp": "Configurer",
+      "groups": {
+        "protection": "Protection",
+        "delivery": "Diffusion",
+        "ai": "Agents IA",
+        "diagnostics": "Diagnostic"
+      },
+      "apiArmor": {
+        "title": "API Armor",
+        "description": "Protège les API et GraphQL : vérifie les requêtes, les schémas JSON et les clés API, et apprend comment chaque endpoint est normalement utilisé. Vous choisissez les listeners.",
+        "needsFingerprint": "Nécessite l'empreinte des requêtes. Activez-la d'abord :"
+      },
+      "crowdsec": {
+        "title": "CrowdSec",
+        "description": "Utilise les bannissements et les données de réputation de CrowdSec dans les règles de sécurité et le score de risque."
+      },
+      "respTransform": {
+        "title": "Response Transforms",
+        "description": "Modifie les réponses à leur sortie : masquer des données personnelles, remplacer ou insérer un texte. Page Protect en a besoin pour ajouter son script aux pages."
+      },
+      "mcpGateway": {
+        "title": "MCP Gateway",
+        "description": "Un point unique par lequel les agents IA accèdent aux serveurs MCP, avec identités, politiques et garde-fous."
+      },
+      "agentGovernance": {
+        "title": "Agent Governance",
+        "description": "Une seule identité et un seul jeu de règles pour les agents IA, sur les API et les outils MCP, avec approbations et budgets.",
+        "confirmOn": "Activer Agent Governance ? La MCP Gateway l'applique immédiatement. Les listeners et backends choisis dans ses paramètres suivent lorsque vous appliquez la configuration.",
+        "confirmOff": "Désactiver Agent Governance ? La MCP Gateway cesse immédiatement de contrôler les agents."
+      },
+      "serverTiming": {
+        "title": "En-tête Server-Timing",
+        "description": "Ajoute à chaque réponse les temps de connexion, de réponse et total. Les outils de développement d'un navigateur les affichent."
+      }
+    },
+    "client": {
+      "description": "Comment coreX détermine qui est un visiteur : son adresse réelle et ce que son logiciel révèle.",
+      "trusted": {
+        "title": "Proxys de confiance",
+        "help": "CDN et proxys placés devant coreX. Eux seuls sont crus lorsqu'ils transmettent l'adresse ou le protocole d'un visiteur.",
+        "lists": "Listes de réseaux",
+        "noLists": "Il n'y a pas encore de liste de réseaux. Créez-en d'abord une avec les adresses de votre CDN :",
+        "missing": "manquante",
+        "none": "Rien n'est sélectionné. Pour les backends qui restaurent l'IP client, n'importe qui peut revendiquer n'importe quelle adresse. Les en-têtes PROXY protocol et X-Forwarded-Proto ne sont crus que depuis des réseaux privés."
+      },
+      "fingerprints": {
+        "title": "Empreintes",
+        "help": "Reconnaît les logiciels à leur façon de se connecter, pour les règles de sécurité et le score de risque. Chaque empreinte coûte un peu de temps par connexion ou requête. Les règles qui en utilisent une sont désactivées et activées avec elle.",
+        "ja4": {
+          "label": "JA4 – TLS",
+          "help": "Comment le client établit le chiffrement."
+        },
+        "ja4h": {
+          "label": "JA4H – requête HTTP",
+          "help": "Méthode, version, en-têtes et cookies de chaque requête."
+        },
+        "ja4t": {
+          "label": "JA4T – TCP",
+          "help": "Comment le système d'exploitation du client ouvre une connexion. Uniquement sous Linux, et vide derrière un autre proxy."
+        },
+        "h2fp": {
+          "label": "HTTP/2 et HTTP/3",
+          "help": "Paramètres de protocole et ordre des en-têtes. Nécessaire aux règles de risque qui comparent cet ordre au nom du navigateur."
+        }
+      },
+      "request": {
+        "title": "Empreinte de requête",
+        "help": "Une valeur par requête dans la variable $xngin_req_fp, pour les formats de log et les en-têtes.",
+        "enable": "Calculer l'empreinte des requêtes",
+        "enableHelp": "Combine 15 propriétés d'une requête en une seule valeur. API Armor et Risk Scoring en ont besoin.",
+        "usedByApiArmor": "API Armor est activé et en a besoin.",
+        "parseBody": "Inclure le corps",
+        "parseBodyHelp": "Utilise aussi les noms, types et longueurs des paramètres des corps de formulaire et JSON. API Armor le fait de lui-même sur ses listeners.",
+        "maxBody": "Taille maximale du corps lu (octets)",
+        "maxBodyHelp": "Par défaut : 1048576 (1 Mo). 0 signifie aucune limite. Cela ne limite pas ce que le WAF ou API Armor contrôlent.",
+        "enforce": "Rejeter les corps plus grands",
+        "enforceHelp": "Répond par une erreur 413 aux requêtes de formulaire et JSON plus grandes. Sinon elles passent, et seul leur corps est exclu de l'empreinte."
       }
     }
   },
@@ -1178,21 +1162,25 @@
     },
     "compression": {
       "title": "Compression des réponses",
-      "algorithm": "Algorithme",
-      "algorithmNone": "Aucun",
-      "algorithmZstd": "Zstd (recommandé)",
-      "algorithmGzip": "Gzip (natif)",
-      "algorithmDeflate": "Deflate (rendu en gzip)",
-      "algorithmRawDeflate": "Raw Deflate (rendu en gzip)",
-      "algorithmBrotli": "Brotli",
-      "levelQuality": "Niveau (1-19)",
-      "quality": "Qualité (0-11)",
-      "contentTypes": "Content Types (préfixes séparés par virgules, vide = tous les types textuels)",
-      "contentTypesPlaceholder": "text/,application/json",
-      "window": "Fenêtre (10-24)",
-      "offload": "Offload (supprimer Accept-Encoding de la requête backend)",
-      "levelGzip": "Niveau (1-9)",
-      "deflateCollapseNotice": "Deflate et Raw Deflate n’ont pas de filtre de sortie distinct dans Angie ; les deux émettent actuellement une compression gzip."
+      "enable": "Compresser les réponses",
+      "enableHelp": "Réduit la taille du texte : HTML, CSS, JavaScript, JSON, etc. Chaque visiteur reçoit le meilleur format parmi Zstd, Brotli et Gzip que son navigateur prend en charge.",
+      "effort": "Effort",
+      "efforts": {
+        "fast": "Rapide",
+        "balanced": "Équilibré (recommandé)",
+        "smallest": "Taille minimale"
+      },
+      "effortHelp": {
+        "fast": "Consomme le moins de CPU. Les réponses sont un peu plus volumineuses.",
+        "balanced": "Convient à la plupart des sites.",
+        "smallest": "Les réponses sont plus petites de quelques pour cent, pour un temps CPU plusieurs fois supérieur.",
+        "before": "Le backend garde ce réglage jusqu'à ce que vous en choisissiez un autre. Les autres choix proposent toujours Zstd, Brotli et Gzip."
+      },
+      "before": "Comme avant : {{algorithm}}, niveau {{level}}",
+      "contentTypes": "Types de contenu",
+      "contentTypesHelp": "Types ou préfixes à compresser, séparés par des virgules, par exemple text/ ou application/json. Vide : tous les types textuels (CSS, JavaScript, JSON, XML, SVG et autres). Le HTML est toujours compressé.",
+      "offload": "Confier toute la compression à coreX",
+      "offloadHelp": "Demande au backend des réponses non compressées. Sinon, un backend qui compresse lui-même garde son propre format, souvent Gzip, pour tous les visiteurs."
     },
     "warnings": {
       "sourceRedundant": "L'algorithme 'source' fournit déjà une affinité par IP source ; une stick table 'ip' est redondante.",
@@ -1294,11 +1282,6 @@
       "stickTableType": "Type de clé stocké dans la stick table (IP, cookie, binaire, etc.).",
       "resolvers": "Section de résolveur DNS utilisée pour la résolution dynamique des serveurs.",
       "hostHeader": "En-tête Host envoyé au backend, remplaçant la requête originale.",
-      "compressionAlgorithm": "Algorithme de compression à appliquer aux réponses éligibles. Deflate et Raw Deflate se replient actuellement sur gzip dans Angie (pas de filtre de sortie deflate distinct). Si le backend sert déjà du contenu précompressé (en-tête Content-Encoding), choisissez « Aucun » — Angie laissera passer la compression du backend intacte. Les navigateurs sans Zstd reçoivent Brotli, et ceux sans Brotli reçoivent Gzip.",
-      "compressionLevelQuality": "Niveau de compression ; plus élevé signifie une sortie plus petite mais plus de CPU.",
-      "compressionContentTypes": "Types ou préfixes à compresser, séparés par des virgules, par exemple text/ ou application/json. Vide : tous les types textuels (CSS, JavaScript, JSON, XML, SVG et autres). Le HTML est toujours compressé.",
-      "compressionWindow": "Taille de fenêtre de compression Brotli (10-24).",
-      "compressionOffload": "Supprimer `Accept-Encoding` avant d'envoyer la requête au backend.",
       "stickySessions": "Acheminer les clients revenant vers le même serveur backend en utilisant un cookie.",
       "redispatch": "Envoyer une requête à un autre serveur après un échec de connexion.",
       "stickTable": "Activer une table partagée en mémoire pour le suivi de l'état client.",
@@ -2249,35 +2232,54 @@
   "ciphers": {
     "title": "Suites de chiffrement",
     "addCipherSuite": "Ajouter une suite de chiffrement",
-    "loading": "Chargement...",
     "tableHeaders": {
       "name": "Nom",
       "baseline": "Référence",
       "minTls": "TLS minimum",
       "quantumSafe": "Sécurisé quantique",
-      "hsts": "HSTS"
+      "usedBy": "Utilisé par"
     },
     "modal": {
       "editTitle": "Modifier la suite de chiffrement",
       "addTitle": "Ajouter une suite de chiffrement",
       "name": "Nom",
       "baseline": "Référence",
-      "baselineModern": "Moderne",
-      "baselineFips": "FIPS",
-      "baselineFedramp": "FedRAMP",
-      "baselinePci": "PCI",
-      "baselineCustom": "Personnalisé",
       "minTls": "TLS minimum",
-      "hstsMaxAge": "Âge maximal HSTS",
       "ciphers": "Chiffrements",
       "ciphersHint": "Entrées de cipher-list OpenSSL séparées par deux-points pour TLS ≤ 1.2. Les suites TLS 1.3 et les noms IANA/GnuTLS TLS_* ne sont pas configurables sur ce build et sont rejetés.",
       "ciphersInvalid": "Utilisez la syntaxe OpenSSL de cipher-list TLS 1.2 ou inférieure, séparée par deux-points. Les noms TLS_*/IANA/GnuTLS, espaces, entrées vides, guillemets, points-virgules et accolades ne sont pas acceptés.",
-      "saveFailed": "Échec de l’enregistrement de la suite de chiffrement.",
       "quantumSafe": "Sécurisé quantique",
-      "hsts": "HSTS",
-      "includeSubdomains": "Inclure les sous-domaines",
-      "preload": "Préchargement",
-      "save": "Enregistrer"
+      "nameMissing": "Saisissez un nom.",
+      "oldTls": "TLS 1.0 et 1.1 sont obsolètes et non sécurisés. Seuls de très vieux appareils en ont besoin.",
+      "minTlsHelp": "Les clients qui ne prennent en charge que des versions plus anciennes ne peuvent pas se connecter.",
+      "quantumSafeHelp": "Protège le trafic enregistré contre les futurs ordinateurs quantiques. Les clients qui ne le prennent pas en charge utilisent l'échange de clés habituel."
+    },
+    "description": "Le chiffrement proposé par un listener. Vous choisissez une suite dans les paramètres du listener.",
+    "confirmDelete": "Supprimer la suite de chiffrement « {{name}} » ?",
+    "confirmDeleteUsed": "Supprimer la suite de chiffrement « {{name}} » ? Ces listeners utiliseront à la place les chiffrements par défaut : {{listeners}}",
+    "empty": "Aucune suite de chiffrement pour le moment. Les listeners utilisent les chiffrements par défaut.",
+    "unused": "Non utilisée",
+    "baselines": {
+      "modern": {
+        "label": "Moderne",
+        "help": "Pour les navigateurs et appareils actuels."
+      },
+      "fips": {
+        "label": "FIPS",
+        "help": "AES-GCM pour les listeners avec des certificats RSA."
+      },
+      "fedramp": {
+        "label": "FedRAMP",
+        "help": "Uniquement AES-GCM avec confidentialité persistante."
+      },
+      "pci": {
+        "label": "PCI",
+        "help": "AES-GCM, dont deux anciens chiffrements sans confidentialité persistante."
+      },
+      "custom": {
+        "label": "Personnalisée",
+        "help": "Votre propre liste."
+      }
     }
   },
   "fastcgi": {
@@ -2443,8 +2445,8 @@
     "keyHints": {
       "src": "Les visiteurs d'un même réseau, comme un bureau, partagent souvent une adresse.",
       "asn": "Un compteur par opérateur réseau. Nécessite la base de données ASN.",
-      "ja4": "Un compteur pour tous les clients ayant la même empreinte TLS. Nécessite JA4 dans Feature Flags.",
-      "ja4t": "Un compteur pour tous les clients ayant la même empreinte TCP. Nécessite JA4T dans Feature Flags et ne fonctionne pas derrière un proxy L4.",
+      "ja4": "Un compteur pour tous les clients ayant la même empreinte TLS. Nécessite JA4 dans Options globales.",
+      "ja4t": "Un compteur pour tous les clients ayant la même empreinte TCP. Nécessite JA4T dans Options globales et ne fonctionne pas derrière un proxy L4.",
       "login": "Un compteur par utilisateur. Nécessite une connexion dans Logique métier.",
       "principal": "Un compteur par agent vérifié par la gouvernance des agents.",
       "api_key": "Un compteur par clé API contrôlée par API Armor.",
@@ -3403,14 +3405,58 @@
   "system": {
     "title": "Système",
     "tabs": {
-      "settings": "Paramètres",
-      "users": "Utilisateurs",
-      "features": "Fonctionnalités",
+      "users": "Utilisateurs et connexion",
+      "hostDefense": "Host Defense",
+      "ha": "Haute Disponibilité",
+      "ai": "IA",
+      "services": "Services externes",
+      "backup": "Sauvegarde et restauration",
+      "diagnostics": "Diagnostic"
+    },
+    "ai": {
+      "description": "Connectez des fournisseurs d'IA pour l'assistant intégré et l'analyse des scripts de Page Protect. Les clés sont chiffrées au repos.",
+      "chatEnabled": "Activer le chat IA",
+      "chatEnabledHelp": "Affiche l'assistant à tous les utilisateurs. Les lecteurs disposent d'outils en lecture seule ; les opérateurs et les administrateurs doivent confirmer chaque modification.",
+      "allowUserKeys": "Autoriser les clés personnelles",
+      "allowUserKeysHelp": "Les utilisateurs peuvent ajouter leur propre clé OpenAI, Anthropic ou Gemini dans leur profil ; elle remplace la clé de l'organisation.",
+      "chatCredential": "Clé de l'organisation pour le chat",
+      "analysisCredential": "Clé pour l'analyse des scripts",
+      "firstEnabled": "Première clé activée",
+      "mcpNote": "L'assistant agit via le serveur MCP intégré de coreX avec les droits de l'utilisateur connecté. Définissez COREX_MCP_TOKEN sur le service API pour qu'il puisse joindre le serveur MCP.",
+      "orgKeys": "Clés de l'organisation",
+      "addKey": "Ajouter une clé",
+      "editKey": "Modifier la clé",
+      "noKeys": "Aucune clé d'organisation configurée.",
+      "provider": "Fournisseur",
+      "label": "Libellé",
+      "key": "Clé API",
+      "keepKey": "Laissez vide pour conserver la clé actuelle",
+      "model": "Modèle par défaut",
+      "providerDefault": "valeur par défaut du fournisseur",
+      "baseUrl": "URL de base",
+      "baseUrlHelp": "Endpoint compatible OpenAI, y compris les déploiements Azure OpenAI (…/openai/deployments/<name>).",
+      "lastUsed": "Dernière utilisation",
+      "testTitle": "Test de la clé",
+      "confirmDelete": "Supprimer la clé « {{name}} » ? Les paramètres de chat et d'analyse qui l'utilisent sont vidés.",
+      "chatTitle": "Assistant",
+      "analysisTitle": "Analyses",
+      "analysisHelp": "Page Protect utilise cette clé pour analyser les scripts et les politiques.",
+      "noUsableKey": "L'assistant est activé, mais il n'y a aucune clé active qu'il puisse utiliser.",
+      "keyMissing": "Saisissez la clé API.",
+      "baseUrlMissing": "Saisissez l'URL de base.",
+      "labelHelp": "Permet de distinguer plusieurs clés d'un même fournisseur.",
+      "modelHelp": "Laissez vide pour la valeur par défaut du fournisseur.",
+      "enabled": "Active",
+      "enabledHelp": "Une clé inactive reste enregistrée, mais n'est pas utilisée."
+    },
+    "description": "Utilisateurs, services connectés, sauvegardes et état de la plateforme elle-même.",
+    "views": {
       "snapshots": "Instantanés",
-      "tables": "Tables Stick",
+      "archive": "Sauvegarde complète",
+      "terraform": "Terraform",
       "policyAgent": "Agent de politique",
-      "valkey": "Valkey",
-      "ha": "Haute Disponibilité"
+      "tables": "Tables d'état",
+      "valkey": "Valkey"
     }
   },
   "mcpGateway": {
@@ -4054,46 +4100,6 @@
       }
     }
   },
-  "featureFlags": {
-    "mcpGateway": {
-      "title": "Passerelle MCP",
-      "description": "Activez ou désactivez l'UI de gestion MCP Gateway. Lorsqu'activée, la page MCP Gateway apparaît dans le menu de navigation pour configurer la fédération de serveurs, les identités, les politiques, les règles DLP, les guardrails et les compétences.",
-      "enable": "Activer la passerelle MCP",
-      "save": "Enregistrer",
-      "enabledMsg": "Passerelle MCP activée.",
-      "disabledMsg": "Passerelle MCP désactivée.",
-      "saveFailed": "Échec de sauvegarde du paramètre MCP."
-    },
-    "restoreClientIp": {
-      "title": "Restaurer l'IP client — Sources Proxy/CDN de confiance",
-      "description": "Lorsqu'un pool de backend a Restore Client IP activé, la restauration n'est appliquée qu'aux connexions depuis ces IP/CIDR de bordure CDN/proxy de confiance. Laisser vide pour une application inconditionnelle (non recommandé — un client direct pourrait usurper l'en-tête). Plusieurs listes sont combinées par OU. Les mêmes listes déterminent de qui les en-têtes du protocole PROXY et X-Forwarded-Proto sont acceptés. Pour ces deux-là, vide signifie : réseaux privés uniquement.",
-      "trustedNetworkLists": "Listes de réseaux de confiance",
-      "noNetworkLists": "Aucune liste réseau. Créez-en une dans Security Lists.",
-      "noTrustedWarning": "Aucune liste de confiance sélectionnée : tout client peut fournir l'en-tête et influencer les règles basées sur l'IP source. Créez des listes réseau de vos plages de bordure CDN/proxy et sélectionnez-les.",
-      "save": "Enregistrer",
-      "savedMsg": "Listes de confiance enregistrées.",
-      "clearedMsg": "Listes de confiance effacées — restauration non protégée.",
-      "saveFailed": "Échec de sauvegarde des listes de confiance."
-    },
-    "crowdsec": {
-      "title": "CrowdSec",
-      "description": "Activez ou désactivez l’interface d’intégration CrowdSec. Lorsqu’elle est activée, la page CrowdSec apparaît dans le menu de navigation pour connecter une LAPI/CTI externe et utiliser les signaux crowdsec.* dans les règles de sécurité et le score de risque. Appliquez la configuration après avoir modifié cet indicateur.",
-      "enable": "Activer CrowdSec",
-      "save": "Enregistrer",
-      "enabledMsg": "Fonction CrowdSec activée.",
-      "disabledMsg": "Fonction CrowdSec désactivée.",
-      "saveFailed": "Échec de l’enregistrement du paramètre de fonction CrowdSec."
-    },
-    "agentGovernance": {
-      "title": "Gouvernance des agents",
-      "description": "Une identité d'agent (Web Bot Auth, PAT ou OIDC) et une politique pour les API HTTP et les outils MCP : scopes par endpoint et par outil, chaînes de délégation, approbation humaine des actions destructrices et budgets de jetons/coûts. L'activation déclenche aussi l'application sur la passerelle MCP et sur les listeners et backends HTTP choisis dans les paramètres de Gouvernance des agents.",
-      "enable": "Activer la gouvernance des agents",
-      "save": "Enregistrer la gouvernance des agents",
-      "enabledMsg": "Gouvernance des agents activée.",
-      "disabledMsg": "Gouvernance des agents désactivée.",
-      "saveFailed": "Échec de l'enregistrement de la gouvernance des agents."
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -4157,98 +4163,66 @@
   },
   "systemTables": {
     "title": "Tables d'état de l'edge",
-    "description": "Afficher et gérer les tables d'état de l'edge (compteurs de limite de débit, confiance beacon, affinité de session). Les grandes tables sont paginées et mises en cache côté serveur.",
+    "description": "Compteurs et bannissements que le proxy et l'agent de politique gardent en mémoire, comme les limites de débit et la confiance des beacons. Ouvrez une table pour chercher une entrée ou l'effacer.",
     "tableName": "Table",
     "type": "Type",
     "size": "Taille",
     "used": "Entrées",
     "key": "Clé",
     "use": "Utilisation",
-    "exp": "Expiration",
-    "actions": "Actions",
     "searchPlaceholder": "Rechercher par clé...",
-    "clearSearch": "Effacer la recherche",
-    "page": "page",
-    "autoRefresh": "Auto-rafraîchir",
     "clearAll": "Tout effacer",
     "clearEntry": "Effacer l'entrée",
     "confirmClearEntry": "Effacer l'entrée \"{{key}}\" de la table {{name}} ?",
     "confirmClearAll": "Supprimer toutes les entrées de la table \"{{name}}\" ? Cette action est irréversible.",
-    "entryCleared": "Entrée effacée.",
     "tableCleared": "Table effacée.",
-    "clearFailed": "Échec de l'effacement de l'entrée.",
     "noEntries": "Aucune entrée dans cette table.",
     "noTables": "Aucune table d'état trouvée. Angie ou l'agent de politique n'est peut-être pas en cours d'exécution.",
-    "showing": "Affichage de {{from}}-{{to}} sur {{total}}",
-    "pageOf": "Page {{page}} sur {{total}}",
     "expiresAt": "Expire à"
   },
   "systemValkey": {
     "title": "Inspecteur Valkey",
-    "description": "Parcourir les clés Valkey (compatible Redis) groupées par préfixe d'espace de noms. Voir le type, le TTL, la taille et l'aperçu de la valeur. Les administrateurs peuvent supprimer une seule clé.",
+    "description": "Le stockage que partagent les composants de la plateforme. Les clés sont groupées selon le début de leur nom. Ouvrez un groupe pour consulter une clé ou la supprimer.",
     "namespace": "Espace",
     "keys": "Clés",
     "sample": "Exemple",
-    "key": "Clé",
     "type": "Type",
-    "ttl": "TTL",
     "expiresAt": "Expire à",
     "persistent": "persistant",
     "missing": "manquant",
     "size": "Taille",
     "preview": "Aperçu",
-    "searchPlaceholder": "Rechercher par clé...",
-    "clearSearch": "Effacer la recherche",
-    "page": "page",
-    "autoRefresh": "Auto-rafraîchir",
     "deleteKey": "Supprimer la clé",
     "confirmDeleteKey": "Supprimer la clé \"{{key}}\" ? Cette action est irréversible.",
-    "keyDeleted": "Clé supprimée.",
-    "deleteFailed": "Échec de la suppression de la clé.",
     "noKeys": "Aucune clé dans cet espace de noms.",
     "noNamespaces": "Aucun espace de noms trouvé. Valkey n'est peut-être pas en cours d'exécution ou n'est pas disponible.",
-    "showing": "Affichage de {{from}}-{{to}} sur {{total}}",
-    "pageOf": "Page {{page}} sur {{total}}",
-    "serverInfo": "Info serveur",
     "version": "Version",
-    "role": "Rôle",
-    "uptime": "Disponibilité",
     "connectedClients": "Clients",
     "usedMemory": "Mémoire utilisée",
     "peakMemory": "Mémoire pic",
     "memoryLimit": "Limite de mémoire",
     "noMemoryLimit": "aucune",
     "totalKeys": "Clés totales",
-    "databases": "Bases de données",
-    "unavailable": "Valkey n'est pas disponible.",
-    "actions": "Actions"
+    "unavailable": "Valkey n'est pas disponible."
   },
   "systemHa": {
     "title": "Haute Disponibilité",
     "disabled": "HA n'est pas activé.",
     "disabledHint": "Définissez HA_ENABLED=true dans votre .env et redéployez avec l'override HA.",
-    "autoRefresh": "Auto-rafraîchissement",
     "apply": "Appliquer Config",
+    "applying": "Application en cours…",
     "applySuccess": "Configuration appliquée à toutes les instances.",
     "applyFailed": "Échec de l'application sur une ou plusieurs instances.",
-    "configSaved": "Configuration HA enregistrée.",
-    "haproxyInstances": "Instances Angie",
-    "valkeyNodes": "Nœuds Valkey",
-    "agentInstances": "Instances du policy-agent",
-    "noInstances": "Aucune instance Angie configurée.",
-    "noValkeyNodes": "Aucun nœud Valkey trouvé.",
-    "noAgentInstances": "Aucune instance policy-agent trouvée.",
     "connections": "Connexions",
     "configEditor": "Configuration",
     "topology": "Topologie",
-    "peerPort": "Port Peer",
     "haproxyReplicas": "Réplicas Angie",
     "valkeyReplicas": "Réplicas Valkey",
     "agentReplicas": "Réplicas du policy-agent",
-    "sentinelEnabled": "Activer Valkey Sentinel",
+    "sentinelEnabled": "Se connecter via Sentinel",
     "sentinelService": "Nom du Service Sentinel",
     "sentinelHosts": "Hôtes Sentinel",
-    "instanceEditor": "Instances Angie (receiver API)",
+    "instanceEditor": "Nœuds Angie",
     "keepalived": "Keepalived",
     "vip": "IP Virtuelle (VIP)",
     "interface": "Interface",
@@ -4256,12 +4230,51 @@
     "priority": "Priorité",
     "advertInt": "Intervalle d'Annonce (s)",
     "authPassword": "Mot de passe Auth",
+    "instancePassword": "Mot de passe pour {{name}}",
+    "passwordKeep": "Laissez vide pour conserver le mot de passe enregistré",
+    "passwordRemove": "Supprimer le mot de passe",
+    "passwordRemoved": "Sera supprimé à l'enregistrement",
+    "passwordKeepAction": "Conserver le mot de passe",
     "peerAddresses": "Adresses Peer",
     "trackScript": "Script de Suivi",
-    "preempt": "Preempt",
-    "swarmMode": "Mode Swarm",
+    "preempt": "Reprendre l'adresse",
     "swarmVip": "Swarm VIP",
-    "swarmModeHint": "Keepalived n'est pas utilisé en mode Swarm — la maille ingress de Swarm fournit le VIP et le basculement."
+    "swarmModeHint": "Keepalived n'est pas utilisé en mode Swarm — la maille ingress de Swarm fournit le VIP et le basculement.",
+    "description": "Plusieurs nœuds qui se relaient : comment se porte chacun et lequel prend le relais.",
+    "node": "Nœud",
+    "kind": "Type",
+    "kinds": {
+      "edge": "Angie",
+      "agent": "Agent de politique",
+      "valkey": "Valkey"
+    },
+    "noNodes": "Aucun nœud trouvé.",
+    "configHelp": "Les modifications enregistrées parviennent aux nœuds lorsque vous choisissez « {{apply}} ».",
+    "instancesHelp": "Les nœuds qui reçoivent la configuration, avec l'adresse de leur API de réception.",
+    "url": "Adresse",
+    "user": "Utilisateur",
+    "addInstance": "Ajouter un nœud",
+    "removeInstance": "Retirer le nœud {{name}}",
+    "keepalivedHelp": "Déplace une adresse IP virtuelle vers un autre nœud lorsque l'un d'eux tombe en panne.",
+    "vipHelp": "L'adresse à laquelle les visiteurs se connectent.",
+    "interfaceHelp": "L'interface réseau qui porte l'adresse virtuelle.",
+    "priorityHelp": "Le nœud ayant le nombre le plus élevé détient l'adresse.",
+    "vridHelp": "Identique sur tous les nœuds, et différent de celui des autres groupes du réseau.",
+    "advertIntHelp": "À quelle fréquence les nœuds se signalent entre eux. Identique sur tous les nœuds.",
+    "peerAddressesHelp": "Les autres nœuds. Nécessaire uniquement là où le multicast ne fonctionne pas.",
+    "trackScriptHelp": "Le nœud cède l'adresse lorsque ce script échoue.",
+    "preemptHelp": "Un nœud de priorité supérieure reprend l'adresse une fois rétabli (preempt).",
+    "sentinel": "Valkey Sentinel",
+    "sentinelHelp": "Surveille les nœuds Valkey et désigne un nouveau primaire lorsque l'actuel tombe en panne.",
+    "sentinelEnabledHelp": "coreX demande à Sentinel quel nœud Valkey est le primaire.",
+    "sentinelHostsHelp": "Hôte et port de chaque Sentinel.",
+    "deployment": "Déploiement",
+    "deploymentHelp": "Décrit seulement votre déploiement. Le nombre de conteneurs exécutés se définit dans Compose, Swarm ou Helm.",
+    "topologies": {
+      "single": "Un nœud",
+      "single-host": "Plusieurs nœuds sur un hôte",
+      "multi-host": "Plusieurs hôtes"
+    }
   },
   "multiValue": {
     "loading": "Chargement…",
@@ -4345,7 +4358,7 @@
       "turnOn": "Activer",
       "open": "Ouvrir Host Defense",
       "waiting": "Votre modification prend effet quand vous appliquez la configuration.",
-      "counting": "Host Defense est en mode Monitor : les paquets sont seulement comptés, pas rejetés. Réseaux bannis dans le noyau : {{n}}.",
+      "counting": "Host Defense est en mode « Surveiller » : les paquets sont seulement comptés, pas rejetés. Réseaux bannis dans le noyau : {{n}}.",
       "dropping": "Réseaux bannis dans le noyau : {{n}}.",
       "skipped": "Laissés de côté, faute de place ou car trop larges : {{n}}.",
       "problems": {
@@ -4360,7 +4373,7 @@
         "noLog": "Les paquets rejetés n'apparaissent dans aucun journal. Host Defense montre seulement leur nombre.",
         "bansOnly": "Seuls les bannissements sont rejetés. Les décisions captcha sont laissées à vos règles de sécurité."
       },
-      "monitorFirst": "Host Defense est en mode Monitor, donc les paquets sont seulement comptés pour l'instant. Passez à Enforce quand les chiffres semblent corrects.",
+      "monitorFirst": "Host Defense est en mode « Surveiller », donc les paquets sont seulement comptés pour l'instant. Passez à « Bloquer » quand les chiffres semblent corrects.",
       "allow": "Ne jamais rejeter ces adresses",
       "allowHint": "Une adresse IP ou un réseau par ligne. Ajoutez les adresses depuis lesquelles vous gérez cet hôte. La liste les protège aussi de tout le reste que XDP rejette."
     },
@@ -4456,8 +4469,7 @@
   },
   "systemPolicyAgent": {
     "title": "Agent de politique",
-    "description": "Statistiques de débogage en direct de l’agent de politique XNAP — chargement du bundle, tables de bans/limites, contrôles actifs et compteurs de protocole. Détails des clés de ban et rate-limit sous Stick Tables (agent:*).",
-    "autoRefresh": "Actualisation auto",
+    "description": "L'agent de politique décide quelles requêtes le proxy laisse passer. Voyez ce qu'il a chargé et comment il se porte.",
     "unavailable": "L’API de débogage de l’agent de politique est inaccessible",
     "online": "En ligne",
     "overview": "Aperçu",
@@ -4468,7 +4480,7 @@
     "banIps": "IP bannies",
     "banJa4s": "JA4 bannis",
     "banKeys": "Clés de ban",
-    "bootId": "Boot ID",
+    "bootId": "ID de démarrage",
     "xnapStats": "Listener XNAP",
     "xnapPending": "Statistiques XNAP pas encore attachées (l’agent démarre encore).",
     "connsOpen": "Connexions ouvertes",
@@ -4493,15 +4505,123 @@
     "activeChecks": "Contrôles actifs",
     "checksTotal": "Total",
     "checksUp": "Up",
-    "checksDown": "Down",
+    "checksDown": "Hors service",
     "server": "Serveur",
     "status": "État",
     "failStreak": "Série d’échecs",
     "lastError": "Dernière erreur",
     "up": "up",
-    "down": "down",
+    "down": "hors service",
     "sharedState": "État partagé",
-    "tablesHint": "Inspectez les entrées individuelles de ban, rate-limit et beacon-trust sous Système → Stick Tables (agent:bans, agent:rate_limits, agent:beacon_trust)."
+    "reloadsOk": "Rechargements",
+    "reloadErrors": "Erreurs de rechargement",
+    "runningSha": "Bundle en cours",
+    "pendingBadSha": "Bundle rejeté",
+    "reloadFailedHint": "Un bundle n'a pas pu être chargé. L'agent utilise toujours le précédent.",
+    "events": "Journal des événements",
+    "eventsWritten": "Écrits",
+    "eventsDropped": "Abandonnés (file pleine)",
+    "eventsWriteErrors": "Erreurs d'écriture",
+    "eventsDisabled": "Le journal des événements est désactivé.",
+    "responseTaps": "Analyses des corps de réponse",
+    "tapSinks": "Taps analysés",
+    "tapEnded": "Terminés",
+    "tapAborted": "Interrompus",
+    "tapTruncated": "Tronqués",
+    "tapUnsupported": "Encodage non pris en charge",
+    "tapDecodeErrors": "Erreurs de décodage",
+    "tapPiiScanned": "Corps analysés pour les PII",
+    "tapLeakHits": "Fuites détectées (taps)",
+    "heldLeakHits": "Fuites détectées (retenues)",
+    "heldLeakDenies": "Refus pour fuite",
+    "xdp": {
+      "title": "Défense de l'hôte XDP",
+      "description": "Rejette dans le noyau les IP bannies, les listes CIDR et les empreintes JA4T malveillantes avant qu'elles n'atteignent Angie. S'exécute comme sidecar facultatif xdp-guard ; policy-agent tient ses maps à jour.",
+      "ready": "Prêt",
+      "notReady": "Pas prêt",
+      "disabled": "Désactivé",
+      "preflight": "Prérequis",
+      "realipNote": "Un backend restaure l'IP client à partir d'un en-tête ; les bannissements d'IP ne sont donc pas répliqués dans XDP (la source des paquets est le CDN ou le répartiteur de charge, pas le client). Les entrées JA4T et CIDR s'appliquent toujours.",
+      "interfaces": "Interfaces",
+      "iface": "Interface",
+      "attachMode": "Attachement",
+      "native": "natif",
+      "generic": "générique",
+      "unknown": "inconnu",
+      "mirroredIps": "IP répliquées",
+      "mirroredJa4t": "JA4T répliquées",
+      "mirroredCidrs": "CIDR répliqués",
+      "skippedRows": "Lignes de liste ignorées",
+      "queueOverflow": "Débordements de file",
+      "writeErrors": "Erreurs d'écriture dans les maps",
+      "reconciles": "Réconciliations",
+      "occupancy": "Remplissage des maps",
+      "drops": "Paquets par décision",
+      "reason": "Motif",
+      "packets": "Paquets",
+      "bytes": "Octets",
+      "map": "Map",
+      "used": "Utilisé",
+      "lastError": "Dernière erreur",
+      "enable": "Activer la défense de l'hôte XDP",
+      "ipMode": "Mode IP / CIDR",
+      "ja4tMode": "Mode JA4T",
+      "modeOff": "Désactivé",
+      "modeMonitor": "Surveiller (compter seulement)",
+      "modeEnforce": "Bloquer (rejeter)",
+      "ports": "Ports TCP/UDP protégés",
+      "portsHint": "Les ports des listeners sont sélectionnés automatiquement. Le port 22 n'est jamais protégé.",
+      "portsEmpty": "Aucun port de listener pour le moment. Créez d'abord un listener.",
+      "portsRequired": "Sélectionnez au moins un port de listener.",
+      "portNotOnListener": "sur aucun listener",
+      "maxTtl": "TTL maximal d'une entrée (secondes)",
+      "sampleRate": "Journalisation par échantillon des rejets (1 sur N, 0 = désactivée)",
+      "mirrorRate": "Répliquer les blocages de limite de débit",
+      "cidrLists": "Listes CIDR",
+      "ja4tLists": "Listes JA4T",
+      "allowCidrs": "Ne jamais rejeter ces adresses",
+      "allowCidrsHint": "Une adresse IP ou un CIDR par ligne. Ajoutez les adresses depuis lesquelles vous administrez cet hôte avant de passer en mode Bloquer. Prend effet lorsque vous appliquez la configuration.",
+      "listsEmptyNetwork": "Aucune liste de réseaux pour le moment. Créez-en une dans Listes de sécurité.",
+      "listsEmptyJa4": "Aucune liste JA4 pour le moment. Créez-en une dans Listes de sécurité et ajoutez des empreintes JA4T.",
+      "listMissing": "manquante",
+      "ja4tCount": "{{count}} JA4T",
+      "restart": "Redémarrer xdp-guard",
+      "restarted": "xdp-guard redémarré",
+      "tooltips": {
+        "enable": "Active les rejets dans le noyau pour les IP bannies, les listes CIDR sélectionnées et les empreintes JA4T. Laissez désactivé tant que les prérequis ne sont pas remplis.",
+        "ipMode": "Comment XDP traite les IP bannies et les entrées de listes CIDR. Désactivé les ignore, Surveiller compte les correspondances, Bloquer rejette les paquets. Bloquer exige que les prérequis soient remplis.",
+        "ja4tMode": "Comment XDP traite les empreintes TCP JA4T issues des bannissements, des limites de débit et des listes JA4 sélectionnées. JA4T n'existe que sous Linux et est vide derrière un proxy L4. Commencez par Surveiller : une valeur JA4T décrit une pile TCP, pas un programme précis.",
+        "maxTtl": "Durée maximale pendant laquelle un bannissement ou une entrée de liste répliqués restent dans les maps du noyau. Plage autorisée : de 60 secondes à 7 jours.",
+        "sampleRate": "Journalise 1 paquet rejeté sur N. 0 désactive cette journalisation par échantillon. Le maximum est 100000.",
+        "mirrorRate": "Lorsqu'une limite de débit se déclenche, installer aussi un bannissement IP ou JA4T correspondant dans XDP pour que les paquets suivants soient rejetés avant d'atteindre Angie.",
+        "cidrLists": "Listes de réseaux dont les entrées IP et CIDR sont envoyées dans les maps de blocage du noyau. Les lignes trop larges ou qu'il serait risqué de rejeter en bordure sont ignorées.",
+        "allowCidrs": "XDP laisse toujours passer les paquets de ces réseaux, même s'ils sont bannis ou figurent sur une liste de blocage. policy-agent contrôle toujours leurs requêtes. Ils s'ajoutent aux plages privées et à XDP_GUARD_ALLOW_CIDRS, que xdp-guard autorise de lui-même.",
+        "ja4tLists": "Listes JA4 contenant des empreintes JA4T. Ces valeurs TCP SYN sont envoyées dans les maps de blocage du noyau. Créez la liste dans Listes de sécurité et ajoutez des entrées JA4T.",
+        "mirrorCrowdsec": "Envoie les bannissements connus de CrowdSec dans les maps de blocage du noyau, après les listes CIDR et dans la limite de la place disponible. Ils suivent le mode IP / CIDR. Aucune règle ne peut laisser passer une adresse rejetée ; ajoutez les exceptions sous « Ne jamais rejeter ces adresses »."
+      },
+      "mirrorCrowdsec": "Rejeter les adresses bannies par CrowdSec",
+      "mirroredCrowdsec": "Dont issues uniquement de CrowdSec",
+      "preflightHelp": "Doivent être remplis pour que des paquets puissent être rejetés.",
+      "general": "Général",
+      "generalHelp": "Si le noyau filtre, et sur quels ports.",
+      "addresses": "Adresses",
+      "addressesHelp": "Rejette les paquets provenant d'adresses bannies et de listes.",
+      "fingerprints": "Empreintes JA4T",
+      "fingerprintsHelp": "Rejette les connexions selon la façon dont un client les ouvre.",
+      "limits": "Entrées et journalisation",
+      "limitsHelp": "Ce qui entre d'autre dans le noyau, combien de temps cela y reste et ce qui est journalisé.",
+      "counters": "Activité",
+      "countersHelp": "Ce qui est chargé dans le noyau et ce qu'il est advenu des paquets."
+    },
+    "overviewHelp": "Le processus en cours d'exécution.",
+    "bundleHelp": "Les règles en vigueur, telles qu'elles ont été appliquées en dernier.",
+    "blocked": "Bannissements et limites",
+    "blockedHelp": "Ce qui est actuellement bloqué ou compté.",
+    "showTables": "Afficher les entrées",
+    "activeChecksHelp": "Comment répondent les serveurs de vos backends.",
+    "xnapHelp": "La connexion entre le proxy et l'agent de politique.",
+    "responseTapsHelp": "Réponses contrôlées à leur sortie pour détecter les données personnelles et les fuites.",
+    "eventsHelp": "Événements de sécurité en route vers le log."
   },
   "agentGovernance": {
     "approvals": {

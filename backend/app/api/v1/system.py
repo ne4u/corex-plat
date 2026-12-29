@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
@@ -605,21 +606,10 @@ def update_haproxy_global_options(
 
 
 # System Export / Restore
-@router.get("/system/export")
-def system_export(
-    include_secrets: bool = Query(True),
-    include_metrics: bool = Query(False),
-    password: str | None = Query(None),
-    db: Session = Depends(get_db),
-    user=Depends(require_admin),
-    _=Depends(rate_limit),
-):
-    """Export the full system configuration as a downloadable archive.
-
-    Streams the archive so that data starts flowing immediately instead of
+def _send_export(db: Session, include_secrets: bool, include_metrics: bool, password: str | None) -> FileResponse:
+    """Streams the archive so that data starts flowing immediately instead of
     building the entire ZIP in memory first (which caused proxy timeouts
-    with large GeoIP databases).
-    """
+    with large GeoIP databases)."""
     import os as _os
 
     from ...services.backup import create_export
@@ -643,6 +633,39 @@ def system_export(
         filename=filename,
         background=BackgroundTask(_cleanup, tmp_path),
     )
+
+
+@router.get("/system/export")
+def system_export(
+    include_secrets: bool = Query(True),
+    include_metrics: bool = Query(False),
+    password: str | None = Query(None),
+    db: Session = Depends(get_db),
+    user=Depends(require_admin),
+    _=Depends(rate_limit),
+):
+    """Export the full system configuration as a downloadable archive.
+
+    A password in a URL ends up in access logs: use POST for an encrypted archive.
+    """
+    return _send_export(db, include_secrets, include_metrics, password)
+
+
+class SystemExportRequest(BaseModel):
+    include_secrets: bool = True
+    include_metrics: bool = False
+    password: str | None = None
+
+
+@router.post("/system/export")
+def system_export_encrypted(
+    body: SystemExportRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_admin),
+    _=Depends(rate_limit),
+):
+    """The same archive as with GET, with the options and the password in the body."""
+    return _send_export(db, body.include_secrets, body.include_metrics, body.password)
 
 
 @router.get("/system/export-terraform")
@@ -712,7 +735,7 @@ async def system_restore(
 
 
 # ---------------------------------------------------------------------------
-# Policy-agent debug / XNAP stats (System → Policy Agent tab)
+# Policy-agent debug / XNAP stats (System → Diagnostics)
 # ---------------------------------------------------------------------------
 
 
@@ -728,7 +751,7 @@ def get_policy_agent_debug(
 
 
 # ---------------------------------------------------------------------------
-# HAProxy stick-table viewer (System → Tables tab)
+# HAProxy stick-table viewer (System → Diagnostics)
 # ---------------------------------------------------------------------------
 
 
@@ -779,7 +802,7 @@ def clear_stick_table_entry(
 
 
 # ---------------------------------------------------------------------------
-# Valkey inspector (System → Valkey tab)
+# Valkey inspector (System → Diagnostics)
 #
 # Keys are grouped by namespace prefix (the substring before the first `:`).
 # Keys without a `:` are grouped under the sentinel `__none__` (exposed as

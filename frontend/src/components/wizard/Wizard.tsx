@@ -204,7 +204,6 @@ export interface ChoiceOption<V extends string> {
   value: V
   label: string
   description?: string
-  disabled?: boolean
 }
 
 export function ChoiceGroup<V extends string>({
@@ -215,7 +214,7 @@ export function ChoiceGroup<V extends string>({
       {options.map((opt) => (
         <label
           key={opt.value}
-          className={`flex items-start gap-2 rounded-lg border p-3 text-sm cursor-pointer ${value === opt.value ? 'border-primary bg-primary/10' : 'border-border'} ${opt.disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+          className={`flex items-start gap-2 rounded-lg border p-3 text-sm cursor-pointer ${value === opt.value ? 'border-primary bg-primary/10' : 'border-border'}`}
         >
           <input
             type="radio"
@@ -223,7 +222,6 @@ export function ChoiceGroup<V extends string>({
             name={name}
             value={opt.value}
             checked={value === opt.value}
-            disabled={opt.disabled}
             onChange={() => onChange(opt.value)}
           />
           <span>

@@ -301,57 +301,30 @@ describe('UI parity guards', () => {
     expect(screen.getByText('ALPN')).toBeInTheDocument()
   })
 
-  it('clamps inherited compression levels when switching algorithms and editing legacy backends', async () => {
+  it('saves a backend with its older compression setting as it is, and a new one with an effort', async () => {
+    const options = { compression_algorithm: 'gzip', compression_level: 6 }
     apiMocks.backendsList.mockResolvedValue({
-      data: [{
-        id: 1,
-        name: 'zstd_be',
-        mode: 'http',
-        protocol: 'http',
-        algorithm: 'roundrobin',
-        options: { compression_algorithm: 'zstd', compression_level: 22 },
-        servers: [],
-      }],
+      data: [{ id: 1, name: 'old', mode: 'http', protocol: 'http', algorithm: 'roundrobin', options, servers: [] }],
     })
     render(<MemoryRouter><Backends /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    // The old setting can still be chosen after a look at another protocol, which takes the fields away.
+    await userEvent.selectOptions(screen.getByLabelText('Effort'), 'Fast')
+    const protocol = Array.from(document.querySelectorAll('select')).find((select) => Array.from(select.options).some((opt) => opt.value === 'tcp'))!
+    fireEvent.change(protocol, { target: { value: 'tcp' } })
+    expect(screen.queryByLabelText('Effort')).not.toBeInTheDocument()
+    fireEvent.change(protocol, { target: { value: 'http' } })
+    expect(screen.getByLabelText('Effort')).toHaveDisplayValue('Fast')
+    await userEvent.selectOptions(screen.getByLabelText('Effort'), 'As before: Gzip, level 6')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(apiMocks.backendsUpdate.mock.calls[0][1].options).toEqual(options)
 
-    const modal = screen.getByRole('heading', { name: 'Edit Backend' }).closest('.fixed') as HTMLElement
-    const levelInput = within(modal).getByDisplayValue('19') as HTMLInputElement
-    expect(levelInput.max).toBe('19')
-
-    const algoSelect = Array.from(modal.querySelectorAll('select')).find((select) => select.value === 'zstd')!
-    fireEvent.change(algoSelect, { target: { value: 'gzip' } })
-    const gzipLevel = within(modal).getByDisplayValue('9') as HTMLInputElement
-    expect(gzipLevel.max).toBe('9')
-
-    await userEvent.click(within(modal).getByRole('button', { name: 'Save' }))
-    expect(apiMocks.backendsUpdate).toHaveBeenCalled()
-    const payload = apiMocks.backendsUpdate.mock.calls[0][1]
-    expect(payload.options.compression_algorithm).toBe('gzip')
-    expect(payload.options.compression_level).toBe(9)
-  })
-
-  it('defaults gzip compression_level to 3 to match the Angie emitter', async () => {
-    render(<MemoryRouter><Backends /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Backend' }))
     const modal = screen.getByRole('heading', { name: 'Add Backend' }).closest('.fixed') as HTMLElement
-    fireEvent.change(modal.querySelector('form input')!, { target: { value: 'gzip_be' } })
-
-    const algoSelect = Array.from(modal.querySelectorAll('select')).find((select) =>
-      Array.from(select.options).some((opt) => opt.value === 'gzip')
-    )!
-    fireEvent.change(algoSelect, { target: { value: 'gzip' } })
-    const levelInput = Array.from(modal.querySelectorAll('input[type="number"]')).find(
-      (input) => (input as HTMLInputElement).max === '9'
-    ) as HTMLInputElement
-    expect(levelInput.value).toBe('3')
-
+    fireEvent.change(modal.querySelector('form input')!, { target: { value: 'new' } })
+    await userEvent.click(within(modal).getByRole('checkbox', { name: 'Compress responses' }))
     await userEvent.click(within(modal).getByRole('button', { name: 'Save' }))
-    expect(apiMocks.backendsCreate).toHaveBeenCalled()
-    const payload = apiMocks.backendsCreate.mock.calls[0][0]
-    expect(payload.options.compression_algorithm).toBe('gzip')
-    expect(payload.options.compression_level).toBe(3)
+    expect(apiMocks.backendsCreate.mock.calls[0][0].options).toEqual({ compression_algorithm: 'zstd', compression_effort: 'balanced' })
   })
 
   it('exposes backend-level upstream TLS controls and TCP-only upstream ALPN', async () => {

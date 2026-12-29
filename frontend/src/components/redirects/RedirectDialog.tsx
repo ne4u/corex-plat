@@ -146,7 +146,7 @@ export default function RedirectDialog({ rule, isNew, listeners, pages, taken, o
             {pages.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {t('pages:redirects.modal.noPages')}{' '}
-                <Link to="/global-options" className="text-primary hover:underline">{t('pages:redirects.modal.addPage')}</Link>
+                <Link to="/global-options?tab=pages" className="text-primary hover:underline">{t('pages:redirects.modal.addPage')}</Link>
               </p>
             ) : (
               <Field label={t('pages:redirects.modal.responsePage')} htmlFor={`${id}-page`} hint={t('pages:redirects.modal.responsePageHelp')}>

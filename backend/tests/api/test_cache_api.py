@@ -68,22 +68,23 @@ def test_create_for_tcp_backend_returns_400(client, db):
     assert "TCP" in r.json()["detail"]
 
 
-def test_create_disk_cache_without_global_toggle_returns_400(client, db):
-    """Creating a disk cache config when the global toggle is off returns 400."""
+def test_disk_cache_needs_nothing_but_its_own_switch(client, db, monkeypatch):
+    """A global setting had to allow it before. One that is left has no effect."""
+    from app.services import angie
     from app.services.settings import set_setting
 
+    monkeypatch.setenv("DISK_CACHE_ENABLED", "false")
     set_setting(db, "disk_cache_enabled", "false")
-    backend = make_backend(db)
+    backend = make_backend(db, name="web")
     make_server(db, backend.id)
-    r = client.post(
-        "/api/v1/cache/configs",
-        json={
-            "backend_id": backend.id,
-            "disk_cache_enabled": True,
-        },
-    )
-    assert r.status_code == 400
-    assert "Disk cache" in r.json()["detail"]
+    r = client.post("/api/v1/cache/configs", json={"backend_id": backend.id, "disk_cache_enabled": True})
+    assert (r.status_code, r.json()["disk_cache_enabled"]) == (201, True)
+    assert "max_size=1024m" in angie.generate_config(db)
+
+    path = f"/api/v1/cache/configs/{backend.id}"
+    assert client.put(path, json={"disk_cache_enabled": False}).json()["disk_cache_enabled"] is False
+    assert "proxy_cache_path" not in angie.generate_config(db)
+    assert client.put(path, json={"disk_cache_enabled": True}).json()["disk_cache_enabled"] is True
 
 
 def test_get_cache_config(client, db):
@@ -133,26 +134,6 @@ def test_delete_cache_config(client, db):
     # Verify it's gone
     r2 = client.get(f"/api/v1/cache/configs/{backend.id}")
     assert r2.status_code == 404
-
-
-def test_cache_status(client, db):
-    """The status endpoint returns the global disk cache toggle state."""
-    from app.services.settings import set_setting
-
-    set_setting(db, "disk_cache_enabled", "false")
-    r = client.get("/api/v1/cache/status")
-    assert r.status_code == 200
-    assert r.json()["disk_cache_globally_enabled"] is False
-
-
-def test_cache_status_enabled(client, db):
-    """The status endpoint returns True when the global toggle is on."""
-    from app.services.settings import set_setting
-
-    set_setting(db, "disk_cache_enabled", "true")
-    r = client.get("/api/v1/cache/status")
-    assert r.status_code == 200
-    assert r.json()["disk_cache_globally_enabled"] is True
 
 
 def test_clear_backend_cache(client, db, monkeypatch):

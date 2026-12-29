@@ -109,7 +109,7 @@ class WafSummaryResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# HAProxy stick-table viewer (System → Tables tab)
+# HAProxy stick-table viewer (System → Diagnostics)
 # ---------------------------------------------------------------------------
 
 
@@ -144,7 +144,7 @@ class StickTableClearResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Valkey inspector (System → Valkey tab)
+# Valkey inspector (System → Diagnostics)
 # ---------------------------------------------------------------------------
 
 

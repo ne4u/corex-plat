@@ -181,10 +181,10 @@ function App() {
             <Route path="/audit-logs" element={<RoleGate><AuditLogs /></RoleGate>} />
             <Route path="/metrics" element={<Metrics />} />
             <Route path="/system" element={<RoleGate><System /></RoleGate>} />
-            <Route path="/settings" element={<Navigate to="/system" replace />} />
+            <Route path="/settings" element={<Navigate to="/system?tab=services" replace />} />
             <Route path="/users" element={<Navigate to="/system" replace />} />
-            <Route path="/snapshots" element={<Navigate to="/system" replace />} />
-            <Route path="/custom-response-pages" element={<Navigate to="/global-options" replace />} />
+            <Route path="/snapshots" element={<Navigate to="/system?tab=backup" replace />} />
+            <Route path="/custom-response-pages" element={<Navigate to="/global-options?tab=pages" replace />} />
             <Route path="/mcp-gateway" element={<FeatureGate settingKey="mcp_gateway_enabled"><McpGateway /></FeatureGate>} />
             <Route path="/agent-governance" element={<FeatureGate settingKey="agent_governance_enabled"><AgentGovernance /></FeatureGate>} />
             <Route path="*" element={<Navigate to="/" />} />

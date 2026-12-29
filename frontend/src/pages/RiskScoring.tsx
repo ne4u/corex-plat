@@ -152,7 +152,7 @@ export default function RiskScoring() {
   const problem = () => {
     if (!ruleset || !data) return null
     if (data.fingerprinting === false) {
-      return <Warning action={<Link to="/global-options" className="btn-secondary !px-3 !py-1.5 text-sm">{t('riskScoring.problems.toGlobalOptions')}</Link>}>{t('riskScoring.problems.fingerprinting')}</Warning>
+      return <Warning action={<Link to="/global-options?tab=client" className="btn-secondary !px-3 !py-1.5 text-sm">{t('riskScoring.problems.toGlobalOptions')}</Link>}>{t('riskScoring.problems.fingerprinting')}</Warning>
     }
     if (!ruleset.enabled) return <Warning>{t('riskScoring.problems.rulesetOff', { name: ruleset.name, field: fieldName(ruleset.slug) })}</Warning>
     if (data.users && activeUsers.length === 0 && rules.some((rule) => rule.enabled)) {

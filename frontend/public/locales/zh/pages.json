@@ -654,33 +654,23 @@
   },
   "snapshots": {
     "title": "配置快照",
-    "createSnapshot": "创建快照",
     "tableHeaders": {
-      "id": "ID",
       "comment": "备注",
       "createdAt": "创建时间",
-      "actions": "操作",
       "createdBy": "创建者"
-    },
-    "modal": {
-      "createTitle": "创建快照",
-      "editTitle": "编辑快照",
-      "comment": "备注",
-      "commentPlaceholder": "描述此快照..."
     },
     "revert": "回滚",
     "review": "查看",
     "noSnapshots": "暂无快照。",
     "confirmRevert": "回滚到此快照？这将替换当前配置。",
-    "confirmDelete": "删除此快照？",
     "revertedSuccessfully": "快照回滚成功。",
-    "snapshotDeleted": "快照已删除。",
     "revertStarted": "回滚已开始...",
     "revertFailed": "回滚失败",
     "modalTitle": "快照 {{date}}",
     "noDiff": "无差异记录",
     "revertToThis": "回滚到此快照",
-    "snapshotPruned": "Snapshot file no longer available (pruned)"
+    "snapshotPruned": "快照文件已不可用（已被清理）",
+    "description": "每次应用配置时都会生成一个快照。可以查看改动内容，或回到较早的快照。"
   },
   "users": {
     "title": "用户",
@@ -688,33 +678,45 @@
     "tableHeaders": {
       "username": "用户名",
       "role": "角色",
-      "createdAt": "创建时间",
-      "actions": "操作",
-      "email": "Email",
-      "organization": "Organization",
-      "lastLogin": "最后登录"
+      "email": "邮箱",
+      "lastLogin": "最后登录",
+      "twoFactor": "双重验证"
     },
     "modal": {
       "editTitle": "编辑用户",
       "addTitle": "添加用户",
       "username": "用户名",
       "password": "密码",
-      "newPassword": "新密码（留空则保持不变）",
-      "passwordPlaceholder": "留空则保持现有密码",
+      "newPassword": "新密码",
       "passwordRequired": "新用户必须填写密码",
       "role": "角色",
-      "roleAdmin": "管理员",
-      "roleUser": "用户",
-      "firstName": "First Name",
-      "lastName": "Last Name",
-      "email": "Email",
-      "organization": "Organization",
-      "fieldRequired": "{{field}} is required."
+      "firstName": "名",
+      "lastName": "姓",
+      "email": "邮箱",
+      "organization": "组织",
+      "fieldRequired": "{{field}}为必填项。",
+      "keepPassword": "留空则保留当前密码。",
+      "ownRole": "不能更改自己的角色。"
     },
     "confirmDelete": "删除用户 \"{{username}}\"？",
-    "userDeleted": "用户已删除。",
-    "userSaved": "用户已保存。",
-    "noUsers": "暂无用户。"
+    "description": "所有可以在此登录的用户，以及他们可以执行的操作。",
+    "you": "你",
+    "ownTwoFactor": "在个人资料中设置",
+    "adminTwoFactor": "管理员应当启用",
+    "roles": {
+      "admin": {
+        "label": "管理员",
+        "help": "可以执行所有操作，包括管理用户和系统设置。"
+      },
+      "operator": {
+        "label": "操作员",
+        "help": "可以更改配置，但不能更改用户或系统设置。"
+      },
+      "viewer": {
+        "label": "查看者",
+        "help": "可以查看所有非管理员专属的内容，但不能做任何更改。"
+      }
+    }
   },
   "customResponsePages": {
     "title": "自定义响应页面",
@@ -722,29 +724,29 @@
     "tableHeaders": {
       "code": "状态码",
       "contentType": "内容类型",
-      "description": "描述",
-      "actions": "操作",
-      "listener": "监听器",
-      "length": "Length"
+      "listeners": "监听器",
+      "usedBy": "使用方"
     },
     "modal": {
       "editTitle": "编辑响应页面",
       "addTitle": "添加响应页面",
       "code": "HTTP 状态码",
       "contentType": "内容类型",
-      "description": "描述",
-      "body": "正文（HTML）",
       "bodyPlaceholder": "<html><body><h1>访问被拒绝</h1></body></html>",
-      "listenersNoneAll": "监听器 (无 = 全部)",
-      "htmlContent": "HTML 内容",
-      "all": "全部"
+      "codeHelp": "返回此状态码的响应会显示该页面。",
+      "codeInvalid": "请输入 200 到 599 之间的状态码。",
+      "contentTypeMissing": "请输入内容类型。",
+      "listenersMissing": "请至少选择一个监听器。",
+      "contentMissing": "请输入内容。",
+      "listenersHelp": "如果多个页面使用同一状态码，监听器显示最早创建的那个。",
+      "noListeners": "暂无监听器。",
+      "content": "内容"
     },
-    "confirmDelete": "删除此响应页面？",
+    "confirmDelete": "删除响应页面 {{name}}？",
     "noPages": "暂无自定义响应页面。",
     "templateVars": {
       "title": "使用模板变量",
-      "description": "自定义响应页面内容支持 {{placeholder}} 占位符。coreX 在提供页面时将其替换为实时请求值。例如，在 WAF 或其他阻止页面中添加 {{requestId}} 可让您将事件与完整的 coreX 日志关联。",
-      "common": "常用变量:",
+      "description": "点击名称即可插入。页面显示时，它会替换为请求中的对应值。例如使用 {{requestId}}，访问者可以告诉你哪个请求被拦截了，你就能在日志中找到它。",
       "vars": {
         "requestId": "唯一请求 ID",
         "wafUniqueId": "唯一 WAF 事件 ID（request_id 的别名）",
@@ -769,137 +771,26 @@
     },
     "actions": {
       "preview": "预览"
-    }
+    },
+    "description": "请求被拦截或失败时访问者看到的页面，用来代替代理的默认页面。",
+    "stillUsed": "仍在使用：{{names}}。请先在这些位置选择其他页面。",
+    "replaced": "永远不会显示：{{name}} 创建更早，且覆盖相同的监听器。",
+    "previewNote": "使用示例值显示。"
   },
   "globalOptions": {
     "title": "全局选项",
     "tabs": {
-      "features": "功能开关",
-      "advanced": "高级 coreX 选项",
+      "features": "功能",
+      "advanced": "高级选项",
       "ciphers": "密码套件",
-      "customPages": "自定义页面",
-      "performance": "性能与限制"
-    },
-    "saveSettings": "保存设置",
-    "settingsSaved": "设置已保存。",
-    "failedToSaveSettings": "保存设置失败。",
-    "couldNotLoad": "无法加载 coreX 全局选项。",
-    "sections": {
-      "general": "常规",
-      "compression": "压缩",
-      "ssl": "SSL/TLS",
-      "performance": "性能",
-      "logging": "日志",
-      "dns": "DNS",
-      "advanced": "高级"
-    },
-    "fields": {
-      "maxconn": "最大连接数",
-      "timeoutConnect": "连接超时 (ms)",
-      "timeoutClient": "客户端超时 (ms)",
-      "timeoutServer": "服务器超时 (ms)",
-      "timeoutHttpRequest": "HTTP 请求超时 (ms)",
-      "timeoutQueue": "队列超时 (ms)",
-      "timeoutTunnel": "隧道超时 (ms)",
-      "compressionEnabled": "压缩已启用",
-      "compressionAlgorithm": "压缩算法",
-      "sslMinVersion": "最低 TLS 版本",
-      "statsEnabled": "统计已启用",
-      "statsUri": "统计 URI",
-      "statsAuth": "统计认证",
-      "dnsResolvers": "DNS 解析器",
-      "nbthread": "线程数",
-      "tuneSslLifetime": "SSL 会话生命周期（秒）",
-      "tuneBufSize": "缓冲区大小（字节）",
-      "tuneMaxRewrite": "最大重写缓冲区（字节）",
-      "logFormat": "日志格式"
-    },
-    "ja4": {
-      "title": "JA4 TLS 指纹识别",
-      "description": "从 ClientHello 计算 JA4 TLS 客户端指纹。供引用 <code>http.request.ja4</code> 的 Security Rules 使用。禁用将自动禁用任何引用 JA4 的安全规则；重新启用将再次打开它们。",
-      "enable": "启用 JA4 指纹识别",
-      "save": "保存 JA4 设置",
-      "enabled": "JA4 指纹识别已启用。",
-      "disabled": "JA4 指纹识别已禁用。",
-      "failedToSave": "保存 JA4 设置失败。"
-    },
-    "reqFp": {
-      "title": "HTTP 请求指纹识别",
-      "description": "计算存储在 <code>$xngin_req_fp</code> 中的 15 字段 HTTP 请求指纹。可通过 <code>$xngin_req_fp</code> 用于自定义日志格式和标头。",
-      "enable": "启用请求指纹识别",
-      "save": "保存请求指纹识别设置",
-      "enabled": "请求指纹识别已启用。",
-      "disabled": "请求指纹识别已禁用。",
-      "failedToSave": "保存请求指纹识别设置失败。",
-      "parseBody": {
-        "enable": "解析请求体以获取指纹参数",
-        "description": "启用后，将解析 form-urlencoded 和 JSON 请求体，以将参数键、类型和长度提取到指纹的 param 字段中。如果没有其他功能已在检查请求体，这还会为策略代理启用请求体捕获。当在监听器上启用 API Armor 时，它会自动解析请求体，此设置没有额外效果。大于配置的最大检查大小的请求体要么被 HTTP 413 拒绝（如果启用了强制执行），要么跳过请求体解析；查询字符串参数仍会包含在指纹中，请求正常继续。",
-        "save": "保存正文解析设置",
-        "enabled": "正文解析已启用。",
-        "disabled": "正文解析已禁用。",
-        "failedToSave": "保存正文解析设置失败。"
-      },
-      "maxBodyBytes": {
-        "label": "最大正文检查大小",
-        "description": "将为指纹参数解析的最大请求体大小（字节）。大于此大小的请求体要么被拒绝（如果启用了强制执行），要么跳过请求体解析。这不是通用的请求大小限制，不影响 WAF 或 API Armor 的检查限制。默认值为 1048576（1 MB）；0 表示无限制。",
-        "save": "保存最大正文大小",
-        "saved": "最大正文大小已保存。",
-        "failedToSave": "保存最大正文大小失败。"
-      },
-      "enforceMaxBody": {
-        "enable": "强制执行最大正文检查大小",
-        "description": "启用时，请求体大于最大检查大小的 JSON 和 form-urlencoded 请求将被 HTTP 413 拒绝。禁用时，过大的请求体将跳过请求体解析，请求正常继续。在请求体解析被禁用期间，强制执行处于非活动状态。",
-        "save": "保存强制执行设置",
-        "enabled": "强制执行已启用 — 过大的正文将被 413 拒绝。",
-        "disabled": "强制执行已禁用 — 过大的正文将跳过正文解析。",
-        "failedToSave": "保存强制执行设置失败。"
-      },
-      "requiredByApiArmor": "API Armor 所需。"
-    },
-    "diskCache": {
-      "title": "磁盘缓存",
-      "description": "为大型对象启用基于文件的磁盘缓存。启用后，可在 Caching 页面中按后端使用磁盘缓存选项。内存缓存（coreX 原生）始终可用，不需要此开关。",
-      "enable": "启用磁盘缓存以缓存大文件",
-      "save": "保存磁盘缓存设置",
-      "enabled": "磁盘缓存已启用。",
-      "disabled": "磁盘缓存已禁用。",
-      "failedToSave": "保存磁盘缓存设置失败。",
-      "hint": "仅打开此开关不会改变任何内容 — 还需在 Caching 页面为每个后端单独启用磁盘缓存。"
-    },
-    "respTransform": {
-      "title": "响应转换",
-      "description": "在策略代理内启用响应正文重写、注入和双向掩码/解掩。启用后，可在 Response Transforms 页面按后端配置转换规则。掩码模式使用 Valkey（令牌化）或 AES-256-GCM（加密）保护敏感数据。",
-      "enable": "启用响应转换模块",
-      "save": "保存响应转换设置",
-      "enabled": "响应转换模块已启用。",
-      "disabled": "响应转换模块已禁用。",
-      "failedToSave": "保存响应转换设置失败。"
-    },
-    "apiArmor": {
-      "title": "API Armor",
-      "description": "启用 API 和 GraphQL 保护：GraphQL 查询解析、JSON 模式验证、JWT/API 密钥认证验证和多维行为分析。启用后，在启用了 API Armor 的监听器上激活条件正文缓冲，req_fp v2 解析请求正文（将正文参数合并到指纹中）。通过监听器的 API Armor 选项按监听器配置。完整设置可在 API Armor 页面上获取。",
-      "enable": "启用 API Armor 模块",
-      "save": "保存 API Armor 设置",
-      "enabled": "API Armor 已启用。",
-      "disabled": "API Armor 已禁用。",
-      "failedToSave": "保存 API Armor 设置失败。"
-    },
-    "serverTimingMetrics": {
-      "title": "Server-Timing 指标",
-      "description": "在所有响应的 Server-Timing 响应头中添加连接、响应和总计时指标（毫秒）。可在浏览器开发者工具和 Resource Timing API 中查看。当 Page Protect 信标信任也启用时，cxid 和计时指标在 HTML 响应中合并为单个 Server-Timing 头。",
-      "enable": "启用 Server-Timing 指标",
-      "save": "保存",
-      "enabledMsg": "Server-Timing 指标已启用。",
-      "disabledMsg": "Server-Timing 指标已禁用。",
-      "saveFailed": "保存 Server-Timing 指标设置失败。"
+      "performance": "性能与限制",
+      "client": "客户端识别",
+      "pages": "响应页面"
     },
     "performance": {
       "title": "性能与限制",
       "description": "针对整个部署的 Angie 调优：超时、重试、缓冲区和套接字。默认值是安全的；只有在测得问题时才修改。保存的更改在应用配置后生效。",
       "saved": "已保存。请应用配置以使更改生效。",
-      "saveFailed": "保存设置失败。",
-      "loadFailed": "无法加载性能设置。",
-      "save": "保存",
       "resetToDefaults": "恢复默认值",
       "noDefault": "未设置",
       "defaultHint": "默认值：{{value}}。",
@@ -960,13 +851,13 @@
         "omitted": "该指令当前被省略（以空值保存）。请输入一个值，或使用“恢复默认值”将其恢复。"
       },
       "tooltips": {
-        "proxyConnectTimeout": "Angie 等待与后端建立连接的时间。默认值为 5s。",
-        "proxyReadTimeout": "Angie 在两次连续从后端读取之间等待的时间。默认值为 60s。",
-        "proxySendTimeout": "Angie 在两次连续向后端写入之间等待的时间。默认值为 60s。",
-        "clientHeaderTimeout": "Angie 等待客户端发送完整请求头的时间。默认值为 10s。",
-        "clientBodyTimeout": "Angie 在两次连续读取客户端请求体之间等待的时间。默认值为 30s。",
-        "sendTimeout": "Angie 在两次连续向客户端写入响应之间等待的时间。默认值为 60s。",
-        "keepaliveRequests": "单个客户端 keepalive 连接在关闭前可处理的最大请求数。默认值为 1000。",
+        "proxyConnectTimeout": "Angie 等待与后端建立连接的时间。",
+        "proxyReadTimeout": "Angie 在两次连续从后端读取之间等待的时间。",
+        "proxySendTimeout": "Angie 在两次连续向后端写入之间等待的时间。",
+        "clientHeaderTimeout": "Angie 等待客户端发送完整请求头的时间。",
+        "clientBodyTimeout": "Angie 在两次连续读取客户端请求体之间等待的时间。",
+        "sendTimeout": "Angie 在两次连续向客户端写入响应之间等待的时间。",
+        "keepaliveRequests": "单个客户端 keepalive 连接在关闭前可处理的最大请求数。",
         "largeClientHeaderBuffers": "用于大型客户端请求头的缓冲区数量和大小，例如 4 16k。",
         "proxyBuffers": "用于读取后端响应的缓冲区数量和大小，例如 8 16k。"
       },
@@ -980,6 +871,99 @@
         "bufferCount": "响应缓冲区至少需要 2 个。",
         "buffersTooSmall": "响应缓冲区太小：(数量 - 1) x 大小必须至少为 {{min}}。请增加缓冲区数量或调大其大小。",
         "busyRange": "在当前缓冲区设置下，繁忙缓冲区大小必须介于 {{min}} 和 {{max}} 之间。"
+      },
+      "sectionHelp": {
+        "upstream": "代理等待你的服务器的时长。",
+        "retries": "何时将请求转到另一台服务器。",
+        "clientLimits": "代理等待访问者的时长，以及可从访问者接收的数据量。",
+        "buffers": "响应中有多少保存在内存或磁盘上。",
+        "sockets": "代理如何使用其运行所在的机器。"
+      }
+    },
+    "description": "适用于所有监听器和后端的设置。",
+    "adminOnly": "只有管理员可以打开“{{name}}”。",
+    "advanced": {
+      "description": "Angie 的 http 块指令，用于没有专门设置项的内容。配置在应用前会先经过检查。"
+    },
+    "features": {
+      "description": "开启所需的功能。每个开关都会立即保存。对代理的改动在应用配置后生效。",
+      "setUp": "设置",
+      "groups": {
+        "protection": "防护",
+        "delivery": "分发",
+        "ai": "AI 代理",
+        "diagnostics": "诊断"
+      },
+      "apiArmor": {
+        "title": "API Armor",
+        "description": "保护 API 和 GraphQL：检查查询、JSON 模式和 API 密钥，并学习每个端点的正常使用方式。监听器由你选择。",
+        "needsFingerprint": "需要请求指纹功能。请先开启："
+      },
+      "crowdsec": {
+        "title": "CrowdSec",
+        "description": "在安全规则和风险评分中使用 CrowdSec 的封禁和信誉数据。"
+      },
+      "respTransform": {
+        "title": "Response Transforms",
+        "description": "在响应发出时进行修改：隐藏个人数据、替换或插入文本。Page Protect 需要此功能才能向页面添加其脚本。"
+      },
+      "mcpGateway": {
+        "title": "MCP Gateway",
+        "description": "AI 代理访问 MCP 服务器的统一入口，提供身份、策略和防护措施。"
+      },
+      "agentGovernance": {
+        "title": "Agent Governance",
+        "description": "在 API 和 MCP 工具之间为 AI 代理提供统一的身份和规则，并支持审批和预算。",
+        "confirmOn": "开启 Agent Governance？MCP Gateway 会立即执行。在其设置中选择的监听器和后端将在应用配置后生效。",
+        "confirmOff": "关闭 Agent Governance？MCP Gateway 会立即停止检查代理。"
+      },
+      "serverTiming": {
+        "title": "Server-Timing 响应头",
+        "description": "在每个响应中添加连接、响应和总耗时。可在浏览器的开发者工具中查看。"
+      }
+    },
+    "client": {
+      "description": "coreX 如何识别访问者：真实地址，以及其软件透露的信息。",
+      "trusted": {
+        "title": "受信任的代理",
+        "help": "位于 coreX 前面的 CDN 和代理。只有它们传递的访问者地址或协议才会被采信。",
+        "lists": "网络列表",
+        "noLists": "暂无网络列表。请先用你的 CDN 地址创建一个：",
+        "missing": "缺失",
+        "none": "未选择任何项。对于还原客户端IP的后端，任何人都可以冒充任意地址。PROXY protocol 头和 X-Forwarded-Proto 仅在来自私有网络时被采信。"
+      },
+      "fingerprints": {
+        "title": "指纹",
+        "help": "根据连接方式识别软件，用于安全规则和风险评分。每种指纹都会给每个连接或请求增加少许耗时。使用某种指纹的规则会随它一起关闭和开启。",
+        "ja4": {
+          "label": "JA4 – TLS",
+          "help": "客户端建立加密的方式。"
+        },
+        "ja4h": {
+          "label": "JA4H – HTTP 请求",
+          "help": "每个请求的方法、版本、请求头和 Cookie。"
+        },
+        "ja4t": {
+          "label": "JA4T – TCP",
+          "help": "客户端操作系统建立连接的方式。仅适用于 Linux，位于其他代理之后时为空。"
+        },
+        "h2fp": {
+          "label": "HTTP/2 和 HTTP/3",
+          "help": "协议设置和请求头顺序。将此顺序与浏览器名称进行比对的风险规则需要它。"
+        }
+      },
+      "request": {
+        "title": "请求指纹",
+        "help": "每个请求生成一个值，保存在变量 $xngin_req_fp 中，可用于日志格式和请求头。",
+        "enable": "生成请求指纹",
+        "enableHelp": "将请求的 15 项属性合并为一个值。API Armor 和 Risk Scoring 需要它。",
+        "usedByApiArmor": "API Armor 已开启，需要此功能。",
+        "parseBody": "包含请求体",
+        "parseBodyHelp": "同时使用表单和 JSON 请求体中参数的名称、类型和长度。API Armor 会在其监听器上自动执行此操作。",
+        "maxBody": "读取请求体的上限（字节）",
+        "maxBodyHelp": "默认值：1048576（1 MB）。0 表示不限制。此项不限制 WAF 或 API Armor 的检查范围。",
+        "enforce": "拒绝超限的请求体",
+        "enforceHelp": "对超限的表单和 JSON 请求返回 413 错误。否则请求照常通过，只是其请求体不计入指纹。"
       }
     }
   },
@@ -1178,21 +1162,25 @@
     },
     "compression": {
       "title": "响应压缩",
-      "algorithm": "算法",
-      "algorithmNone": "无",
-      "algorithmZstd": "Zstd（推荐）",
-      "algorithmGzip": "Gzip（原生）",
-      "algorithmDeflate": "Deflate（按 gzip 渲染）",
-      "algorithmRawDeflate": "Raw Deflate（按 gzip 渲染）",
-      "algorithmBrotli": "Brotli",
-      "levelQuality": "级别（1-19）",
-      "quality": "质量（0-11）",
-      "contentTypes": "内容类型（逗号分隔的前缀，留空 = 所有文本类类型）",
-      "contentTypesPlaceholder": "text/,application/json",
-      "window": "窗口（10-24）",
-      "offload": "卸载（从后端请求中移除 Accept-Encoding）",
-      "levelGzip": "级别（1-9）",
-      "deflateCollapseNotice": "Deflate 与 Raw Deflate 在 Angie 中没有独立输出过滤器；两者当前都会发出 gzip 压缩。"
+      "enable": "压缩响应",
+      "enableHelp": "缩小 HTML、CSS、JavaScript 和 JSON 等文本。每位访客都会得到其浏览器支持的 Zstd、Brotli 和 Gzip 中最好的一种。",
+      "effort": "压缩强度",
+      "efforts": {
+        "fast": "快速",
+        "balanced": "均衡（推荐）",
+        "smallest": "最小体积"
+      },
+      "effortHelp": {
+        "fast": "CPU 占用最少，响应略大。",
+        "balanced": "适合大多数网站。",
+        "smallest": "响应会再小百分之几，但 CPU 时间是原来的数倍。",
+        "before": "在您选择其他选项之前，后端会保留此设置。其他选项始终提供 Zstd、Brotli 和 Gzip。"
+      },
+      "before": "保持原设置：{{algorithm}}，级别 {{level}}",
+      "contentTypes": "内容类型",
+      "contentTypesHelp": "要压缩的类型或前缀，以逗号分隔，例如 text/ 或 application/json。留空：所有文本类类型（CSS、JavaScript、JSON、XML、SVG 等）。HTML 始终会被压缩。",
+      "offload": "全部压缩都由 coreX 完成",
+      "offloadHelp": "向后端请求未压缩的响应。否则，自行压缩的后端会对所有访客保留自己的格式，通常是 Gzip。"
     },
     "warnings": {
       "sourceRedundant": "算法 'source' 已提供源 IP 亲和性；'ip' 粘性表是冗余的。",
@@ -1294,11 +1282,6 @@
       "stickTableType": "粘性表中存储的键类型（IP、cookie、binary 等）。",
       "resolvers": "用于动态服务器解析的 DNS 解析器部分。",
       "hostHeader": "发送到后端的 Host 头，覆盖原始请求。",
-      "compressionAlgorithm": "应用于符合条件的响应的压缩算法。Deflate 与 Raw Deflate 目前在 Angie 中折叠为 gzip（没有独立的 deflate 输出过滤器）。如果后端已提供预压缩内容（Content-Encoding 头），请将其设为“无”——Angie 将原样传递后端压缩。不支持 Zstd 的浏览器会得到 Brotli，不支持 Brotli 的会得到 Gzip。",
-      "compressionLevelQuality": "压缩级别；越高输出越小但 CPU 占用越多。",
-      "compressionContentTypes": "要压缩的类型或前缀，以逗号分隔，例如 text/ 或 application/json。留空：所有文本类类型（CSS、JavaScript、JSON、XML、SVG 等）。HTML 始终会被压缩。",
-      "compressionWindow": "Brotli 压缩窗口大小（10-24）。",
-      "compressionOffload": "在将请求发送到后端之前移除 `Accept-Encoding`。",
       "stickySessions": "使用 cookie 将返回的客户端路由到同一后端服务器。",
       "redispatch": "连接失败后将请求发送到另一台服务器。",
       "stickTable": "启用共享内存表以跟踪客户端状态。",
@@ -2249,35 +2232,54 @@
   "ciphers": {
     "title": "密码套件",
     "addCipherSuite": "添加密码套件",
-    "loading": "加载中...",
     "tableHeaders": {
       "name": "名称",
       "baseline": "基线",
       "minTls": "最低TLS",
       "quantumSafe": "量子安全",
-      "hsts": "HSTS"
+      "usedBy": "使用方"
     },
     "modal": {
       "editTitle": "编辑密码套件",
       "addTitle": "添加密码套件",
       "name": "名称",
       "baseline": "基线",
-      "baselineModern": "现代",
-      "baselineFips": "FIPS",
-      "baselineFedramp": "FedRAMP",
-      "baselinePci": "PCI",
-      "baselineCustom": "自定义",
       "minTls": "最低TLS",
-      "hstsMaxAge": "HSTS最大年龄",
       "ciphers": "密码",
       "ciphersHint": "用于 TLS ≤ 1.2 的冒号分隔 OpenSSL cipher-list 条目。此构建无法配置 TLS 1.3 套件以及 IANA/GnuTLS 的 TLS_* 名称，并会拒绝它们。",
       "ciphersInvalid": "请使用冒号分隔的 OpenSSL TLS 1.2 或更低版本 cipher-list 语法。不接受 TLS_*/IANA/GnuTLS 名称、空白、空条目、引号、分号和花括号。",
-      "saveFailed": "保存密码套件失败。",
       "quantumSafe": "量子安全",
-      "hsts": "HSTS",
-      "includeSubdomains": "包含子域",
-      "preload": "预加载",
-      "save": "保存"
+      "nameMissing": "请输入名称。",
+      "oldTls": "TLS 1.0 和 1.1 已过时且不安全。只有非常旧的设备才需要它们。",
+      "minTlsHelp": "仅支持更旧版本的客户端将无法连接。",
+      "quantumSafeHelp": "保护被录制的流量免受未来量子计算机的破解。不支持该功能的客户端使用常规密钥交换。"
+    },
+    "description": "监听器提供的加密方式。在监听器设置中选择套件。",
+    "confirmDelete": "删除密码套件“{{name}}”？",
+    "confirmDeleteUsed": "删除密码套件“{{name}}”？以下监听器将改用默认密码：{{listeners}}",
+    "empty": "暂无密码套件。监听器使用默认密码。",
+    "unused": "未使用",
+    "baselines": {
+      "modern": {
+        "label": "现代",
+        "help": "适用于当前的浏览器和设备。"
+      },
+      "fips": {
+        "label": "FIPS",
+        "help": "用于使用 RSA 证书的监听器的 AES-GCM。"
+      },
+      "fedramp": {
+        "label": "FedRAMP",
+        "help": "仅使用具备前向保密的 AES-GCM。"
+      },
+      "pci": {
+        "label": "PCI",
+        "help": "AES-GCM，包括两个不具备前向保密的旧密码。"
+      },
+      "custom": {
+        "label": "自定义",
+        "help": "你自己的列表。"
+      }
     }
   },
   "fastcgi": {
@@ -2443,8 +2445,8 @@
     "keyHints": {
       "src": "同一网络（例如办公室）中的访客通常共用一个地址。",
       "asn": "每个网络运营商一个计数器。需要 ASN 数据库。",
-      "ja4": "TLS 指纹相同的所有客户端共用一个计数器。需要在 Feature Flags 中启用 JA4。",
-      "ja4t": "TCP 指纹相同的所有客户端共用一个计数器。需要在 Feature Flags 中启用 JA4T，在 L4 代理之后无效。",
+      "ja4": "TLS 指纹相同的所有客户端共用一个计数器。需要在 全局选项 中启用 JA4。",
+      "ja4t": "TCP 指纹相同的所有客户端共用一个计数器。需要在 全局选项 中启用 JA4T，在 L4 代理之后无效。",
       "login": "每个用户一个计数器。需要在业务逻辑中设置登录。",
       "principal": "智能体治理验证过的每个智能体一个计数器。",
       "api_key": "API Armor 检查过的每个 API 密钥一个计数器。",
@@ -3403,14 +3405,58 @@
   "system": {
     "title": "系统",
     "tabs": {
-      "settings": "设置",
-      "users": "用户",
-      "features": "功能标志",
+      "users": "用户与登录",
+      "hostDefense": "Host Defense",
+      "ha": "高可用",
+      "ai": "AI",
+      "services": "外部服务",
+      "backup": "备份与恢复",
+      "diagnostics": "诊断"
+    },
+    "ai": {
+      "description": "连接 AI 提供商，用于应用内助手和 Page Protect 脚本分析。密钥以加密方式存储。",
+      "chatEnabled": "启用 AI 聊天",
+      "chatEnabledHelp": "向所有用户显示助手。查看者只能使用只读工具；操作员和管理员必须确认每一项更改。",
+      "allowUserKeys": "允许个人密钥",
+      "allowUserKeysHelp": "用户可以在个人资料中添加自己的 OpenAI、Anthropic 或 Gemini 密钥，该密钥优先于组织密钥。",
+      "chatCredential": "聊天使用的组织密钥",
+      "analysisCredential": "脚本分析使用的密钥",
+      "firstEnabled": "第一个启用的密钥",
+      "mcpNote": "助手以已登录用户的权限，通过内置的 coreX MCP 服务器执行操作。请在 API 服务上设置 COREX_MCP_TOKEN，使其能够连接 MCP 服务器。",
+      "orgKeys": "组织密钥",
+      "addKey": "添加密钥",
+      "editKey": "编辑密钥",
+      "noKeys": "尚未配置组织密钥。",
+      "provider": "提供商",
+      "label": "标签",
+      "key": "API 密钥",
+      "keepKey": "留空则保留当前密钥",
+      "model": "默认模型",
+      "providerDefault": "提供商默认值",
+      "baseUrl": "基础 URL",
+      "baseUrlHelp": "OpenAI 兼容端点，包括 Azure OpenAI 部署（…/openai/deployments/<name>）。",
+      "lastUsed": "上次使用",
+      "testTitle": "密钥测试",
+      "confirmDelete": "删除密钥“{{name}}”？使用该密钥的聊天和分析设置将被清除。",
+      "chatTitle": "助手",
+      "analysisTitle": "审查",
+      "analysisHelp": "Page Protect 使用此密钥审查脚本和策略。",
+      "noUsableKey": "助手已开启，但没有可供使用的启用密钥。",
+      "keyMissing": "请输入 API 密钥。",
+      "baseUrlMissing": "请输入基础 URL。",
+      "labelHelp": "用于区分同一提供商的多个密钥。",
+      "modelHelp": "留空则使用提供商的默认值。",
+      "enabled": "启用",
+      "enabledHelp": "未启用的密钥仍会保存，但不会被使用。"
+    },
+    "description": "用户、已连接的服务、备份以及平台自身的运行状况。",
+    "views": {
       "snapshots": "快照",
-      "tables": "粘性表",
+      "archive": "完整备份",
+      "terraform": "Terraform",
       "policyAgent": "策略代理",
-      "valkey": "Valkey",
-      "ha": "高可用"
+      "tables": "状态表",
+      "valkey": "Valkey"
     }
   },
   "mcpGateway": {
@@ -4054,46 +4100,6 @@
       }
     }
   },
-  "featureFlags": {
-    "mcpGateway": {
-      "title": "MCP网关",
-      "description": "启用或禁用 MCP 网关管理 UI。启用后，MCP 网关页面出现在导航菜单中，用于配置服务器联合、身份、策略、DLP 规则、护栏和技能。",
-      "enable": "启用 MCP 网关",
-      "save": "保存",
-      "enabledMsg": "MCP 网关已启用。",
-      "disabledMsg": "MCP 网关已禁用。",
-      "saveFailed": "保存 MCP 网关设置失败。"
-    },
-    "restoreClientIp": {
-      "title": "恢复客户端 IP — 可信代理/CDN 来源",
-      "description": "当后端池启用恢复客户端 IP 时，恢复仅应用于来自这些受信任 CDN/代理边缘 IP/CIDR 的连接。留空以无条件应用（不推荐 — 直接客户端可能伪造头部）。多个列表以 OR 组合。同样的列表还决定采信谁发送的 PROXY 协议头和 X-Forwarded-Proto。对这两者而言，留空表示仅限私有网络。",
-      "trustedNetworkLists": "可信网络列表",
-      "noNetworkLists": "尚无网络列表。先在安全列表中创建。",
-      "noTrustedWarning": "未选择受信任列表：任何客户端都可以提供头部并影响基于源 IP 的规则。创建您的 CDN/代理边缘范围的网络列表并选择它们。",
-      "save": "保存",
-      "savedMsg": "可信来源列表已保存。",
-      "clearedMsg": "可信来源列表已清除 — 恢复不受限制。",
-      "saveFailed": "保存可信来源列表失败。"
-    },
-    "crowdsec": {
-      "title": "CrowdSec",
-      "description": "启用或禁用 CrowdSec 集成界面。启用后，导航菜单会出现 CrowdSec 页面，用于连接外部 LAPI/CTI，并在安全规则与风险评分中使用 crowdsec.* 信号。更改此开关后请应用配置。",
-      "enable": "启用 CrowdSec",
-      "save": "保存",
-      "enabledMsg": "已启用 CrowdSec 功能。",
-      "disabledMsg": "已禁用 CrowdSec 功能。",
-      "saveFailed": "保存 CrowdSec 功能设置失败。"
-    },
-    "agentGovernance": {
-      "title": "智能体治理",
-      "description": "一个智能体身份(Web Bot Auth、PAT 或 OIDC)和一套策略,同时作用于 HTTP API 和 MCP 工具:按端点/按工具的作用域、委托链、破坏性操作的人工审批,以及令牌/成本预算。启用后还会在 MCP 网关以及智能体治理设置中选定的 HTTP 监听器和后端上开始强制执行。",
-      "enable": "启用智能体治理",
-      "save": "保存智能体治理",
-      "enabledMsg": "已启用智能体治理。",
-      "disabledMsg": "已禁用智能体治理。",
-      "saveFailed": "保存智能体治理设置失败。"
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -4157,98 +4163,66 @@
   },
   "systemTables": {
     "title": "边缘状态表",
-    "description": "查看和管理边缘状态表（速率限制计数器、信标信任、会话亲和性）。大型表在服务器端分页和缓存。",
+    "description": "代理和策略代理保存在内存中的计数器和封禁，例如速率限制和信标信任。打开某个表即可查找或清除条目。",
     "tableName": "表",
     "type": "类型",
     "size": "容量",
     "used": "条目数",
     "key": "键",
     "use": "使用",
-    "exp": "过期",
-    "actions": "操作",
     "searchPlaceholder": "按键搜索...",
-    "clearSearch": "清除搜索",
-    "page": "页",
-    "autoRefresh": "自动刷新",
     "clearAll": "全部清除",
     "clearEntry": "清除条目",
     "confirmClearEntry": "从表 {{name}} 中清除条目 \"{{key}}\"？",
     "confirmClearAll": "从表 \"{{name}}\" 中删除所有条目？此操作无法撤销。",
-    "entryCleared": "条目已清除。",
     "tableCleared": "表已清除。",
-    "clearFailed": "清除条目失败。",
     "noEntries": "此表中没有条目。",
     "noTables": "未找到状态表。Angie 或策略代理可能未在运行。",
-    "showing": "显示 {{from}}-{{to}}，共 {{total}}",
-    "pageOf": "第 {{page}} 页，共 {{total}} 页",
     "expiresAt": "过期时间"
   },
   "systemValkey": {
     "title": "Valkey 检查器",
-    "description": "按命名空间前缀分组浏览 Valkey（兼容 Redis）键。查看键类型、TTL、大小和值预览。管理员可删除单个键。",
+    "description": "平台各组件共享的存储。键按名称开头分组。打开某个分组即可查看或删除键。",
     "namespace": "命名空间",
     "keys": "键",
     "sample": "示例",
-    "key": "键",
     "type": "类型",
-    "ttl": "TTL",
     "expiresAt": "过期时间",
     "persistent": "持久",
     "missing": "缺失",
     "size": "大小",
     "preview": "预览",
-    "searchPlaceholder": "按键搜索...",
-    "clearSearch": "清除搜索",
-    "page": "页",
-    "autoRefresh": "自动刷新",
     "deleteKey": "删除键",
     "confirmDeleteKey": "删除键 \"{{key}}\"？此操作无法撤销。",
-    "keyDeleted": "键已删除。",
-    "deleteFailed": "删除键失败。",
     "noKeys": "此命名空间中没有键。",
     "noNamespaces": "未找到命名空间。Valkey 可能未运行或不可用。",
-    "showing": "显示 {{from}}-{{to}}，共 {{total}}",
-    "pageOf": "第 {{page}} 页，共 {{total}} 页",
-    "serverInfo": "服务器信息",
     "version": "版本",
-    "role": "角色",
-    "uptime": "运行时间",
     "connectedClients": "客户端",
     "usedMemory": "已用内存",
     "peakMemory": "峰值内存",
     "memoryLimit": "内存上限",
     "noMemoryLimit": "无",
     "totalKeys": "总键数",
-    "databases": "数据库",
-    "unavailable": "Valkey 不可用。",
-    "actions": "操作"
+    "unavailable": "Valkey 不可用。"
   },
   "systemHa": {
     "title": "高可用",
     "disabled": "HA未启用。",
     "disabledHint": "在.env中设置HA_ENABLED=true并使用HA覆盖重新部署。",
-    "autoRefresh": "自动刷新",
     "apply": "应用配置",
+    "applying": "正在应用…",
     "applySuccess": "配置已应用到所有实例。",
     "applyFailed": "配置在一个或多个实例上应用失败。",
-    "configSaved": "HA配置已保存。",
-    "haproxyInstances": "Angie实例",
-    "valkeyNodes": "Valkey节点",
-    "agentInstances": "policy-agent实例",
-    "noInstances": "未配置Angie实例。",
-    "noValkeyNodes": "未找到Valkey节点。",
-    "noAgentInstances": "未找到policy-agent实例。",
     "connections": "连接",
     "configEditor": "配置",
     "topology": "拓扑",
-    "peerPort": "Peer端口",
     "haproxyReplicas": "Angie副本",
     "valkeyReplicas": "Valkey副本",
     "agentReplicas": "policy-agent副本",
-    "sentinelEnabled": "启用Valkey Sentinel",
+    "sentinelEnabled": "通过 Sentinel 连接",
     "sentinelService": "Sentinel服务名",
     "sentinelHosts": "Sentinel主机",
-    "instanceEditor": "Angie实例 (receiver API)",
+    "instanceEditor": "Angie 节点",
     "keepalived": "Keepalived",
     "vip": "虚拟IP (VIP)",
     "interface": "接口",
@@ -4256,12 +4230,51 @@
     "priority": "优先级",
     "advertInt": "广播间隔 (秒)",
     "authPassword": "认证密码",
+    "instancePassword": "{{name}} 的密码",
+    "passwordKeep": "留空则保留已保存的密码",
+    "passwordRemove": "移除密码",
+    "passwordRemoved": "保存时将移除",
+    "passwordKeepAction": "保留密码",
     "peerAddresses": "Peer地址",
     "trackScript": "跟踪脚本",
-    "preempt": "抢占",
-    "swarmMode": "Swarm模式",
+    "preempt": "收回地址",
     "swarmVip": "Swarm VIP",
-    "swarmModeHint": "Swarm模式下不使用keepalived — Swarm ingress网格提供VIP和故障转移。"
+    "swarmModeHint": "Swarm模式下不使用keepalived — Swarm ingress网格提供VIP和故障转移。",
+    "description": "互为备份的多个节点：各节点的运行情况，以及由哪个节点接管。",
+    "node": "节点",
+    "kind": "类型",
+    "kinds": {
+      "edge": "Angie",
+      "agent": "策略代理",
+      "valkey": "Valkey"
+    },
+    "noNodes": "未找到节点。",
+    "configHelp": "选择“{{apply}}”后，已保存的更改才会下发到节点。",
+    "instancesHelp": "接收配置的节点及其接收端 API 地址。",
+    "url": "地址",
+    "user": "用户",
+    "addInstance": "添加节点",
+    "removeInstance": "移除节点 {{name}}",
+    "keepalivedHelp": "当某个节点故障时，将虚拟 IP 地址转移到另一个节点。",
+    "vipHelp": "访问者连接的地址。",
+    "interfaceHelp": "承载虚拟地址的网络接口。",
+    "priorityHelp": "数值最高的节点持有该地址。",
+    "vridHelp": "所有节点须相同，且与网络中的其他组不同。",
+    "advertIntHelp": "节点之间互相通告状态的间隔。所有节点须相同。",
+    "peerAddressesHelp": "其他节点。仅在组播不可用时需要。",
+    "trackScriptHelp": "此脚本失败时，节点会让出地址。",
+    "preemptHelp": "优先级较高的节点恢复后会收回地址（抢占）。",
+    "sentinel": "Valkey Sentinel",
+    "sentinelHelp": "监视 Valkey 节点，当前主节点故障时指定新的主节点。",
+    "sentinelEnabledHelp": "coreX 向 Sentinel 查询哪个 Valkey 节点是主节点。",
+    "sentinelHostsHelp": "每个 Sentinel 的主机和端口。",
+    "deployment": "部署方式",
+    "deploymentHelp": "仅用于描述你的部署。运行多少个容器在 Compose、Swarm 或 Helm 中设置。",
+    "topologies": {
+      "single": "单节点",
+      "single-host": "单主机多节点",
+      "multi-host": "多主机"
+    }
   },
   "multiValue": {
     "loading": "加载中…",
@@ -4345,7 +4358,7 @@
       "turnOn": "开启",
       "open": "打开 Host Defense",
       "waiting": "您的更改在应用配置后生效。",
-      "counting": "Host Defense 处于 Monitor 模式：数据包只计数，不丢弃。内核中被封禁的网络：{{n}}。",
+      "counting": "Host Defense 处于“监控”模式：数据包只计数，不丢弃。内核中被封禁的网络：{{n}}。",
       "dropping": "内核中被封禁的网络：{{n}}。",
       "skipped": "因空间不足或范围过大而略过：{{n}}。",
       "problems": {
@@ -4360,7 +4373,7 @@
         "noLog": "被丢弃的数据包不会出现在任何日志中。Host Defense 只显示其数量。",
         "bansOnly": "只丢弃封禁。验证码判定留给您的安全规则处理。"
       },
-      "monitorFirst": "Host Defense 处于 Monitor 模式，因此目前只对数据包计数。数字看起来正确后，请切换到 Enforce。",
+      "monitorFirst": "Host Defense 处于“监控”模式，因此目前只对数据包计数。数字看起来正确后，请切换到“执行”。",
       "allow": "从不丢弃这些地址",
       "allowHint": "每行一个 IP 地址或网络。请添加您用来管理此主机的地址。该名单也会保护它们不被 XDP 因其他原因丢弃。"
     },
@@ -4456,8 +4469,7 @@
   },
   "systemPolicyAgent": {
     "title": "策略代理",
-    "description": "XNAP 策略代理的实时调试统计 — 包加载、封禁/速率表、主动检查与协议计数器。封禁与速率限制键详情见 Stick Tables（agent:*）。",
-    "autoRefresh": "自动刷新",
+    "description": "策略代理决定代理服务器放行哪些请求。可查看它加载的内容和运行情况。",
     "unavailable": "无法访问策略代理调试 API",
     "online": "在线",
     "overview": "概览",
@@ -4468,7 +4480,7 @@
     "banIps": "已封禁 IP",
     "banJa4s": "已封禁 JA4",
     "banKeys": "封禁键",
-    "bootId": "Boot ID",
+    "bootId": "启动 ID",
     "xnapStats": "XNAP 监听器",
     "xnapPending": "尚未附加 XNAP 统计（代理仍在启动）。",
     "connsOpen": "打开的连接",
@@ -4493,15 +4505,123 @@
     "activeChecks": "主动检查",
     "checksTotal": "总计",
     "checksUp": "Up",
-    "checksDown": "Down",
+    "checksDown": "故障",
     "server": "服务器",
     "status": "状态",
     "failStreak": "连续失败",
     "lastError": "上次错误",
     "up": "up",
-    "down": "down",
+    "down": "故障",
     "sharedState": "共享状态",
-    "tablesHint": "在 系统 → Stick Tables（agent:bans、agent:rate_limits、agent:beacon_trust）中查看单个封禁、速率限制与信标信任条目。"
+    "reloadsOk": "重新加载次数",
+    "reloadErrors": "重新加载错误",
+    "runningSha": "运行中的规则包",
+    "pendingBadSha": "被拒绝的规则包",
+    "reloadFailedHint": "有规则包加载失败。代理仍在运行之前的规则包。",
+    "events": "事件日志",
+    "eventsWritten": "已写入",
+    "eventsDropped": "已丢弃（队列已满）",
+    "eventsWriteErrors": "写入错误",
+    "eventsDisabled": "事件日志已禁用。",
+    "responseTaps": "响应体扫描",
+    "tapSinks": "已扫描的旁路流",
+    "tapEnded": "已完成",
+    "tapAborted": "已中止",
+    "tapTruncated": "已截断",
+    "tapUnsupported": "不支持的编码",
+    "tapDecodeErrors": "解码错误",
+    "tapPiiScanned": "已做 PII 扫描的响应体",
+    "tapLeakHits": "泄露命中（旁路）",
+    "heldLeakHits": "泄露命中（暂扣）",
+    "heldLeakDenies": "因泄露拒绝",
+    "xdp": {
+      "title": "XDP 主机防护",
+      "description": "在内核中丢弃来自被封禁 IP、CIDR 列表和恶意 JA4T 指纹的数据包，使其无法到达 Angie。以可选的 xdp-guard 边车运行；policy-agent 负责同步其映射表。",
+      "ready": "就绪",
+      "notReady": "未就绪",
+      "disabled": "已禁用",
+      "preflight": "运行条件",
+      "realipNote": "有后端从请求头还原客户端IP，因此 IP 封禁不会镜像到 XDP（数据包来源是 CDN/LB，而非客户端）。JA4T 和 CIDR 条目仍然生效。",
+      "interfaces": "网络接口",
+      "iface": "接口",
+      "attachMode": "挂载方式",
+      "native": "原生",
+      "generic": "通用",
+      "unknown": "未知",
+      "mirroredIps": "已镜像的 IP",
+      "mirroredJa4t": "已镜像的 JA4T",
+      "mirroredCidrs": "已镜像的 CIDR",
+      "skippedRows": "跳过的列表行",
+      "queueOverflow": "队列溢出",
+      "writeErrors": "映射表写入错误",
+      "reconciles": "对账次数",
+      "occupancy": "映射表占用",
+      "drops": "按判定统计的数据包",
+      "reason": "原因",
+      "packets": "数据包",
+      "bytes": "字节",
+      "map": "映射表",
+      "used": "已用",
+      "lastError": "最近的错误",
+      "enable": "启用 XDP 主机防护",
+      "ipMode": "IP / CIDR 模式",
+      "ja4tMode": "JA4T 模式",
+      "modeOff": "关闭",
+      "modeMonitor": "监控（仅计数）",
+      "modeEnforce": "执行（丢弃）",
+      "ports": "受保护的 TCP/UDP 端口",
+      "portsHint": "监听器端口会自动选中。端口 22 永远不受此防护。",
+      "portsEmpty": "暂无监听器端口。请先创建监听器。",
+      "portsRequired": "请至少选择一个监听器端口。",
+      "portNotOnListener": "不在任何监听器上",
+      "maxTtl": "条目最长 TTL（秒）",
+      "sampleRate": "丢弃抽样日志（每 N 个记 1 个，0 = 关闭）",
+      "mirrorRate": "镜像速率限制拦截",
+      "cidrLists": "CIDR 列表",
+      "ja4tLists": "JA4T 列表",
+      "allowCidrs": "永不丢弃的地址",
+      "allowCidrsHint": "每行一个 IP 地址或 CIDR。切换到“执行”之前，请添加你用来管理此主机的地址。应用配置后生效。",
+      "listsEmptyNetwork": "暂无网络列表。请在安全列表中创建。",
+      "listsEmptyJa4": "暂无 JA4 列表。请在安全列表中创建并添加 JA4T 指纹。",
+      "listMissing": "缺失",
+      "ja4tCount": "{{count}} 个 JA4T",
+      "restart": "重启 xdp-guard",
+      "restarted": "xdp-guard 已重启",
+      "tooltips": {
+        "enable": "开启对被封禁 IP、所选 CIDR 列表和 JA4T 指纹的内核级丢弃。满足运行条件之前请保持关闭。",
+        "ipMode": "XDP 如何处理被封禁的 IP 和 CIDR 列表条目。“关闭”忽略它们，“监控”统计匹配次数，“执行”丢弃数据包。“执行”需要满足运行条件。",
+        "ja4tMode": "XDP 如何处理来自封禁、速率限制和所选 JA4 列表的 JA4T TCP 指纹。JA4T 仅适用于 Linux，位于 L4 代理之后时为空。请先从“监控”开始：一个 JA4T 值描述的是某种 TCP 协议栈，而不是某个程序。",
+        "maxTtl": "镜像的封禁或列表条目在内核映射表中保留的最长时间。允许范围为 60 秒到 7 天。",
+        "sampleRate": "每丢弃 N 个数据包记录 1 个。0 表示关闭丢弃抽样日志。最大值为 100000。",
+        "mirrorRate": "触发速率限制时，同时在 XDP 中添加对应的 IP 或 JA4T 封禁，使后续数据包在到达 Angie 之前就被丢弃。",
+        "cidrLists": "这些网络列表中的 IP 和 CIDR 条目会推送到内核拒绝映射表。范围过大或在边缘丢弃不安全的行会被跳过。",
+        "allowCidrs": "XDP 始终放行来自这些网络的数据包，即使它们已被封禁或在拒绝列表中。policy-agent 仍会检查其请求。这些地址会追加到 xdp-guard 自身放行的私有地址段和 XDP_GUARD_ALLOW_CIDRS 中。",
+        "ja4tLists": "包含 JA4T 指纹的 JA4 列表。这些 TCP SYN 值会推送到内核拒绝映射表。请在安全列表中创建列表并添加 JA4T 条目。",
+        "mirrorCrowdsec": "在 CIDR 列表之后，按剩余空间将 CrowdSec 掌握的封禁推送到内核拒绝映射表。它们遵循 IP / CIDR 模式。任何规则都无法放行被丢弃的地址；请在“永不丢弃的地址”中添加例外。"
+      },
+      "mirrorCrowdsec": "丢弃 CrowdSec 封禁的地址",
+      "mirroredCrowdsec": "其中仅来自 CrowdSec",
+      "preflightHelp": "必须满足这些条件才能丢弃数据包。",
+      "general": "常规",
+      "generalHelp": "内核是否进行过滤，以及在哪些端口上过滤。",
+      "addresses": "地址",
+      "addressesHelp": "丢弃来自被封禁地址和列表中地址的数据包。",
+      "fingerprints": "JA4T 指纹",
+      "fingerprintsHelp": "根据客户端建立连接的方式丢弃连接。",
+      "limits": "条目与日志",
+      "limitsHelp": "还有哪些内容进入内核、保留多久，以及记录什么。",
+      "counters": "活动",
+      "countersHelp": "已加载到内核的内容，以及数据包的处理情况。"
+    },
+    "overviewHelp": "当前正在运行的进程。",
+    "bundleHelp": "当前生效的规则，即最近一次应用的内容。",
+    "blocked": "封禁与限制",
+    "blockedHelp": "当前被拦截或正在计数的内容。",
+    "showTables": "查看条目",
+    "activeChecksHelp": "后端服务器的响应情况。",
+    "xnapHelp": "代理与策略代理之间的连接。",
+    "responseTapsHelp": "发出时接受个人数据和泄露检查的响应。",
+    "eventsHelp": "正在写入日志途中的安全事件。"
   },
   "agentGovernance": {
     "approvals": {

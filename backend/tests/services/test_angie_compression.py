@@ -137,6 +137,39 @@ def test_zstd_level_clamped_to_19(db):
     assert "zstd_comp_level  19;" in cfg
 
 
+@pytest.mark.parametrize("options, levels", [
+    ({"compression_effort": "fast"}, [1, 1, 1]),
+    ({"compression_effort": "balanced"}, [3, 4, 5]),
+    ({"compression_effort": "smallest"}, [9, 6, 6]),
+    # The effort is what the form shows.
+    ({"compression_effort": "fast", "compression_level": 19}, [1, 1, 1]),
+    # From before there was one. The default was what is "balanced" now.
+    ({}, [3, 4, 5]),
+    ({"compression_level": 12}, [12, 4, 5]),
+    ({"compression_effort": "none of them", "compression_level": 2}, [2, 4, 5]),
+])
+def test_the_effort_is_for_all_algorithms(db, options, levels):
+    location = _location(_cfg_for(db, name="comp", options={"compression_algorithm": "zstd", **options}))
+    assert re.findall(r"(\w+)_comp_level  (\d+);", location) == [
+        (name, str(level)) for name, level in zip(("zstd", "brotli", "gzip"), levels)]
+
+
+@pytest.mark.parametrize("options, algorithms", [
+    ({"compression_effort": "fast"}, ["zstd", "brotli", "gzip"]),
+    ({"compression_effort": "fast", "compression_algorithm": None}, ["zstd", "brotli", "gzip"]),
+    ({"compression_effort": "fast", "compression_algorithm": "gzip", "compression_level": 9}, ["zstd", "brotli", "gzip"]),
+    ({"compression_effort": "fast", "compression_algorithm": "none"}, []),
+    ({"compression_effort": "none of them"}, []),
+    ({"compression_effort": "none of them", "compression_algorithm": "gzip"}, ["gzip"]),
+    ({"compression_algorithm": None}, []),
+])
+def test_an_effort_is_enough(db, options, algorithms):
+    location = _location(_cfg_for(db, name="comp", options=options))
+    assert re.findall(r"(\w+)_comp_level  ", location) == algorithms
+    if options.get("compression_effort") == "fast":
+        assert set(re.findall(r"_comp_level  (\d+);", location)) <= {"1"}
+
+
 def test_gzip_level_clamped_to_9(db):
     cfg = _cfg_for(
         db,

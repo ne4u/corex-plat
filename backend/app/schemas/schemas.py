@@ -33,7 +33,6 @@ __all__ = [
     "CacheRuleReorder",
     "CacheRuleResponse",
     "CacheRuleUpdate",
-    "CacheStatusResponse",
     "CertificateBase",
     "CertificateCreate",
     "CertificateResponse",

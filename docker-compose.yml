@@ -45,9 +45,6 @@ services:
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
       - POLICY_STATE_SHARED=${POLICY_STATE_SHARED:-auto}
-      # proxy_cache replaces Varnish/disk_cache; cache zone params move to
-      # the generated angie.conf (Phase 4).
-      - DISK_CACHE_ENABLED=${DISK_CACHE_ENABLED:-false}
       - MCP_GATEWAY_ENABLED=${MCP_GATEWAY_ENABLED:-false}
       - MCP_SELF_REGISTER=${MCP_SELF_REGISTER:-true}
       - MCP_CONFIG_PATH=/app/data/mcp/config.json
@@ -175,7 +172,7 @@ services:
       - ${XDP_BPFFS_HOST_DIR:-./data/xdp-bpffs-disabled}:/run/xdp-maps:ro
       - ${DATA_DIR:-./data}/xdp:/run/xdp-guard:ro
     environment:
-      # Debug/state API for the System → Zones viewer (bans, rate-limit
+      # Debug/state API for the System → Diagnostics viewer (bans, rate-limit
       # windows, beacon trust, health). Bound on the compose network so the
       # backend can reach it; every /debug/* call requires the shared bearer
       # token from the policy bundle (fail-closed when unset).
@@ -203,7 +200,7 @@ services:
   # attaches it to the host NIC so policy-agent bans and JA4T drops happen
   # before packets reach Angie. Host-networked and privileged-ish by nature:
   # review xdp-guard/README.md before enabling. Starts in MONITOR mode; switch
-  # to enforce in System → Policy Agent once the drop counters look right.
+  # to enforce in System → Host Defense once the drop counters look right.
   # Docker Desktop and kernels older than 5.10 are not supported.
   xdp-guard:
     profiles: ["xdp"]

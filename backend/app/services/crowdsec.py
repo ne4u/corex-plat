@@ -285,7 +285,7 @@ def _cti_score_from_payload(data: dict[str, Any]) -> int:
 
 
 def feature_enabled(db: Session) -> bool:
-    """Systems → Feature Flags gate for the CrowdSec UI and agent module."""
+    """Global Options → Features gate for the CrowdSec UI and agent module."""
     return _truthy(get_setting(db, "crowdsec_feature_enabled", "false"))
 
 

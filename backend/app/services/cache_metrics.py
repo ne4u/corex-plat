@@ -21,15 +21,9 @@ from ..core.database import SessionLocal
 from ..models.models import Backend, CacheConfig, CacheMetricSnapshot
 from . import stats
 from .angie import _cache_zone
-from .settings import get_setting
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
-
-
-def _disk_cache_globally_enabled(db: Session) -> bool:
-    """Check if the global disk_cache_enabled setting is on."""
-    return get_setting(db, "disk_cache_enabled", str(settings.DISK_CACHE_ENABLED)).lower() in ("true", "1", "yes")
 
 
 def sample_cache_metrics() -> None:
@@ -37,8 +31,6 @@ def sample_cache_metrics() -> None:
     db = None
     try:
         db = SessionLocal()
-
-        disk_globally_enabled = _disk_cache_globally_enabled(db)
 
         # A backend has one cache zone, whichever tiers are on. Its row is one
         # of the disk cache if that is on, as the zone then goes by its
@@ -51,7 +43,7 @@ def sample_cache_metrics() -> None:
         sample_time = datetime.now(UTC).replace(tzinfo=None)
         for backend in db.query(Backend).all():
             cc = configs.get(backend.id)
-            on_disk = bool(cc and cc.disk_cache_enabled and disk_globally_enabled)
+            on_disk = bool(cc and cc.disk_cache_enabled)
             counters: dict[str, int] = {}
             if cc and (cc.haproxy_enabled or on_disk):
                 # Angie has no zone if the config is not applied yet, for a TCP

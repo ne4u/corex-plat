@@ -4,7 +4,6 @@ const api = vi.hoisted(() => ({
   backends: { list: vi.fn() },
   cache: {
     listConfigs: vi.fn(),
-    status: vi.fn(),
     createConfig: vi.fn(),
     updateConfig: vi.fn(),
     listRules: vi.fn(),
@@ -34,14 +33,13 @@ describe('caching wizard builder', () => {
     })
   })
 
-  it('rejects TCP backends and disk profiles when disk caching is off', () => {
-    expect(validateCachingInput({ backendId: 2, profile: 'static', bypass: true }, { backends, diskGloballyEnabled: true })).toBe('backendTcp')
-    expect(validateCachingInput({ backendId: 1, profile: 'downloads', bypass: true }, { backends, diskGloballyEnabled: false })).toBe('diskDisabled')
-    expect(validateCachingInput({ backendId: 1, profile: 'downloads', bypass: true }, { backends, diskGloballyEnabled: true })).toBeNull()
+  it('rejects TCP backends', () => {
+    expect(validateCachingInput({ backendId: 2, profile: 'static', bypass: true }, { backends })).toBe('backendTcp')
+    expect(validateCachingInput({ backendId: 1, profile: 'downloads', bypass: true }, { backends })).toBeNull()
   })
 
   it('creates the config and every rule for a new backend', async () => {
-    const steps = cachingSteps({ backendId: 1, profile: 'api', bypass: true }, { backends, configs: [], rules: [], diskGloballyEnabled: false })
+    const steps = cachingSteps({ backendId: 1, profile: 'api', bypass: true }, { backends, configs: [], rules: [] })
     expect(steps.map((s) => s.label)).toEqual(['cacheConfigCreate', 'cacheRules'])
     const ctx = newWizardContext()
     for (const s of steps) await s.run(ctx)
@@ -55,7 +53,7 @@ describe('caching wizard builder', () => {
     expect(missingRules(cachingRules({ profile: 'api', bypass: true }), existingRules)).toHaveLength(3)
     const steps = cachingSteps(
       { backendId: 1, profile: 'api', bypass: true },
-      { backends, configs: [{ backend_id: 1 }], rules: existingRules, diskGloballyEnabled: false },
+      { backends, configs: [{ backend_id: 1 }], rules: existingRules },
     )
     api.cache.listRules.mockResolvedValue({ data: existingRules })
     const ctx = newWizardContext()
@@ -71,7 +69,7 @@ describe('caching wizard builder', () => {
     const old = { id: 5, match_type: 'path', pattern: '/', action: 'cache', tier: 'memory' }
     const steps = cachingSteps(
       { backendId: 1, profile: 'api', bypass: true },
-      { backends, configs: [{ backend_id: 1 }], rules: [old], diskGloballyEnabled: false },
+      { backends, configs: [{ backend_id: 1 }], rules: [old] },
     )
     const created = wanted.map((r, i) => ({ id: 10 + i, ...r }))
     api.cache.listRules
@@ -90,13 +88,13 @@ describe('caching wizard builder', () => {
     const rules = [{ id: 5, match_type: 'path', pattern: '/', action: 'cache', tier: 'memory' }, ...wanted.map((r, i) => ({ id: 10 + i, ...r }))]
     const steps = cachingSteps(
       { backendId: 1, profile: 'api', bypass: true },
-      { backends, configs: [{ backend_id: 1 }], rules, diskGloballyEnabled: false },
+      { backends, configs: [{ backend_id: 1 }], rules },
     )
     expect(steps.map((s) => s.label)).toEqual(['cacheConfigUpdate', 'cacheRulesReorder'])
   })
 
   it('does not reorder a fresh backend', async () => {
-    const steps = cachingSteps({ backendId: 1, profile: 'api', bypass: true }, { backends, configs: [], rules: [], diskGloballyEnabled: false })
+    const steps = cachingSteps({ backendId: 1, profile: 'api', bypass: true }, { backends, configs: [], rules: [] })
     for (const s of steps) await s.run(newWizardContext())
     expect(api.cache.reorderRules).not.toHaveBeenCalled()
   })

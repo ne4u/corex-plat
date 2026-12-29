@@ -217,7 +217,6 @@ sections:
 |---------|-------------|
 | `image.*` | Container image repos/tags/pull policies |
 | `corexPod.*` | Sidecar pod config (resources, capabilities, sysctls) |
-| `diskCache.enabled` | Toggle Varnish disk cache sidecar |
 | `angieData.persistence` | PVC for shared angie-data volume |
 | `certs.persistence` | PVC for certificates |
 | `postgres.enabled` | In-cluster PostgreSQL (StatefulSet) vs external |

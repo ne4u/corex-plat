@@ -1,29 +1,26 @@
 {
-  "title": "System Settings",
   "geoip": {
     "title": "MaxMind GeoIP",
-    "description": "The license key is used to download GeoLite2 Country, City, and ASN databases every 24 hours. The City database enables region/postal/timezone/lat/long lookups in Security Rules and access logs. GeoIP lookups use Angie's ngx_http_geoip2_module and the policy agent's native MMDB reader with hot-reload.",
+    "description": "With a MaxMind license key, coreX downloads the GeoLite2 country, city and ASN databases every 24 hours. Security rules and logs use them to tell where a visitor comes from.",
     "licenseKey": "License Key",
-    "licenseKeyPlaceholder": "pH3xK7mZq9Va2N_yB4wC8rLfS1uD6gJ_eR0vQnIz",
-    "saveLicenseKey": "Save License Key",
     "downloadNow": "Download Now",
     "downloading": "Downloading...",
-    "saved": "License key saved.",
-    "saveFailed": "Failed to save license key.",
-    "couldNotLoad": "Could not load settings",
-    "lastUpdated": "Last updated:",
-    "never": "Never",
+    "lastUpdated": "Last download",
     "missing": "Missing",
-    "dbSuffix": "DB",
-    "downloaded": "Downloaded {{count}} databases.",
+    "downloaded": "The databases have been downloaded.",
     "downloadFailed": "Download failed: {{errors}}",
-    "downloadTriggerFailed": "Failed to trigger download."
+    "licenseKeyHelp": "Leave blank to stop the downloads.",
+    "saveFirst": "Save the new key first.",
+    "databases": {
+      "Country": "Country database",
+      "City": "City database",
+      "ASN": "Network (ASN) database"
+    }
   },
   "snapshots": {
-    "title": "Config Snapshots",
+    "title": "Retention",
     "description": "Maximum number of configuration snapshots to keep. Older snapshots are pruned automatically.",
-    "saved": "Max snapshots saved.",
-    "saveFailed": "Failed to save max snapshots."
+    "max": "Snapshots to keep"
   },
   "session": {
     "title": "Session Management",
@@ -31,81 +28,64 @@
     "timeoutLabel": "Session Timeout (minutes)",
     "warningLabel": "Warning Countdown (seconds)",
     "timeoutRange": "5 — 1440 minutes",
-    "warningRange": "5 — 120 seconds",
-    "timeoutInvalid": "Session timeout must be between 5 and 1440 minutes.",
-    "warningInvalid": "Warning countdown must be between 5 and 120 seconds.",
-    "save": "Save Session Settings",
-    "saved": "Session settings saved.",
-    "saveFailed": "Failed to save session settings."
+    "warningRange": "5 — 120 seconds"
   },
   "backup": {
-    "title": "System Backup & Restore",
-    "description": "Export the full running configuration — all database tables, certificates, coreX/policy-agent configs, security lists, WAF rule sets, GeoIP databases, and config snapshot history — into a downloadable archive. Restore replaces the current system state and reloads coreX.",
+    "title": "Full backup",
+    "description": "The whole system in one file: settings, certificates, security lists, WAF rules, GeoIP databases and snapshots.",
     "export": {
       "title": "Export",
-      "exportSecrets": "Export secrets (DNS credentials, MaxMind key, HA passwords, user accounts, config snapshots). Certificates and their private keys are always included.",
-      "exportMetrics": "Export metrics & logs (coreX metrics, WAF events, audit log)",
-      "passwordLabel": "Archive password (optional — encrypts with AES)",
-      "passwordPlaceholder": "Leave blank for no encryption",
+      "exportSecrets": "Include secrets",
+      "exportMetrics": "Include metrics and logs",
+      "passwordLabel": "Archive password (optional)",
       "button": "Export System",
       "exporting": "Exporting...",
       "success": "Export downloaded successfully.",
-      "failed": "Export failed."
+      "help": "Download an archive of this system.",
+      "exportSecretsHelp": "DNS credentials, MaxMind key, HA passwords, user accounts and configuration snapshots. Certificates and their private keys are always included.",
+      "exportMetricsHelp": "Metrics, WAF events and the audit log. They can make the archive much larger.",
+      "passwordHelp": "Encrypts the archive with AES. Without the password it cannot be restored."
     },
     "restore": {
       "title": "Restore",
       "fileLabel": "Archive file (.zip)",
-      "chooseFile": "Choose File",
       "passwordLabel": "Archive password (if protected)",
       "passwordPlaceholder": "Leave blank if not encrypted",
       "selectFile": "Please select an archive file.",
       "button": "Restore System",
-      "restoring": "Restoring...",
       "complete": "Restore complete: {{tables}} tables, {{files}} files restored. {{applied}}",
       "configApplied": "Config applied and coreX reloaded.",
       "configNotApplied": "Config not applied.",
-      "failed": "Restore failed.",
-      "confirmTitle": "Confirm System Restore",
-      "confirmWarning": "This will replace <strong>ALL</strong> current configuration, certificates, WAF rules, and settings with the contents of the archive. This cannot be undone. The config will be applied and coreX will be reloaded automatically.",
-      "typeConfirm": "Type RESTORE to confirm",
-      "confirmPlaceholder": "RESTORE",
-      "restoreNow": "Restore Now"
+      "confirmWarning": "This replaces all configuration, certificates, WAF rules and settings with the contents of the archive, and applies the configuration. It cannot be undone.",
+      "typeConfirm": "Type {{word}} to confirm",
+      "restoreNow": "Restore Now",
+      "help": "Replace this system with the contents of an archive."
     }
   },
   "ssllabs": {
     "title": "SSL Labs Scan Retention",
     "description": "Maximum number of completed SSL Labs scans to keep per host. Older completed scans are automatically deleted when a new scan finishes.",
     "maxScansLabel": "Max Scans Per Host",
-    "maxScansRange": "1 — 100",
-    "invalid": "Max scans per host must be between 1 and 100.",
-    "save": "Save SSL Labs Settings",
-    "saved": "SSL Labs settings saved.",
-    "saveFailed": "Failed to save SSL Labs settings."
+    "maxScansRange": "1 — 100"
   },
   "passwordPolicy": {
     "title": "Password Policy",
     "description": "Configure password complexity requirements and rotation period. Users with an expired password are forced to change it on their next login before they can access the system.",
     "minLengthLabel": "Minimum Length",
     "minLengthRange": "8 — 128",
-    "requireUppercase": "Require uppercase letter",
-    "requireLowercase": "Require lowercase letter",
-    "requireDigit": "Require digit",
-    "requireSymbol": "Require symbol",
     "rotationLabel": "Rotation Period (months)",
-    "rotationRange": "0 — 24 (0 = disabled)",
     "rotationHint": "Users must change their password after this many months. Set to 0 to disable rotation.",
-    "invalidMinLength": "Minimum length must be between 8 and 128.",
-    "invalidRotation": "Rotation period must be between 0 and 24 months.",
-    "save": "Save Password Policy",
-    "saved": "Password policy saved.",
-    "saveFailed": "Failed to save password policy."
+    "mustContain": "A password must contain",
+    "uppercase": "Uppercase letter",
+    "lowercase": "Lowercase letter",
+    "digit": "Digit",
+    "symbol": "Symbol"
   },
   "terraform": {
     "title": "Export Terraform",
     "description": "Export all coreX configuration as a structured, module-based Terraform project — a starting point for building production Terraform configs from your current environment.",
     "includeSecrets": "Include all secrets",
     "includeSecretsHint": "Export all secrets, keys, passwords, and certificates inline. When unchecked, secrets become variable placeholders.",
-    "granularOptions": "Secret categories to include inline:",
     "includeCerts": "Include certificates",
     "includeCertsHint": "Include actual cert/key PEM files inline. When unchecked, placeholder dummy certs are generated.",
     "includeUsersIdentities": "Include users & identities",
@@ -115,6 +95,14 @@
     "button": "Export Terraform",
     "exporting": "Generating...",
     "success": "Terraform configuration downloaded successfully.",
-    "failed": "Export failed."
+    "secrets": "Secrets",
+    "secretsHelp": "What you leave out becomes a variable or a placeholder that you fill in yourself."
+  },
+  "services": {
+    "description": "Services on the internet that coreX uses for lookups and tests."
+  },
+  "signIn": {
+    "title": "Sign-in rules",
+    "description": "These rules apply to every user."
   }
 }

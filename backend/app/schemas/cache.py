@@ -21,7 +21,7 @@ class CacheConfigBase(BaseModel):
     # lookup so a single client's "no-cache" reload does not bypass the shared
     # cache for everyone. When True, the headers are honored per RFC 7234.
     haproxy_rfc7234_compliance: bool = False
-    # Disk cache (file-backed, gated by global disk_cache_enabled setting)
+    # Disk cache (file-backed)
     disk_cache_enabled: bool = False
     disk_cache_ttl: int = Field(default=120, ge=1)  # seconds
     disk_cache_grace: int = Field(default=600, ge=0)  # seconds
@@ -136,10 +136,6 @@ class CacheClearResponse(BaseModel):
     failed: list[str] = Field(default_factory=list)
 
 
-class CacheStatusResponse(BaseModel):
-    disk_cache_globally_enabled: bool = False
-
-
 class CacheMetricsResponse(BaseModel):
     snapshots: list[dict[str, Any]] = Field(default_factory=list)
     summary: dict[str, Any] = Field(default_factory=dict)
@@ -161,5 +157,4 @@ __all__ = [
     "CacheRuleReorder",
     "CacheRuleResponse",
     "CacheRuleUpdate",
-    "CacheStatusResponse",
 ]

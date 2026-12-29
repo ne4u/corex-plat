@@ -7,7 +7,6 @@ import urllib.error
 import pytest
 from app.models.observability import CacheMetricSnapshot
 from app.services import angie, cache_metrics, stats
-from app.services.settings import set_setting
 from tests.factories import make_backend, make_cache_config, make_cache_rule, make_listener, make_server
 
 
@@ -81,16 +80,14 @@ def test_what_counts_as_a_hit(db, sample):
     assert row.haproxy_stats == _row(45, 16, 40, 450)
 
 
-@pytest.mark.parametrize("memory, disk, globally, column", [
-    (True, False, "true", "haproxy_stats"),
-    (False, True, "true", "disk_cache_stats"),
-    (True, True, "true", "disk_cache_stats"),
-    (True, True, "false", "haproxy_stats"),
-    (False, True, "false", None),
+@pytest.mark.parametrize("memory, disk, column", [
+    (True, False, "haproxy_stats"),
+    (False, True, "disk_cache_stats"),
+    (True, True, "disk_cache_stats"),
+    (False, False, None),
 ])
-def test_the_tier_a_zone_counts_for(db, sample, memory, disk, globally, column):
+def test_the_tier_a_zone_counts_for(db, sample, memory, disk, column):
     """Only one of them, or everything would count twice."""
-    set_setting(db, "disk_cache_enabled", globally)
     _cached(db, "web", haproxy_enabled=memory, disk_cache_enabled=disk)
 
     rows = sample({"0cx_cache_web": _zone(hit=(1, 10))})
@@ -102,7 +99,6 @@ def test_the_tier_a_zone_counts_for(db, sample, memory, disk, globally, column):
 
 def test_the_memory_of_a_cache_is_measured(db, sample):
     """Pages of 4 KB in the zone's shared memory, as Angie reports them under /status/slabs."""
-    set_setting(db, "disk_cache_enabled", "true")
     _cached(db, "web", haproxy_enabled=True, disk_cache_enabled=True)
 
     [row] = sample({"0cx_cache_web": _zone(hit=(1, 10))}, slabs={

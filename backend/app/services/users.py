@@ -23,12 +23,19 @@ def get_user(db: Session, uid: int):
     return db.query(User).filter(User.id == uid).first()
 
 
+def _check_password(db: Session, password: str) -> None:
+    try:
+        validate_password_complexity(db, password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
 def create_user(db: Session, u_in: UserCreate):
     if u_in.username == MCP_SERVICE_USERNAME:
         raise HTTPException(status_code=400, detail="Username is reserved")
     if db.query(User).filter(User.username == u_in.username).first():
         raise HTTPException(status_code=400, detail="Username already exists")
-    validate_password_complexity(db, u_in.password)
+    _check_password(db, u_in.password)
     obj = User(
         username=u_in.username,
         hashed_password=get_password_hash(u_in.password),
@@ -60,7 +67,7 @@ def update_user(db: Session, uid: int, u_in: UserUpdate, current_user: User):
     if "password" in data:
         plain = data.pop("password")
         if plain:
-            validate_password_complexity(db, plain)
+            _check_password(db, plain)
             data["hashed_password"] = get_password_hash(plain)
             data["password_changed_at"] = datetime.now(UTC)
     if "role" in data and current_user.role != "admin":

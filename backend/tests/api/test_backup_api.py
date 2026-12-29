@@ -34,6 +34,19 @@ def test_export_endpoint_with_password_returns_encrypted(client, db):
     assert res.content[:7] == b"HPMENC1"
 
 
+def test_export_takes_the_password_in_the_body(client, db):
+    client.post("/api/v1/backends", json={"name": "enc-post-test", "protocol": "http"})
+    res = client.post("/api/v1/system/export", json={"password": "test-pass"})
+    assert res.status_code == 200
+    assert res.content[:7] == b"HPMENC1"
+
+    res = client.post("/api/v1/system/export", json={"include_secrets": False})
+    assert res.status_code == 200
+    manifest = json.loads(zipfile.ZipFile(io.BytesIO(res.content), "r").read("manifest.json"))
+    assert manifest["include_secrets"] is False
+    assert manifest["encrypted"] is False
+
+
 def test_export_endpoint_excludes_secrets(client, db):
     from app.models.models import User
 

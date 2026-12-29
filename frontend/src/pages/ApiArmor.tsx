@@ -81,7 +81,7 @@ export default function ApiArmor() {
       />
 
       {base?.fingerprinting === false && (
-        <Warning action={<Link to="/global-options" className="btn-secondary !px-3 !py-1.5 text-sm">{t('pages:apiArmor.toGlobalOptions')}</Link>}>{t('pages:apiArmor.noFingerprints')}</Warning>
+        <Warning action={<Link to="/global-options?tab=client" className="btn-secondary !px-3 !py-1.5 text-sm">{t('pages:apiArmor.toGlobalOptions')}</Link>}>{t('pages:apiArmor.noFingerprints')}</Warning>
       )}
       {gap && (
         <Warning action={tab !== 'settings' && <Button variant="secondary" size="sm" onClick={() => open('settings')}>{t('pages:apiArmor.openSettings')}</Button>}>

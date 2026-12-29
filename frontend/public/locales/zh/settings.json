@@ -1,29 +1,26 @@
 {
-  "title": "系统设置",
   "geoip": {
     "title": "MaxMind GeoIP",
-    "description": "许可证密钥用于每 24 小时下载一次 GeoLite2 国家、城市和 ASN 数据库。城市数据库支持在安全规则和访问日志中进行地区/邮编/时区/经纬度查询。GeoIP 查询使用 Angie 的 ngx_http_geoip2_module 和策略代理的原生 MMDB 读取器，支持热重载。",
+    "description": "配置 MaxMind 许可证密钥后，coreX 每 24 小时下载一次 GeoLite2 国家、城市和 ASN 数据库。安全规则和日志用它们判断访问者来自何处。",
     "licenseKey": "许可证密钥",
-    "licenseKeyPlaceholder": "pH3xK7mZq9Va2N_yB4wC8rLfS1uD6gJ_eR0vQnIz",
-    "saveLicenseKey": "保存许可证密钥",
     "downloadNow": "立即下载",
     "downloading": "下载中...",
-    "saved": "许可证密钥已保存。",
-    "saveFailed": "保存许可证密钥失败。",
-    "couldNotLoad": "无法加载设置",
-    "lastUpdated": "最后更新：",
-    "never": "从不",
+    "lastUpdated": "上次下载",
     "missing": "缺失",
-    "dbSuffix": "数据库",
-    "downloaded": "已下载 {{count}} 个数据库。",
+    "downloaded": "数据库已下载。",
     "downloadFailed": "下载失败：{{errors}}",
-    "downloadTriggerFailed": "触发下载失败。"
+    "licenseKeyHelp": "留空则停止下载。",
+    "saveFirst": "请先保存新密钥。",
+    "databases": {
+      "Country": "国家数据库",
+      "City": "城市数据库",
+      "ASN": "网络（ASN）数据库"
+    }
   },
   "snapshots": {
-    "title": "配置快照",
+    "title": "保留策略",
     "description": "保留的配置快照最大数量。较旧的快照会自动清理。",
-    "saved": "最大快照数已保存。",
-    "saveFailed": "保存最大快照数失败。"
+    "max": "保留的快照数量"
   },
   "session": {
     "title": "会话管理",
@@ -31,83 +28,81 @@
     "timeoutLabel": "会话超时（分钟）",
     "warningLabel": "警告倒计时（秒）",
     "timeoutRange": "5 — 1440 分钟",
-    "warningRange": "5 — 120 秒",
-    "timeoutInvalid": "会话超时必须在 5 到 1440 分钟之间。",
-    "warningInvalid": "警告倒计时必须在 5 到 120 秒之间。",
-    "save": "保存会话设置",
-    "saved": "会话设置已保存。",
-    "saveFailed": "保存会话设置失败。"
+    "warningRange": "5 — 120 秒"
   },
   "backup": {
-    "title": "系统备份与恢复",
-    "description": "导出完整的运行配置 — 包括所有数据库表、证书、coreX/policy-agent 配置、安全列表、WAF 规则集、GeoIP 数据库和配置快照历史 — 为可下载的归档文件。恢复会替换当前系统状态并重新加载 coreX。",
+    "title": "完整备份",
+    "description": "将整个系统打包为一个文件：设置、证书、安全列表、WAF 规则、GeoIP 数据库和快照。",
     "export": {
       "title": "导出",
-      "exportSecrets": "导出密钥（证书、DNS 凭据、MaxMind 密钥、用户账户）",
-      "exportMetrics": "导出指标与日志（coreX 指标、WAF 事件、审计日志）",
-      "passwordLabel": "归档密码（可选 — 使用 AES 加密）",
-      "passwordPlaceholder": "留空则不加密",
+      "exportSecrets": "包含机密信息",
+      "exportMetrics": "包含指标和日志",
+      "passwordLabel": "归档密码（可选）",
       "button": "导出系统",
       "exporting": "导出中...",
       "success": "导出文件已成功下载。",
-      "failed": "导出失败。"
+      "help": "下载本系统的归档文件。",
+      "exportSecretsHelp": "DNS 凭据、MaxMind 密钥、HA 密码、用户账户和配置快照。证书及其私钥始终包含在内。",
+      "exportMetricsHelp": "指标、WAF 事件和审计日志。它们可能使归档文件大得多。",
+      "passwordHelp": "使用 AES 加密归档文件。没有密码将无法恢复。"
     },
     "restore": {
       "title": "恢复",
       "fileLabel": "归档文件（.zip）",
-      "chooseFile": "选择文件",
       "passwordLabel": "归档密码（如有保护）",
       "passwordPlaceholder": "未加密则留空",
       "selectFile": "请选择一个归档文件。",
       "button": "恢复系统",
-      "restoring": "恢复中...",
       "complete": "恢复完成：{{tables}} 个表，{{files}} 个文件已恢复。{{applied}}",
       "configApplied": "配置已应用，coreX 已重新加载。",
       "configNotApplied": "配置未应用。",
-      "failed": "恢复失败。",
-      "confirmTitle": "确认系统恢复",
-      "confirmWarning": "这将使用归档内容替换<strong>所有</strong>当前配置、证书、WAF 规则和设置。此操作不可撤销。配置将被应用，coreX 将自动重新加载。",
-      "typeConfirm": "输入 RESTORE 以确认",
-      "confirmPlaceholder": "RESTORE",
-      "restoreNow": "立即恢复"
+      "confirmWarning": "这将用归档内容替换所有配置、证书、WAF 规则和设置，并应用配置。此操作无法撤销。",
+      "typeConfirm": "输入 {{word}} 以确认",
+      "restoreNow": "立即恢复",
+      "help": "用归档文件的内容替换本系统。"
     }
   },
   "ssllabs": {
-    "title": "SSL Labs Scan Retention",
-    "description": "Maximum number of completed SSL Labs scans to keep per host. Older completed scans are automatically deleted when a new scan finishes.",
-    "maxScansLabel": "Max Scans Per Host",
-    "maxScansRange": "1 — 100",
-    "invalid": "Max scans per host must be between 1 and 100.",
-    "save": "Save SSL Labs Settings",
-    "saved": "SSL Labs settings saved.",
-    "saveFailed": "Failed to save SSL Labs settings."
+    "title": "SSL Labs 扫描保留",
+    "description": "每个主机最多保留多少次已完成的 SSL Labs 扫描。新扫描完成后，较旧的扫描会自动删除。",
+    "maxScansLabel": "每个主机的最大扫描数",
+    "maxScansRange": "1 — 100"
   },
   "passwordPolicy": {
     "title": "密码策略",
     "description": "配置密码复杂性要求和轮换周期。密码过期的用户必须在下次登录时更改密码，然后才能访问系统。",
     "minLengthLabel": "最小长度",
     "minLengthRange": "8 — 128",
-    "requireUppercase": "需要大写字母",
-    "requireLowercase": "需要小写字母",
-    "requireDigit": "需要数字",
-    "requireSymbol": "需要符号",
     "rotationLabel": "轮换周期（月）",
-    "rotationRange": "0 — 24（0 = 禁用）",
     "rotationHint": "用户必须在此月数后更改密码。设置为 0 可禁用轮换。",
-    "invalidMinLength": "最小长度必须在 8 到 128 之间。",
-    "invalidRotation": "轮换周期必须在 0 到 24 个月之间。",
-    "save": "保存密码策略",
-    "saved": "密码策略已保存。",
-    "saveFailed": "保存密码策略失败。"
+    "mustContain": "密码必须包含",
+    "uppercase": "大写字母",
+    "lowercase": "小写字母",
+    "digit": "数字",
+    "symbol": "符号"
   },
   "terraform": {
     "title": "导出 Terraform",
     "description": "将所有 coreX 配置导出为结构化的、基于模块的 Terraform 项目 — 作为从当前环境构建生产 Terraform 配置的起点。",
     "includeSecrets": "包含密钥（密码、密钥、证书）",
     "includeSecretsHint": "未勾选时，密钥将导出为变量占位符，供您稍后填写。",
+    "includeCerts": "包含证书",
+    "includeCertsHint": "直接内嵌实际的证书/密钥 PEM 文件。不勾选时生成占位用的虚拟证书。",
+    "includeUsersIdentities": "包含用户和身份",
+    "includeUsersIdentitiesHint": "直接内嵌用户密码和 MCP 身份密钥。其他机密信息变为变量占位符。",
+    "includeSystemSecrets": "包含系统机密",
+    "includeSystemSecretsHint": "直接内嵌 MaxMind 密钥、CAPTCHA 密钥、DNS 凭据、MCP 服务器认证密钥和 HA 密码。其他机密信息变为变量占位符。",
     "button": "导出 Terraform",
     "exporting": "生成中...",
     "success": "Terraform 配置下载成功。",
-    "failed": "导出失败。"
+    "secrets": "机密信息",
+    "secretsHelp": "未包含的内容会变为变量或占位符，需要你自行填写。"
+  },
+  "services": {
+    "description": "coreX 用于查询和测试的互联网服务。"
+  },
+  "signIn": {
+    "title": "登录规则",
+    "description": "这些规则适用于所有用户。"
   }
 }
