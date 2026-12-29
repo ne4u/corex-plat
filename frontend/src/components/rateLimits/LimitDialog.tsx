@@ -72,6 +72,7 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
   const showsRefused = counts === 'requests' && !(stops && lasts)
   const total = Number(limit) + Number(burst)
   const startsLate = action === 'allow' && numbered && total > 0
+  const dropped = lasts > 0 && dropsInKernel(action, key, xdp, data.listeners.find((one) => one.id === listener)?.bind_port)
   const keyIssue = keyProblem(key, data)
   const number = (n: number) => n.toLocaleString(i18n.language)
 
@@ -233,7 +234,7 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
             </select>
           </Field>
           <p id={`${id}-effect`} className="mt-1 text-xs text-muted-foreground">
-            {t(`pages:rateLimits.effects.${startsLate ? 'allowOver' : action}`)}
+            {t(`pages:rateLimits.effects.${startsLate ? 'allowOver' : dropped && action === 'tarpit' ? 'tarpitDropped' : action}`)}
             {startsLate && !Number(burst) && ` ${t('pages:rateLimits.effects.allowZero')}`}
             {action === 'challenge' && <> {t('pages:securityRules.challengeNote')} <Link to="/captcha" className={LINK}>{t('pages:securityRules.captchaPage')}</Link></>}
           </p>
@@ -249,7 +250,7 @@ export default function LimitDialog({ data, xdp, limit: row, isNew, onSave, onCl
                 <input id={`${id}-status`} type="number" className="input" min={200} max={599} placeholder={String(defaultStatus(counts))} value={status} onChange={(e) => setStatus(e.target.value)} />
               </Field>
             )}
-            {action === 'block' && lasts > 0 && dropsInKernel(key, xdp) && (
+            {dropped && action === 'block' && (
               <p className="text-xs text-muted-foreground sm:col-span-2">{t('pages:rateLimits.modal.xdp')}</p>
             )}
           </div>

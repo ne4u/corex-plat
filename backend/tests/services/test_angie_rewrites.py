@@ -267,6 +267,45 @@ def _file(listener, rule, page):
     return (angie._errorfiles_dir(listener) / "_cx_ep" / f"r{rule.id}_{page.code}-{page.id}.html").read_text()
 
 
+def test_a_page_knows_the_request_of_the_visitor(db):
+    """Angie goes to the page with a GET and without the query: a page said
+    "GET /_cx_ep/web/503-1.html" to somebody who had sent a form."""
+    listener = _listener(db)
+    page = _page(db, "{{method}} {{path}} {{query}}")
+    cfg = angie.generate_config(db)
+    text = (angie._errorfiles_dir(listener) / "_cx_ep" / f"{page.code}-{page.id}.html").read_text()
+    names = ["cx_page_method", "cx_page_path", "cx_page_query"]
+    assert re.findall(r'var="(\w+)"', text) == names
+    for name in names:
+        assert len(re.findall(rf"map \$request\w* \${name} {{", cfg)) == 1
+
+
+def test_a_listener_shows_its_own_page_and_then_the_newest(db):
+    """Like the policy agent. Angie took the oldest one, so a blocked request
+    and one without a working backend got different pages for the same status."""
+    listener = _listener(db)
+    _page(db, listener_ids=[listener.id])
+    own = _page(db, listener_ids=[listener.id])
+    _page(db)
+    _page(db, code=502)
+    newest = _page(db, code=502)
+    lines = [line for line in angie._emit_error_pages(listener, db, angie._GenCtx(db)) if line.startswith("error_page")]
+    assert lines == [
+        f"error_page  {page.code}  {angie._ep_uri(listener, page)};" for page in (own, newest)
+    ]
+
+
+@pytest.mark.parametrize("code", [200, 499])
+def test_a_page_with_a_status_that_is_no_error_is_only_shown_by_rules(db, code):
+    """Angie rejects `error_page 200`, and with it everything else."""
+    listener = _listener(db)
+    page = _page(db, code=code)
+    rule = _page_rule(db, listener, page, "/hello")
+    cfg = angie.generate_config(db)
+    assert f"error_page  {code}" not in cfg
+    assert f"error_page  418  ={code}  {angie._ep_uri(listener, page, f'r{rule.id}_')};" in cfg
+
+
 def test_each_rule_shows_its_own_page(db):
     """`error_page 503` was for the whole server: the second rule showed the
     page of the first, or the one of the listener, and so did all other 503s."""

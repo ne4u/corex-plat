@@ -76,10 +76,36 @@ restart.
 | Source | Kernel map | Notes |
 | --- | --- | --- |
 | policy-agent IP bans, JA4T bans | `ban_*`, `ja4t` | TTL clamped to *Max entry TTL* |
-| Rate-limit trips with a `block` action | `ban_*` (edge-only) | Only src-IP keyed limits; header-keyed trips are never mirrored |
+| Rate-limit trips with a `block` or `tarpit` action | `ban_*` (edge-only) | Only src-IP keyed limits with a block duration; header-keyed trips are never mirrored. See [Rate limits](#rate-limits) |
 | Network lists (CIDR) | `cidr_*` | Prefixes shorter than /8 (v4) or /16 (v6) are skipped |
-| CrowdSec decisions of type `ban` | `cidr_*` | Only with *Drop addresses that CrowdSec bans*; see below |
+| CrowdSec decisions of type `ban` | `cidr_*` | Only with *Drop addresses that CrowdSec bans*; see [CrowdSec](#crowdsec) |
 | JA4T lists | `ja4t` | Monitor-flagged unless JA4T mode is *enforce* |
+
+### Rate limits
+
+With *Mirror rate-limit blocks* on, a client that a rate limit blocks for some
+time is dropped here until that block ends:
+
+- `block` still answers the requests that were on their way, with its status.
+- `tarpit` (*Delay and block*) leaves the client to the kernel: no request is
+  held for 5 seconds any more, and none is answered. Those that were on their way
+  see their connection closed (status 444 in the request log); with HTTP/2 and
+  HTTP/3, their stream is reset.
+
+`tarpit` goes on to hold and answer requests where the kernel does not drop them:
+while the IP / CIDR mode is not *enforce* or the maps are out of reach, on ports
+that are not guarded, for addresses that are never dropped, for limits that count
+by anything but the source IP, and for limits without a block duration.
+
+`policy-agent` goes by the port that Angie listens on, the kernel by the one that
+the client connects to. If the host publishes a listener under another number
+(such as `8444:443`), guard both. With only the listener's port guarded, clients
+over a `tarpit` limit get no answer there, but are not dropped either.
+
+An agent that meets a client which another agent blocked with `tarpit` puts the
+block into the kernel of its own node, too.
+
+### CrowdSec
 
 CrowdSec bans are off by default. Turn them on under **CrowdSec → Overview** or
 **System → Host Defense**; both change the same setting. They follow the IP /
@@ -172,7 +198,8 @@ again.
   `docker-swarm.xdp.yml`).
 - JA4T fingerprints collide across stacks: keep new entries in monitor first.
 - Rate-limit ban mirroring is per node; only agent bans and JA4T entries are
-  shared across an HA pair via Valkey.
+  shared across an HA pair via Valkey. With `tarpit`, the other node follows with
+  the next request of that client.
 - Sampled-drop ring buffer draining only runs when `XDP_GUARD_SAMPLE_RATE > 0`.
 
 ## Tests

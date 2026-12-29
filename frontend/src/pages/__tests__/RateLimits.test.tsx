@@ -47,7 +47,7 @@ interface Options { limits?: object[]; fails?: () => void; asn?: boolean; logins
 function setup({ limits = LIMITS, fails, asn = true, logins = [{ id: 1, enabled: true }], xdp }: Options = {}) {
   api.rateLimits.list.mockResolvedValue({ data: limits })
   api.rateLimits.validate.mockResolvedValue({ data: { ok: true, error: null } })
-  api.listeners.list.mockResolvedValue({ data: [{ id: 7, name: 'web', mode: 'http' }, { id: 8, name: 'shop', mode: 'http' }, { id: 9, name: 'db', mode: 'tcp' }] })
+  api.listeners.list.mockResolvedValue({ data: [{ id: 7, name: 'web', mode: 'http', bind_port: 443 }, { id: 8, name: 'shop', mode: 'http', bind_port: 8443 }, { id: 9, name: 'db', mode: 'tcp' }] })
   api.settings.getGeoipStatus.mockResolvedValue({ data: { databases: [{ name: 'ASN', exists: asn }] } })
   api.businessLogic.logins.mockResolvedValue({ data: logins })
   if (xdp) api.xdpGuard.status.mockResolvedValue({ data: xdp })
@@ -402,7 +402,7 @@ describe('RateLimits dialog', () => {
   })
 
   const XDP = {
-    settings: { enabled: true, mode: 'enforce', ja4t_mode: 'monitor', mirror_crowdsec: false, mirror_rate_bans: true },
+    settings: { enabled: true, mode: 'enforce', ja4t_mode: 'monitor', mirror_crowdsec: false, mirror_rate_bans: true, ports: [80, 443] },
     realip_active: false, agent: null, preflight: { ready: true },
   }
   it.each([
@@ -417,6 +417,30 @@ describe('RateLimits dialog', () => {
     // Only a block for some time gets there.
     set('Keep blocking for', '')
     expect(dialog().queryByText(/^XDP takes over this block/)).not.toBeInTheDocument()
+  })
+
+  it('says that nobody gets an answer when XDP drops who has to wait otherwise', async () => {
+    await add({ xdp: { ...XDP, settings: { ...XDP.settings, ja4t_mode: 'enforce' } } })
+    const waits = () => !!dialog().queryByText(/^Requests over the limit have to wait 5 seconds/)
+    const dropped = () => !!dialog().queryByText(/^Host Defense takes over: the client gets no answer/)
+    await choose('When there are more', 'tarpit')
+    await waitFor(() => expect([dropped(), waits()]).toEqual([true, false]))
+    expect(dialog().queryByText(/^XDP takes over this block/)).not.toBeInTheDocument()
+    await choose('Count separately by', 'ja4t')
+    expect([dropped(), waits()]).toEqual([false, true])
+    await choose('Count separately by', 'src')
+    for (const [listener, drops] of [['web', true], ['shop', false], ['All listeners', true]] as const) {
+      await choose('Listener', listener)
+      expect([listener, dropped(), waits()]).toEqual([listener, drops, !drops])
+    }
+    set('Keep blocking for', '')
+    expect([dropped(), waits()]).toEqual([false, true])
+  })
+
+  it('says that a block gets to the guarded ports, also from a listener on another one', async () => {
+    await add({ xdp: XDP })
+    await choose('Listener', 'shop')
+    await waitFor(() => expect(dialog().getByText(/^XDP takes over this block.* to the guarded ports/)).toBeInTheDocument())
   })
 })
 

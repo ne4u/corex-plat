@@ -98,7 +98,8 @@ These do hold up the request that needs them:
   server for their answer.
 - The `tarpit` action, on purpose. At most 1,024 requests are held at a time,
   as each takes up a stream of its engine connection; the rest are denied at
-  once.
+  once. Nothing is held if XDP drops the client (see
+  [xdp-guard](../xdp-guard/README.md#rate-limits)).
 
 Code on this path must not take a lock that is held over I/O, and must not
 touch a `DashMap` while it still holds a reference into the same map: that

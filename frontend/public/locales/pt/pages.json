@@ -722,10 +722,7 @@
     "title": "Páginas de Resposta Personalizadas",
     "addPage": "Adicionar Página de Resposta",
     "tableHeaders": {
-      "code": "Código",
-      "contentType": "Content-Type",
-      "listeners": "Listeners",
-      "usedBy": "Usada por"
+      "listeners": "Listeners"
     },
     "modal": {
       "editTitle": "Editar Página de Resposta",
@@ -733,14 +730,15 @@
       "code": "Código de Status HTTP",
       "contentType": "Content-Type",
       "bodyPlaceholder": "<html><body><h1>Acesso Negado</h1></body></html>",
-      "codeHelp": "A página é exibida para respostas com este código.",
+      "codeHelp": "Por exemplo, para solicitações bloqueadas (403), limites excedidos (429) ou servidores inacessíveis (502–504). As páginas de erro da sua aplicação não mudam.",
       "codeInvalid": "Informe um código de status de 200 a 599.",
       "contentTypeMissing": "Informe um tipo de conteúdo.",
       "listenersMissing": "Escolha pelo menos um listener.",
       "contentMissing": "Informe o conteúdo.",
-      "listenersHelp": "Se várias páginas tiverem o mesmo código, o listener mostra a mais antiga.",
+      "listenersHelp": "Uma página para determinados listeners tem prioridade sobre uma para todos. Se houver várias, é mostrada a mais recente.",
       "noListeners": "Nenhum listener ainda.",
-      "content": "Conteúdo"
+      "content": "Conteúdo",
+      "otherCode": "Outro código"
     },
     "confirmDelete": "Excluir a página de resposta {{name}}?",
     "noPages": "Nenhuma página de resposta personalizada ainda.",
@@ -774,8 +772,17 @@
     },
     "description": "O que os visitantes veem quando uma requisição é bloqueada ou falha, em vez da página padrão do proxy.",
     "stillUsed": "Ainda usada por: {{names}}. Escolha outra página lá primeiro.",
-    "replaced": "Nunca exibida: {{name}} é mais antiga e abrange os mesmos listeners.",
-    "previewNote": "Exibida com valores de exemplo."
+    "replaced": "Nunca é mostrada. Os visitantes veem “{{name}}” em vez dela.",
+    "previewNote": "Exibida com valores de exemplo.",
+    "shown": {
+      "all": "Mostrada em todos os listeners",
+      "allExcept": "Mostrada em todos os listeners exceto {{names}}",
+      "on": "Mostrada em {{names}}",
+      "onlyRules": "Mostrada apenas por regras"
+    },
+    "usedByRules": "Usada pelas regras: {{names}}",
+    "onlyRefused": "Só para solicitações que uma regra ou um limite recusa com este status.",
+    "replacedOn": "Não é mostrada em {{listeners}}. Aí, os visitantes veem “{{name}}”."
   },
   "globalOptions": {
     "title": "Opções Globais",
@@ -2234,30 +2241,32 @@
     "addCipherSuite": "Adicionar Conjunto de Criptografia",
     "tableHeaders": {
       "name": "Nome",
-      "baseline": "Linha de Base",
-      "minTls": "TLS Mínimo",
-      "quantumSafe": "Seguro Quântico",
-      "usedBy": "Usado por"
+      "usedBy": "Usado por",
+      "security": "Segurança",
+      "versions": "Versões do TLS"
     },
     "modal": {
       "editTitle": "Editar Conjunto de Criptografia",
       "addTitle": "Adicionar Conjunto de Criptografia",
       "name": "Nome",
-      "baseline": "Linha de Base",
-      "minTls": "TLS Mínimo",
-      "ciphers": "Criptografias",
+      "baseline": "Cifras para TLS 1.2 e anteriores",
+      "minTls": "Versão mais antiga do TLS",
+      "ciphers": "Como texto (ssl_ciphers)",
       "ciphersHint": "Entradas de cipher-list OpenSSL separadas por dois-pontos para TLS ≤ 1.2. Suites TLS 1.3 e nomes IANA/GnuTLS TLS_* não são configuráveis nesta compilação e são rejeitados.",
       "ciphersInvalid": "Use a sintaxe de cipher-list OpenSSL para TLS 1.2 ou inferior, separada por dois-pontos. Nomes TLS_*/IANA/GnuTLS, espaços, entradas vazias, aspas, ponto e vírgula e chaves não são aceitos.",
       "quantumSafe": "Seguro Quântico",
       "nameMissing": "Informe um nome.",
       "oldTls": "TLS 1.0 e 1.1 são obsoletos e inseguros. Só dispositivos muito antigos precisam deles.",
       "minTlsHelp": "Clientes que só suportam versões anteriores não conseguem se conectar.",
-      "quantumSafeHelp": "Protege o tráfego gravado contra futuros computadores quânticos. Clientes sem suporte usam a troca de chaves usual."
+      "quantumSafeHelp": "Protege o tráfego gravado contra futuros computadores quânticos. Clientes sem suporte usam a troca de chaves usual.",
+      "ciphersMissing": "Escolha pelo menos uma cifra que o proxy suporte.",
+      "onlyTls13": "O TLS 1.3 tem as suas próprias cifras seguras, por isso não há nada a escolher.",
+      "expressionNote": "A lista contém uma expressão, por isso só pode ser alterada como texto.",
+      "certificateNote": "Escolha cifras de acordo com o tipo dos seus certificados: nomes com ECDSA são para certificados ECDSA, todos os outros para RSA."
     },
     "description": "A criptografia que um listener oferece. Você escolhe o conjunto nas configurações do listener.",
     "confirmDelete": "Excluir o conjunto de criptografia “{{name}}”?",
     "confirmDeleteUsed": "Excluir o conjunto de criptografia “{{name}}”? Estes listeners passarão a usar as cifras padrão: {{listeners}}",
-    "empty": "Nenhum conjunto de criptografia ainda. Os listeners usam as cifras padrão.",
     "unused": "Não usado",
     "baselines": {
       "modern": {
@@ -2279,6 +2288,47 @@
       "custom": {
         "label": "Personalizado",
         "help": "Sua própria lista."
+      }
+    },
+    "quantumSafe": "Pós-quântico",
+    "default": {
+      "name": "Padrão",
+      "help": "Para listeners sem um conjunto próprio"
+    },
+    "showCiphers": "Cifras: {{count}}",
+    "showExpression": "Cifras: expressão própria",
+    "ignored": "Ignoradas, porque o proxy não as suporta:",
+    "tls13Note": "Aplicam-se ao TLS 1.2 e anteriores. O TLS 1.3 tem as suas próprias cifras seguras.",
+    "rating": {
+      "strong": "Forte",
+      "older": "Parcialmente desatualizado",
+      "weak": "Inseguro",
+      "unknown": "Sem avaliação"
+    },
+    "problems": {
+      "oldTls": "Permite versões do TLS anteriores à 1.2",
+      "broken": "Cifras inseguras: {{count}}",
+      "noForwardSecrecy": "Cifras sem forward secrecy: {{count}}",
+      "cbc": "Cifras com o modo CBC, mais antigo: {{count}}",
+      "expression": "O proxy decide quais cifras a expressão representa.",
+      "nothingSupported": "O proxy não suporta nenhuma destas cifras."
+    },
+    "groups": {
+      "recommended": {
+        "label": "Recomendadas",
+        "help": "Seguras e suportadas por todos os clientes atuais."
+      },
+      "cbc": {
+        "label": "Modo mais antigo (CBC)",
+        "help": "Apenas para clientes que não suportam as recomendadas."
+      },
+      "noForwardSecrecy": {
+        "label": "Sem forward secrecy",
+        "help": "Quem obtiver a chave privada também poderá decifrar o tráfego gravado anteriormente."
+      },
+      "broken": {
+        "label": "Inseguras",
+        "help": "Apenas para dispositivos muito antigos."
       }
     }
   },
@@ -2409,6 +2459,7 @@
       "block": "As solicitações acima do limite são recusadas e nunca chegam à aplicação.",
       "challenge": "Visitantes acima do limite precisam passar por um desafio. Depois disso, este limite os deixa passar, e as verificações seguintes continuam valendo.",
       "tarpit": "As solicitações acima do limite esperam 5 segundos e depois são recusadas. Isso freia clientes que aguardam cada resposta.",
+      "tarpitDropped": "O Host Defense assume: o cliente não recebe resposta. Até o bloqueio terminar, o servidor descarta tudo o que ele envia às portas protegidas. Em outras portas, e de endereços que nunca são descartados, as solicitações esperam 5 segundos e depois são recusadas.",
       "log": "Nada é interrompido. Cada solicitação acima do limite adiciona um evento aos logs.",
       "allow": "Estas solicitações ignoram os limites abaixo, exceto os que contam detecções do WAF. O WAF ainda as verifica.",
       "allowOver": "Somente solicitações acima do limite ignoram os limites abaixo.",
@@ -2498,7 +2549,7 @@
       "challengeFor": "Continuar perguntando por",
       "whileOverHint": "Vazio: somente enquanto estiver acima do limite.",
       "status": "Código de status para visitantes",
-      "xdp": "O XDP assume este bloqueio: até ele terminar, o servidor descarta tudo o que vem deste cliente, em todos os listeners.",
+      "xdp": "O XDP assume este bloqueio: até ele terminar, o servidor descarta tudo o que este cliente envia às portas protegidas, seja qual for o listener.",
       "allListeners": "Todos os listeners",
       "burst": "Folga para picos curtos",
       "burstHints": {
@@ -4593,7 +4644,7 @@
         "ja4tMode": "Como o XDP trata fingerprints TCP JA4T vindos de banimentos, limites de taxa e listas JA4 selecionadas. O JA4T funciona só no Linux e fica vazio atrás de um proxy L4. Comece em Monitorar: um valor JA4T descreve uma pilha TCP, não um programa específico.",
         "maxTtl": "Tempo máximo que um banimento ou entrada de lista espelhada fica nos mapas do kernel. O intervalo permitido é de 60 segundos a 7 dias.",
         "sampleRate": "Registra 1 a cada N pacotes descartados. 0 desliga o log amostrado. O máximo é 100000.",
-        "mirrorRate": "Quando um limite de taxa é atingido, instala também no XDP um banimento correspondente de IP ou JA4T, para que os pacotes seguintes sejam descartados antes de chegar ao Angie.",
+        "mirrorRate": "Quando um limite de taxa é atingido, instala também no XDP um banimento correspondente de IP ou JA4T, para que os pacotes seguintes sejam descartados antes de chegar ao Angie. Com “Atrasar e bloquear”, os clientes contados por IP de origem deixam de receber qualquer resposta.",
         "cidrLists": "Listas de rede cujas entradas de IP e CIDR são enviadas aos mapas de bloqueio do kernel. Linhas amplas demais ou arriscadas de descartar na borda são ignoradas.",
         "allowCidrs": "O XDP sempre deixa passar pacotes destas redes, mesmo que estejam banidas ou em uma lista de bloqueio. O policy-agent ainda verifica as requisições delas. Elas se somam às faixas privadas e a XDP_GUARD_ALLOW_CIDRS, que o próprio xdp-guard libera.",
         "ja4tLists": "Listas JA4 que contêm fingerprints JA4T. Esses valores de TCP SYN são enviados aos mapas de bloqueio do kernel. Crie a lista em Listas de Segurança e adicione entradas JA4T.",

@@ -4,6 +4,7 @@ export interface Named {
 }
 
 export interface ArmorListener extends Named {
+  bind_port?: number
   mode?: string | null
   protocol?: string | null
   options?: Record<string, unknown> | null

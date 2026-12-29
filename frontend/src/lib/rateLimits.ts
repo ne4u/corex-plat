@@ -133,9 +133,13 @@ export function problemsOf(r: RateLimit, data: Pick<LimitsData, 'noAsn' | 'noLog
   ].filter((problem): problem is string => !!problem)
 }
 
-/** Whether the kernel drops all that comes from who a limit by this key blocks (mirror_rate_ban in policy-agent/src/agent.rs). */
-export function dropsInKernel(key: string, xdp: XdpState | null): boolean {
+/** Whether the kernel drops what comes to the guarded ports from who a limit by this key blocks (mirror_rate_ban and
+ * drop_in_kernel in policy-agent/src/agent.rs). The port is that of the only listener the limit is for. */
+export function dropsInKernel(action: string, key: string, xdp: XdpState | null, port?: number): boolean {
+  if (!['block', 'tarpit'].includes(action)) return false
   if (!xdp?.settings.enabled || !xdp.settings.mirror_rate_bans || !xdp.preflight.ready) return false
-  if (key === 'ja4t') return xdp.settings.ja4t_mode === 'enforce'
+  // Who comes to another port still has to wait there. A block is the same everywhere.
+  if (action === 'tarpit' && port && xdp.settings.ports?.includes(port) === false) return false
+  if (key === 'ja4t') return action === 'block' && xdp.settings.ja4t_mode === 'enforce'
   return key === 'src' && xdp.settings.mode === 'enforce' && !xdpProblem(xdp)
 }

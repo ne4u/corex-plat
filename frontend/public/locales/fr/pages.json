@@ -722,10 +722,7 @@
     "title": "Pages de réponse personnalisées",
     "addPage": "Ajouter une page de réponse",
     "tableHeaders": {
-      "code": "Code",
-      "contentType": "Content-Type",
-      "listeners": "Listeners",
-      "usedBy": "Utilisé par"
+      "listeners": "Listeners"
     },
     "modal": {
       "editTitle": "Modifier la page de réponse",
@@ -733,14 +730,15 @@
       "code": "Code de statut HTTP",
       "contentType": "Content-Type",
       "bodyPlaceholder": "<html><body><h1>Accès refusé</h1></body></html>",
-      "codeHelp": "La page est affichée pour les réponses avec ce code.",
+      "codeHelp": "Par exemple pour les requêtes bloquées (403), les limites dépassées (429) ou les serveurs injoignables (502–504). Les pages d’erreur de votre application ne changent pas.",
       "codeInvalid": "Saisissez un code de statut entre 200 et 599.",
       "contentTypeMissing": "Saisissez un type de contenu.",
       "listenersMissing": "Choisissez au moins un listener.",
       "contentMissing": "Saisissez le contenu.",
-      "listenersHelp": "Si plusieurs pages ont le même code, un listener affiche la plus ancienne.",
+      "listenersHelp": "Une page pour certains listeners est prioritaire sur une page pour tous. S’il y en a plusieurs, la plus récente est affichée.",
       "noListeners": "Aucun listener pour le moment.",
-      "content": "Contenu"
+      "content": "Contenu",
+      "otherCode": "Autre code"
     },
     "confirmDelete": "Supprimer la page de réponse {{name}} ?",
     "noPages": "Aucune page de réponse personnalisée pour le moment.",
@@ -774,8 +772,17 @@
     },
     "description": "Ce que voient les visiteurs lorsqu'une requête est bloquée ou échoue, à la place de la page par défaut du proxy.",
     "stillUsed": "Encore utilisée par : {{names}}. Choisissez d'abord une autre page à cet endroit.",
-    "replaced": "Jamais affichée : {{name}} est plus ancienne et couvre les mêmes listeners.",
-    "previewNote": "Affichée avec des valeurs d'exemple."
+    "replaced": "Jamais affichée. Les visiteurs voient « {{name}} » à la place.",
+    "previewNote": "Affichée avec des valeurs d'exemple.",
+    "shown": {
+      "all": "Affichée sur tous les listeners",
+      "allExcept": "Affichée sur tous les listeners sauf {{names}}",
+      "on": "Affichée sur {{names}}",
+      "onlyRules": "Affichée uniquement par des règles"
+    },
+    "usedByRules": "Utilisée par les règles : {{names}}",
+    "onlyRefused": "Uniquement pour les requêtes qu'une règle ou une limite refuse avec ce statut.",
+    "replacedOn": "Non affichée sur {{listeners}}. Les visiteurs y voient « {{name}} »."
   },
   "globalOptions": {
     "title": "Options globales",
@@ -2234,30 +2241,32 @@
     "addCipherSuite": "Ajouter une suite de chiffrement",
     "tableHeaders": {
       "name": "Nom",
-      "baseline": "Référence",
-      "minTls": "TLS minimum",
-      "quantumSafe": "Sécurisé quantique",
-      "usedBy": "Utilisé par"
+      "usedBy": "Utilisé par",
+      "security": "Sécurité",
+      "versions": "Versions de TLS"
     },
     "modal": {
       "editTitle": "Modifier la suite de chiffrement",
       "addTitle": "Ajouter une suite de chiffrement",
       "name": "Nom",
-      "baseline": "Référence",
-      "minTls": "TLS minimum",
-      "ciphers": "Chiffrements",
+      "baseline": "Chiffrements pour TLS 1.2 et versions antérieures",
+      "minTls": "Version de TLS la plus ancienne",
+      "ciphers": "Sous forme de texte (ssl_ciphers)",
       "ciphersHint": "Entrées de cipher-list OpenSSL séparées par deux-points pour TLS ≤ 1.2. Les suites TLS 1.3 et les noms IANA/GnuTLS TLS_* ne sont pas configurables sur ce build et sont rejetés.",
       "ciphersInvalid": "Utilisez la syntaxe OpenSSL de cipher-list TLS 1.2 ou inférieure, séparée par deux-points. Les noms TLS_*/IANA/GnuTLS, espaces, entrées vides, guillemets, points-virgules et accolades ne sont pas acceptés.",
       "quantumSafe": "Sécurisé quantique",
       "nameMissing": "Saisissez un nom.",
       "oldTls": "TLS 1.0 et 1.1 sont obsolètes et non sécurisés. Seuls de très vieux appareils en ont besoin.",
       "minTlsHelp": "Les clients qui ne prennent en charge que des versions plus anciennes ne peuvent pas se connecter.",
-      "quantumSafeHelp": "Protège le trafic enregistré contre les futurs ordinateurs quantiques. Les clients qui ne le prennent pas en charge utilisent l'échange de clés habituel."
+      "quantumSafeHelp": "Protège le trafic enregistré contre les futurs ordinateurs quantiques. Les clients qui ne le prennent pas en charge utilisent l'échange de clés habituel.",
+      "ciphersMissing": "Choisissez au moins un chiffrement pris en charge par le proxy.",
+      "onlyTls13": "TLS 1.3 a ses propres chiffrements sûrs, il n’y a donc rien à choisir.",
+      "expressionNote": "La liste contient une expression et ne peut donc être modifiée que sous forme de texte.",
+      "certificateNote": "Choisissez les chiffrements selon le type de vos certificats : les noms avec ECDSA sont pour les certificats ECDSA, tous les autres pour RSA."
     },
     "description": "Le chiffrement proposé par un listener. Vous choisissez une suite dans les paramètres du listener.",
     "confirmDelete": "Supprimer la suite de chiffrement « {{name}} » ?",
     "confirmDeleteUsed": "Supprimer la suite de chiffrement « {{name}} » ? Ces listeners utiliseront à la place les chiffrements par défaut : {{listeners}}",
-    "empty": "Aucune suite de chiffrement pour le moment. Les listeners utilisent les chiffrements par défaut.",
     "unused": "Non utilisée",
     "baselines": {
       "modern": {
@@ -2279,6 +2288,47 @@
       "custom": {
         "label": "Personnalisée",
         "help": "Votre propre liste."
+      }
+    },
+    "quantumSafe": "Post-quantique",
+    "default": {
+      "name": "Par défaut",
+      "help": "Pour les listeners sans suite propre"
+    },
+    "showCiphers": "Chiffrements : {{count}}",
+    "showExpression": "Chiffrements : expression personnalisée",
+    "ignored": "Ignorés, car le proxy ne les prend pas en charge :",
+    "tls13Note": "Ils concernent TLS 1.2 et les versions antérieures. TLS 1.3 a ses propres chiffrements sûrs.",
+    "rating": {
+      "strong": "Fort",
+      "older": "Partiellement obsolète",
+      "weak": "Non sécurisé",
+      "unknown": "Non évalué"
+    },
+    "problems": {
+      "oldTls": "Autorise des versions de TLS antérieures à 1.2",
+      "broken": "Chiffrements non sécurisés : {{count}}",
+      "noForwardSecrecy": "Chiffrements sans confidentialité persistante : {{count}}",
+      "cbc": "Chiffrements avec l’ancien mode CBC : {{count}}",
+      "expression": "Le proxy décide quels chiffrements l’expression désigne.",
+      "nothingSupported": "Le proxy ne prend en charge aucun de ces chiffrements."
+    },
+    "groups": {
+      "recommended": {
+        "label": "Recommandés",
+        "help": "Sûrs et pris en charge par tous les clients actuels."
+      },
+      "cbc": {
+        "label": "Ancien mode (CBC)",
+        "help": "Uniquement pour les clients qui ne prennent pas en charge les chiffrements recommandés."
+      },
+      "noForwardSecrecy": {
+        "label": "Sans confidentialité persistante",
+        "help": "Quiconque obtient la clé privée peut aussi déchiffrer le trafic enregistré auparavant."
+      },
+      "broken": {
+        "label": "Non sécurisés",
+        "help": "Uniquement pour les très anciens appareils."
       }
     }
   },
@@ -2409,6 +2459,7 @@
       "block": "Les requêtes au-delà de la limite sont refusées et n'atteignent jamais l'application.",
       "challenge": "Les visiteurs au-delà de la limite doivent réussir un défi. Ensuite, cette limite les laisse passer et les contrôles suivants s'appliquent toujours.",
       "tarpit": "Les requêtes au-delà de la limite attendent 5 secondes, puis sont refusées. Cela ralentit les clients qui attendent chaque réponse.",
+      "tarpitDropped": "Host Defense prend le relais : le client ne reçoit aucune réponse. Jusqu'à la fin du blocage, le serveur rejette tout ce qu'il envoie aux ports protégés. Sur les autres ports, et depuis les adresses qui ne sont jamais rejetées, les requêtes attendent 5 secondes, puis sont refusées.",
       "log": "Rien n'est arrêté. Chaque requête au-delà de la limite ajoute un événement aux journaux.",
       "allow": "Ces requêtes ignorent les limites en dessous, sauf celles qui comptent les détections du WAF. Le WAF les contrôle toujours.",
       "allowOver": "Seules les requêtes au-delà de la limite ignorent celles en dessous.",
@@ -2498,7 +2549,7 @@
       "challengeFor": "Continuer à demander pendant",
       "whileOverHint": "Vide : seulement tant que la limite est dépassée.",
       "status": "Code de statut pour les visiteurs",
-      "xdp": "XDP prend ce blocage en charge : jusqu'à sa fin, le serveur rejette tout ce qui vient de ce client, sur tous les listeners.",
+      "xdp": "XDP prend ce blocage en charge : jusqu'à sa fin, le serveur rejette tout ce que ce client envoie aux ports protégés, quel que soit le listener.",
       "allListeners": "Tous les listeners",
       "burst": "Marge pour les pics brefs",
       "burstHints": {
@@ -4593,7 +4644,7 @@
         "ja4tMode": "Comment XDP traite les empreintes TCP JA4T issues des bannissements, des limites de débit et des listes JA4 sélectionnées. JA4T n'existe que sous Linux et est vide derrière un proxy L4. Commencez par Surveiller : une valeur JA4T décrit une pile TCP, pas un programme précis.",
         "maxTtl": "Durée maximale pendant laquelle un bannissement ou une entrée de liste répliqués restent dans les maps du noyau. Plage autorisée : de 60 secondes à 7 jours.",
         "sampleRate": "Journalise 1 paquet rejeté sur N. 0 désactive cette journalisation par échantillon. Le maximum est 100000.",
-        "mirrorRate": "Lorsqu'une limite de débit se déclenche, installer aussi un bannissement IP ou JA4T correspondant dans XDP pour que les paquets suivants soient rejetés avant d'atteindre Angie.",
+        "mirrorRate": "Lorsqu'une limite de débit se déclenche, installer aussi un bannissement IP ou JA4T correspondant dans XDP pour que les paquets suivants soient rejetés avant d'atteindre Angie. Avec « Retarder et bloquer », les clients comptés par IP source ne reçoivent alors plus aucune réponse.",
         "cidrLists": "Listes de réseaux dont les entrées IP et CIDR sont envoyées dans les maps de blocage du noyau. Les lignes trop larges ou qu'il serait risqué de rejeter en bordure sont ignorées.",
         "allowCidrs": "XDP laisse toujours passer les paquets de ces réseaux, même s'ils sont bannis ou figurent sur une liste de blocage. policy-agent contrôle toujours leurs requêtes. Ils s'ajoutent aux plages privées et à XDP_GUARD_ALLOW_CIDRS, que xdp-guard autorise de lui-même.",
         "ja4tLists": "Listes JA4 contenant des empreintes JA4T. Ces valeurs TCP SYN sont envoyées dans les maps de blocage du noyau. Créez la liste dans Listes de sécurité et ajoutez des entrées JA4T.",

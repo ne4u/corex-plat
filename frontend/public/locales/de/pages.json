@@ -722,10 +722,7 @@
     "title": "Benutzerdefinierte Antwortseiten",
     "addPage": "Antwortseite hinzufügen",
     "tableHeaders": {
-      "code": "Code",
-      "contentType": "Content-Type",
-      "listeners": "Listener",
-      "usedBy": "Verwendet von"
+      "listeners": "Listener"
     },
     "modal": {
       "editTitle": "Antwortseite bearbeiten",
@@ -733,14 +730,15 @@
       "code": "HTTP-Statuscode",
       "contentType": "Content-Type",
       "bodyPlaceholder": "<html><body><h1>Zugriff verweigert</h1></body></html>",
-      "codeHelp": "Die Seite wird für Antworten mit diesem Code angezeigt.",
+      "codeHelp": "Zum Beispiel für blockierte Anfragen (403), überschrittene Limits (429) oder nicht erreichbare Server (502–504). Fehlerseiten Ihrer Anwendung bleiben unverändert.",
       "codeInvalid": "Geben Sie einen Statuscode von 200 bis 599 ein.",
       "contentTypeMissing": "Geben Sie einen Inhaltstyp ein.",
       "listenersMissing": "Wählen Sie mindestens einen Listener.",
       "contentMissing": "Geben Sie den Inhalt ein.",
-      "listenersHelp": "Haben mehrere Seiten denselben Code, zeigt ein Listener die älteste.",
+      "listenersHelp": "Eine Seite für bestimmte Listener hat Vorrang vor einer für alle. Gibt es mehrere, wird die neueste angezeigt.",
       "noListeners": "Noch keine Listener.",
-      "content": "Inhalt"
+      "content": "Inhalt",
+      "otherCode": "Anderer Code"
     },
     "confirmDelete": "Antwortseite {{name}} löschen?",
     "noPages": "Noch keine benutzerdefinierten Antwortseiten vorhanden.",
@@ -774,8 +772,17 @@
     },
     "description": "Was Besucher sehen, wenn eine Anfrage blockiert wird oder fehlschlägt, anstelle der Standardseite des Proxys.",
     "stillUsed": "Noch verwendet von: {{names}}. Wählen Sie dort zuerst eine andere Seite.",
-    "replaced": "Wird nie angezeigt: {{name}} ist älter und deckt dieselben Listener ab.",
-    "previewNote": "Mit Beispielwerten angezeigt."
+    "replaced": "Wird nie angezeigt. Besucher sehen stattdessen „{{name}}“.",
+    "previewNote": "Mit Beispielwerten angezeigt.",
+    "shown": {
+      "all": "Wird auf allen Listenern angezeigt",
+      "allExcept": "Wird auf allen Listenern außer {{names}} angezeigt",
+      "on": "Wird angezeigt auf: {{names}}",
+      "onlyRules": "Wird nur von Regeln angezeigt"
+    },
+    "usedByRules": "Von Regeln verwendet: {{names}}",
+    "onlyRefused": "Nur für Anfragen, die eine Regel oder ein Limit mit diesem Status ablehnt.",
+    "replacedOn": "Wird nicht angezeigt auf: {{listeners}}. Besucher sehen dort „{{name}}“."
   },
   "globalOptions": {
     "title": "Globale Optionen",
@@ -2234,30 +2241,32 @@
     "addCipherSuite": "Cipher Suite hinzufügen",
     "tableHeaders": {
       "name": "Name",
-      "baseline": "Baseline",
-      "minTls": "Min TLS",
-      "quantumSafe": "Quantum Safe",
-      "usedBy": "Verwendet von"
+      "usedBy": "Verwendet von",
+      "security": "Sicherheit",
+      "versions": "TLS-Versionen"
     },
     "modal": {
       "editTitle": "Cipher Suite bearbeiten",
       "addTitle": "Cipher Suite hinzufügen",
       "name": "Name",
-      "baseline": "Baseline",
-      "minTls": "Min TLS",
-      "ciphers": "Ciphers",
+      "baseline": "Cipher für TLS 1.2 und älter",
+      "minTls": "Älteste TLS-Version",
+      "ciphers": "Als Text (ssl_ciphers)",
       "ciphersHint": "Durch Doppelpunkte getrennte OpenSSL-Cipher-List-Einträge für TLS ≤ 1.2. TLS-1.3-Suites und IANA/GnuTLS-TLS_*-Namen werden von diesem Build nicht unterstützt und abgelehnt.",
       "ciphersInvalid": "Verwenden Sie die durch Doppelpunkte getrennte OpenSSL-Cipher-List-Syntax für TLS 1.2 oder niedriger. TLS_*-/IANA-/GnuTLS-Namen, Leerzeichen, leere Einträge, Anführungszeichen, Semikolons und geschweifte Klammern werden nicht akzeptiert.",
       "quantumSafe": "Quantum Safe",
       "nameMissing": "Geben Sie einen Namen ein.",
       "oldTls": "TLS 1.0 und 1.1 sind veraltet und unsicher. Nur sehr alte Geräte benötigen sie.",
       "minTlsHelp": "Clients, die nur ältere Versionen unterstützen, können keine Verbindung herstellen.",
-      "quantumSafeHelp": "Schützt aufgezeichneten Datenverkehr gegen künftige Quantencomputer. Clients ohne Unterstützung dafür nutzen den üblichen Schlüsselaustausch."
+      "quantumSafeHelp": "Schützt aufgezeichneten Datenverkehr gegen künftige Quantencomputer. Clients ohne Unterstützung dafür nutzen den üblichen Schlüsselaustausch.",
+      "ciphersMissing": "Wählen Sie mindestens einen Cipher, den der Proxy unterstützt.",
+      "onlyTls13": "TLS 1.3 hat eigene, sichere Cipher, daher gibt es hier nichts auszuwählen.",
+      "expressionNote": "Die Liste enthält einen Ausdruck und lässt sich daher nur als Text ändern.",
+      "certificateNote": "Wählen Sie Cipher passend zu Ihren Zertifikaten: Namen mit ECDSA sind für ECDSA-Zertifikate, alle anderen für RSA."
     },
     "description": "Die Verschlüsselung, die ein Listener anbietet. Eine Suite wählen Sie in den Einstellungen des Listeners.",
     "confirmDelete": "Cipher-Suite „{{name}}“ löschen?",
     "confirmDeleteUsed": "Cipher-Suite „{{name}}“ löschen? Diese Listener verwenden dann die Standard-Cipher: {{listeners}}",
-    "empty": "Noch keine Cipher-Suiten. Listener verwenden die Standard-Cipher.",
     "unused": "Nicht verwendet",
     "baselines": {
       "modern": {
@@ -2279,6 +2288,47 @@
       "custom": {
         "label": "Benutzerdefiniert",
         "help": "Ihre eigene Liste."
+      }
+    },
+    "quantumSafe": "Quantensicher",
+    "default": {
+      "name": "Standard",
+      "help": "Für Listener ohne eigene Suite"
+    },
+    "showCiphers": "Cipher: {{count}}",
+    "showExpression": "Cipher: eigener Ausdruck",
+    "ignored": "Werden ignoriert, da der Proxy sie nicht unterstützt:",
+    "tls13Note": "Diese gelten für TLS 1.2 und älter. TLS 1.3 hat eigene, sichere Cipher.",
+    "rating": {
+      "strong": "Stark",
+      "older": "Teilweise veraltet",
+      "weak": "Unsicher",
+      "unknown": "Nicht bewertet"
+    },
+    "problems": {
+      "oldTls": "Erlaubt TLS-Versionen vor 1.2",
+      "broken": "Unsichere Cipher: {{count}}",
+      "noForwardSecrecy": "Cipher ohne Forward Secrecy: {{count}}",
+      "cbc": "Cipher mit dem älteren CBC-Modus: {{count}}",
+      "expression": "Der Proxy entscheidet, für welche Cipher der Ausdruck steht.",
+      "nothingSupported": "Der Proxy unterstützt keinen dieser Cipher."
+    },
+    "groups": {
+      "recommended": {
+        "label": "Empfohlen",
+        "help": "Sicher und von allen aktuellen Clients unterstützt."
+      },
+      "cbc": {
+        "label": "Älterer Modus (CBC)",
+        "help": "Nur für Clients, die die empfohlenen nicht unterstützen."
+      },
+      "noForwardSecrecy": {
+        "label": "Ohne Forward Secrecy",
+        "help": "Wer an den privaten Schlüssel gelangt, kann auch früher aufgezeichneten Datenverkehr entschlüsseln."
+      },
+      "broken": {
+        "label": "Unsicher",
+        "help": "Nur für sehr alte Geräte."
       }
     }
   },
@@ -2409,6 +2459,7 @@
       "block": "Anfragen über dem Limit werden abgelehnt und erreichen die Anwendung nie.",
       "challenge": "Besucher über dem Limit müssen eine Challenge lösen. Danach lässt dieses Limit sie durch, und die Prüfungen danach gelten weiterhin.",
       "tarpit": "Anfragen über dem Limit müssen 5 Sekunden warten und werden dann abgelehnt. Das bremst Clients, die auf jede Antwort warten.",
+      "tarpitDropped": "Host Defense übernimmt: Der Client bekommt keine Antwort. Bis die Sperre endet, verwirft der Server alles, was er an die geschützten Ports sendet. Auf anderen Ports und von Adressen, die nie verworfen werden, warten Anfragen 5 Sekunden und werden dann abgelehnt.",
       "log": "Nichts wird aufgehalten. Jede Anfrage über dem Limit schreibt ein Ereignis in die Logs.",
       "allow": "Diese Anfragen überspringen die Limits darunter, außer Limits, die WAF-Treffer zählen. Die WAF prüft sie weiterhin.",
       "allowOver": "Nur Anfragen über dem Limit überspringen die Limits darunter.",
@@ -2498,7 +2549,7 @@
       "challengeFor": "Weiter fragen für",
       "whileOverHint": "Leer: nur solange über dem Limit.",
       "status": "Statuscode für Besucher",
-      "xdp": "XDP übernimmt diese Sperre: Bis sie endet, verwirft der Server alles von diesem Client, auf allen Listenern.",
+      "xdp": "XDP übernimmt diese Sperre: Bis sie endet, verwirft der Server alles, was dieser Client an die geschützten Ports sendet, egal an welchen Listener.",
       "allListeners": "Alle Listener",
       "burst": "Reserve für kurze Spitzen",
       "burstHints": {
@@ -4593,7 +4644,7 @@
         "ja4tMode": "Wie XDP JA4T-TCP-Fingerabdrücke aus Sperren, Ratenlimits und ausgewählten JA4-Listen behandelt. JA4T gibt es nur unter Linux, und hinter einem L4-Proxy ist es leer. Beginnen Sie mit „Überwachen“: Ein JA4T-Wert beschreibt einen TCP-Stack, nicht ein einzelnes Programm.",
         "maxTtl": "Längste Zeit, die eine gespiegelte Sperre oder ein Listeneintrag in den Kernel-Maps bleibt. Zulässig sind 60 Sekunden bis 7 Tage.",
         "sampleRate": "Protokolliert 1 von N verworfenen Paketen. 0 schaltet diese Stichproben aus. Maximum ist 100000.",
-        "mirrorRate": "Wenn ein Ratenlimit auslöst, zusätzlich eine passende IP- oder JA4T-Sperre in XDP setzen, damit spätere Pakete verworfen werden, bevor sie Angie erreichen.",
+        "mirrorRate": "Wenn ein Ratenlimit auslöst, zusätzlich eine passende IP- oder JA4T-Sperre in XDP setzen, damit spätere Pakete verworfen werden, bevor sie Angie erreichen. Bei „Verzögern und blockieren“ bekommen Clients, die nach Quell-IP gezählt werden, dann gar keine Antwort mehr.",
         "cidrLists": "Netzwerklisten, deren IP- und CIDR-Einträge in die Sperr-Maps des Kernels übertragen werden. Zeilen, die zu weit gefasst sind oder die man am Edge nicht sicher verwerfen kann, werden übersprungen.",
         "allowCidrs": "XDP lässt Pakete aus diesen Netzen immer durch, auch wenn sie gesperrt sind oder auf einer Sperrliste stehen. policy-agent prüft ihre Anfragen weiterhin. Sie ergänzen die privaten Bereiche und XDP_GUARD_ALLOW_CIDRS, die xdp-guard selbst zulässt.",
         "ja4tLists": "JA4-Listen, die JA4T-Fingerabdrücke enthalten. Diese TCP-SYN-Werte werden in die Sperr-Maps des Kernels übertragen. Erstellen Sie die Liste unter „Sicherheitslisten“ und fügen Sie JA4T-Einträge hinzu.",

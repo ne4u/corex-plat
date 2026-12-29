@@ -384,7 +384,8 @@ pub struct XdpCfg {
     /// is active anywhere, because `src-ip` is then a header-derived address,
     /// not the L3 peer the kernel sees.
     pub mirror_ip_bans: bool,
-    /// Mirror IP-keyed rate-limit bans (action `block` only).
+    /// Mirror the bans of rate limits: with `block` those by address or JA4T,
+    /// with `tarpit` those by address, who then get no answer any more.
     pub mirror_rate_bans: bool,
     /// Drop the addresses that CrowdSec bans. Off unless the operator asks
     /// for it: rules that allow a visitor never see what the kernel drops.

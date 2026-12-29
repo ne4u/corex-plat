@@ -45,6 +45,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 
+/// The status with which Angie closes the connection, or resets the stream of
+/// HTTP/2 and HTTP/3, without an answer.
+pub(crate) const NO_ANSWER: i32 = 444;
+
 /// What a verdict tells the log format and the response phase, as
 /// `$xngin_<name>`.
 pub(crate) type Vars = Vec<(xngin_rs::Text, xngin_rs::Text)>;

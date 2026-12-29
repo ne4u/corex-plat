@@ -121,6 +121,9 @@ pub fn apply(pages: &PageMap, req: &Request, v: &mut Verdict, uid: &str) {
         Some(s) => s,
         None => return,
     };
+    if status == crate::modules::NO_ANSWER {
+        return;
+    }
     let listener = var_of(req, "listener_id").unwrap_or("*");
     let page = pages
         .get(listener)
@@ -227,5 +230,17 @@ mod tests {
         assert!(!rendered.contains("<script>"));
         assert!(rendered.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(rendered.contains("&quot;onmouseover=&#x27;x&#x27;"));
+    }
+
+    #[test]
+    fn a_connection_that_is_closed_without_an_answer_gets_no_page() {
+        let page = ErrorPageCfg {
+            content_type: "text/plain".into(),
+            content: "bye".into(),
+        };
+        let pages = PageMap::from([("*".into(), HashMap::from([("444".into(), page)]))]);
+        let mut v = Verdict::deny(crate::modules::NO_ANSWER, "blocked");
+        apply(&pages, &Request::default(), &mut v, "uid-1");
+        assert_eq!(v.body, None);
     }
 }
