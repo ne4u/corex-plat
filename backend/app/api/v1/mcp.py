@@ -175,6 +175,19 @@ def _encrypt_env(values: dict[str, str], stored: str | None = None) -> str | Non
     return _json.dumps(encrypted) if encrypted else None
 
 
+def _auth_header(auth_type: str, name: str | None) -> str | None:
+    return name or ("Authorization" if auth_type == "bearer" else None)
+
+
+def _file_bytes(file: dict) -> bytes:
+    """An attached file. Versions from before the check of `content_b64` can have anything there."""
+    content = str(file.get("content_b64") or "")
+    try:
+        return base64.b64decode(content, validate=True)
+    except ValueError:
+        return content.encode()
+
+
 def _enable_when_ast(expression: str | None) -> dict | None:
     """The gateway refuses its whole configuration if one skill has an expression that it cannot read."""
     if not expression or not expression.strip():
@@ -1222,11 +1235,23 @@ def test_mcp_server_draft(
     if s.transport_type == "stdio" or not s.url:
         raise HTTPException(status_code=400, detail="Only servers with a URL can be tested before they are saved")
     _validate_mcp_url(s.url)
-    secret = encrypt_secret(s.auth_secret) if s.auth_secret and has_secrets_key() else None
-    if s.server_id and not s.auth_secret:
+    auth_header = _auth_header(s.auth_type, s.auth_header)
+    secret = None
+    if s.auth_secret:
+        if not has_secrets_key():
+            raise HTTPException(status_code=500, detail="MCP_SECRETS_KEY not configured")
+        secret = encrypt_secret(s.auth_secret)
+    elif s.server_id and s.auth_type != "none":
         saved = db.get(McpServer, s.server_id)
         if not saved or saved.team_id not in team_ids:
             raise HTTPException(status_code=404, detail="Server not found")
+        # Nobody can read a saved secret, so it must not go anywhere else either.
+        where = (saved.url, saved.auth_type, _auth_header(saved.auth_type, saved.auth_header))
+        if saved.auth_secret_enc and where != (s.url, s.auth_type, auth_header):
+            return McpServerTestResponse(
+                ok=False,
+                error="The saved secret is only sent the way it was saved. Enter it again to test this address.",
+            )
         secret = saved.auth_secret_enc
     draft = McpServer(
         id=0,
@@ -1237,7 +1262,7 @@ def test_mcp_server_draft(
         enabled=True,
         verify_tls=s.verify_tls,
         auth_type=s.auth_type,
-        auth_header=s.auth_header or ("Authorization" if s.auth_type == "bearer" else None),
+        auth_header=auth_header,
         auth_secret_enc=secret,
         timeout_ms=min(s.timeout_ms, 30000),
         max_body_bytes=s.max_body_bytes,
@@ -1674,7 +1699,7 @@ def rollback_skill(
 def get_mcp_metrics(
     from_: datetime | None = Query(None, alias="from"),
     to: datetime | None = Query(None),
-    step: int | None = Query(None),
+    step: int | None = Query(None, ge=1, le=86400),
     breakdown: str = Query("action"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -2416,7 +2441,7 @@ def export_skill(
         zf.writestr("SKILL.md", skill_md)
         # Include attached files
         for file in skill_files(pv.files):
-            zf.writestr(str(file.get("path") or "file"), base64.b64decode(file.get("content_b64") or ""))
+            zf.writestr(str(file.get("path") or "file"), _file_bytes(file))
         # Include a manifest
         zf.writestr(
             "manifest.json",
@@ -2825,9 +2850,9 @@ def update_alert_config(
     _=Depends(rate_limit),
 ):
     """Update alerting configuration. The gateway gets it with the next Apply."""
+    if not (user.is_admin or user.role == "admin"):
+        raise HTTPException(status_code=403, detail="Only admins can change alerts, as they are for all teams")
     sets_url = "webhook_url" in cfg.model_fields_set
-    if sets_url and not (user.is_admin or user.role == "admin"):
-        raise HTTPException(status_code=403, detail="Only admins can change where alerts are sent")
     try:
         mcp_alerts.save(db, thresholds=cfg.thresholds, url=(cfg.webhook_url or "") if sets_url else None)
     except ValueError as e:

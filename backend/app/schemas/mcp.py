@@ -399,7 +399,16 @@ class McpSkillVersionBase(BaseModel):
 
 
 class McpSkillVersionCreate(McpSkillVersionBase):
-    pass
+    # Only here: an older version can have something else, and must still be shown.
+    @field_validator("files")
+    @classmethod
+    def _files_are_base64(cls, files: list[McpSkillFile] | None) -> list[McpSkillFile] | None:
+        for file in files or []:
+            try:
+                base64.b64decode(file.content_b64, validate=True)
+            except ValueError:
+                raise ValueError(f"The content of {file.path} is not Base64") from None
+        return files
 
 
 class McpSkillImportRequest(BaseModel):

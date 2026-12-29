@@ -23,22 +23,33 @@ const DEFAULTS = {
   mcp_default_rpm: '600',
   mcp_per_ip_limit: '0',
   mcp_concurrent_limit: '0',
-  mcp_team_rpm_overrides: '{}',
+  mcp_team_rpm_overrides: '',
 }
 type Key = keyof typeof DEFAULTS
 type Values = Record<Key, string>
 interface Alerts { webhook_host: string | null; thresholds: Record<string, number>; defaults: Record<string, number> }
 interface Data { values: Values; teams: Team[]; alerts: Alerts; config: { last_generated: string | null; bundle_size: number | null } }
 
+/** Empty if nothing is stored. */
+const stored = (key: string): Promise<string> => settings.get(key).then(({ data }) => data.value ?? '', (err) => {
+  if (axios.isAxiosError(err) && err.response?.status === 404) return ''
+  throw err
+})
+
+/** As the limits were stored before there was one setting for all teams. They count until that one is saved. */
+const olderLimits = async (teams: Team[]): Promise<string> => {
+  const limits = await Promise.all(teams.map(async ({ id }) => [id, await stored(`mcp_team_rpm_${id}`)] as const))
+  return JSON.stringify(Object.fromEntries(limits.filter(([, limit]) => /^\d+$/.test(limit)).map(([id, limit]) => [id, Number(limit)])))
+}
+
 const load = async (): Promise<Data> => {
   const [teams, alerts, config, ...values] = await Promise.all([
     mcp.teams.list(), mcp.alerts.getConfig(), mcp.config.status(),
-    ...Object.entries(DEFAULTS).map(([key, preset]) => settings.get(key).then(({ data }) => [key, data.value || preset], (err) => {
-      if (axios.isAxiosError(err) && err.response?.status === 404) return [key, preset]
-      throw err
-    })),
+    ...Object.entries(DEFAULTS).map(async ([key, preset]) => [key, await stored(key) || preset]),
   ])
-  return { teams: teams.data, alerts: alerts.data, config: config.data, values: Object.fromEntries(values as [string, string][]) as Values }
+  const read = Object.fromEntries(values as [string, string][]) as Values
+  if (!read.mcp_team_rpm_overrides) read.mcp_team_rpm_overrides = await olderLimits(teams.data)
+  return { teams: teams.data, alerts: alerts.data, config: config.data, values: read }
 }
 
 const limitsOf = (json: string): Record<string, number> => {

@@ -22,9 +22,10 @@ vi.mock('../../../contexts/NotificationContext', () => ({ useNotifications: () =
 vi.mock('../../../lib/configStatus', async (original) => ({ ...(await original<object>()), notifyConfigChanged: vi.fn() }))
 
 const missing = () => Promise.reject(new AxiosError('x', 'ERR_BAD_REQUEST', undefined, undefined, { status: 404 } as AxiosResponse))
-const stored: Record<string, string> = { mcp_default_rpm: '100', mcp_team_rpm_overrides: '{"1": 50}' }
+let stored: Record<string, string>
 
 beforeEach(() => {
+  stored = { mcp_default_rpm: '100', mcp_team_rpm_overrides: '{"1": 50}' }
   h.get.mockReset().mockImplementation((key: string) => (key in stored ? Promise.resolve({ data: { value: stored[key] } }) : missing()))
   h.update.mockReset().mockResolvedValue({ data: {} })
   h.updateAlerts.mockReset().mockResolvedValue({ data: {} })
@@ -57,6 +58,16 @@ describe('McpSettingsTab', () => {
     const [key, { value }] = h.update.mock.lastCall!
     expect([key, JSON.parse(value)]).toEqual(['mcp_team_rpm_overrides', { 2: 0 }])
     expect(h.updateAlerts).not.toHaveBeenCalled()
+  })
+
+  it('keeps the limits that were stored for each team before', async () => {
+    stored = { mcp_team_rpm_1: '7' }
+    render(<McpSettingsTab />)
+    expect(await screen.findByRole('spinbutton', { name: 'Dev' })).toHaveValue(7)
+    fireEvent.change(number('Ops'), { target: { value: '9' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(h.update).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(h.update.mock.lastCall![1].value)).toEqual({ 1: 7, 2: 9 })
   })
 
   it('keeps everything in the form when a webhook is refused', async () => {

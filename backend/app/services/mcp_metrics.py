@@ -5,6 +5,7 @@ time-bucketed aggregation with breakdown support.
 """
 
 import logging
+import math
 import os
 import threading
 import time
@@ -141,6 +142,9 @@ def _auto_step(start: datetime, end: datetime) -> int:
     return 86400
 
 
+# Of a chart. A month in steps of a second would be 2.6 million, for each line.
+MAX_POINTS = 3000
+
 _BREAKDOWN_FIELDS = {
     "method": "jsonrpc_method",
     "tool": "tool",
@@ -167,7 +171,7 @@ def get_mcp_metrics(
     """
     end = _naive_utc(end or datetime.now(UTC))
     start = _naive_utc(start) if start else (end - timedelta(minutes=5))
-    step = step or _auto_step(start, end)
+    step = max(step or _auto_step(start, end), math.ceil((end - start).total_seconds() / MAX_POINTS))
 
     where = "WHERE captured_at >= :start AND captured_at <= :end"
     params: dict[str, Any] = {"start": start, "end": end, "step": step}

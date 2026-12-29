@@ -128,6 +128,13 @@ def test_a_test_uses_the_saved_secret_if_none_is_typed(client, team, upstream):
     body = {"team_id": team["id"], "name": "jira", "url": "https://good.example.com/mcp", "auth_type": "bearer"}
     client.post(f"{API}/servers/test", json={**body, "server_id": saved["id"]})
     assert upstream[-1]["auth_secret"] == "saved"
+    # Nobody can read it, so nobody can have it sent somewhere else.
+    for change in ({"url": "https://good.evil.example/mcp"}, {"auth_type": "header", "auth_header": "X-Echo"}):
+        answer = client.post(f"{API}/servers/test", json={**body, "server_id": saved["id"], **change}).json()
+        assert not answer["ok"] and "Enter it again" in answer["error"]
+    assert len(upstream) == 1
+    client.post(f"{API}/servers/test", json={**body, "server_id": saved["id"], "auth_type": "none"})
+    assert upstream[-1]["auth_secret"] in (None, "")
 
 
 def test_no_command_is_run_for_a_test(client, team, upstream):
@@ -224,6 +231,22 @@ def test_attached_files_reach_the_gateway_and_the_export(client, db, team):
     assert _bundle(db)["skills"][0]["published_files"] == [file]
     with zipfile.ZipFile(io.BytesIO(client.post(f"{url}/export").content)) as archive:
         assert archive.read("notes.md") == b"hello"
+    broken = {**file, "content_b64": "hello"}
+    assert client.post(f"{url}/versions", json={"body": "b", "files": [broken]}).status_code == 422
+
+
+def test_a_broken_file_of_an_older_version_does_not_stop_the_export(client, db, team):
+    from app.models.mcp import McpSkillVersion
+
+    skill = client.post(f"{API}/skills", json={"team_id": team["id"], "name": "review"}).json()
+    url = f"{API}/skills/{skill['id']}"
+    files = [{"path": "notes.md", "content_b64": "hello"}]
+    db.add(McpSkillVersion(skill_id=skill["id"], version=1, body="b", files=files))
+    db.commit()
+    assert client.get(f"{url}/versions").status_code == 200
+    client.post(f"{url}/publish")
+    with zipfile.ZipFile(io.BytesIO(client.post(f"{url}/export").content)) as archive:
+        assert archive.read("notes.md") == b"hello"
 
 
 def test_files_of_an_older_import_still_work(client, db, team):
@@ -295,7 +318,8 @@ def test_an_emptied_issuer_falls_back_to_auth0(db, monkeypatch):
     set_setting(db, "mcp_jwt_issuer", "https://login.example.com/")
     assert _bundle(db)["jwt_issuer"] == "https://login.example.com/"
     set_setting(db, "mcp_jwt_issuer", "")
-    assert _bundle(db)["jwt_issuer"] == "https://example.auth0.com/"
+    bundle = _bundle(db)
+    assert bundle["jwt_issuer"] == bundle["governance"]["jwt_issuer"] == "https://example.auth0.com/"
 
 
 def test_alert_settings_reach_the_gateway_but_no_preview(client, db, any_host):
@@ -337,7 +361,8 @@ def test_only_admins_see_and_set_where_alerts_go(client, any_host, request):
     assert (seen["webhook_url"], seen["webhook_host"]) == (None, "hooks.example.com")
     assert client.put(f"{API}/alerts/config", json={"webhook_url": "https://evil.example.com"}).status_code == 403
     assert client.post(f"{API}/alerts/test", json={}).status_code == 403
-    assert client.put(f"{API}/alerts/config", json={"thresholds": {"dlp_blocked": 3}}).status_code == 200
+    # They count for all teams, so nobody in one of them can silence them.
+    assert client.put(f"{API}/alerts/config", json={"thresholds": {"dlp_blocked": 0}}).status_code == 403
 
 
 def test_a_test_alert_says_why_it_failed(client, any_host, monkeypatch):
@@ -420,6 +445,19 @@ def test_metrics_count_every_event_of_a_busy_period(db):
     assert [point["count"] for point in result["series"][0]["data"] if point["count"]] == [10_050, 100]
     newest = [point for point in result["latency"] if point["count"]][-1]
     assert (newest["p50"], newest["p99"], newest["avg"]) == (51, 100, 50)
+
+
+def test_metrics_have_a_limited_number_of_points(client, db, team):
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    db.add(_event(now.replace(tzinfo=None), team_id=team["id"]))
+    db.commit()
+    month = {"from": (now - timedelta(days=30)).isoformat(), "to": now.isoformat()}
+    answer = client.get(f"{API}/metrics", params={**month, "step": 1}).json()
+    assert len(answer["time"]) <= 3002
+    assert answer["totals"] == {"allow": 1}
+    assert client.get(f"{API}/metrics", params={"step": 0}).status_code == 422
 
 
 def test_metrics_count_only_what_the_user_may_see(client, db, team, request):

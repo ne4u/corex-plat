@@ -12,6 +12,10 @@ describe('conditions of policies', () => {
     'not mcp.tool contains "delete"',
     'mcp.arg["path"] contains ".."',
     'mcp.arg["count"] > 5 and mcp.arg["force"] = true and mcp.arg["id"] = 12',
+    // Not the same with and without quotes.
+    'mcp.arg["dry_run"] = "false" and mcp.arg["dry_run"] != false and mcp.arg["id"] = "12" or mcp.arg["dry_run"] = false',
+    'mcp.identity = true or mcp.identity = "true"',
+    'mcp.arg["id"] in [5, 6] or mcp.arg["id"] in ["5", "6"]',
     'mcp.arg["path"] exists or auth.claim["email"] not exists',
     'ip.src in $network:office or ip.src not in $network:partners.v2',
     'mcp.arg["cmd"] ~ "\\d+ \\\\ \\"x\\""',
@@ -31,6 +35,10 @@ describe('conditions of policies', () => {
     'mcp.tool in $pattern:tools',
     'not mcp.arg["count"] > 5',
     'mcp.arg["count"] >= 5',
+    // The form would write these in a way that means something else.
+    'mcp.arg["count"] contains 5',
+    'mcp.arg["count"] > "5"',
+    'mcp.arg["id"] in [5, "a"]',
     'mcp.server = "a" and',
   ])('leaves %s to the text', (text) => {
     expect(readExpression(text)).toBeNull()
@@ -40,8 +48,16 @@ describe('conditions of policies', () => {
     // Without the quotes, the gateway would never find the first, and refuse the second.
     expect(one({ field: 'mcp.arg', key: 'path', operator: 'contains', values: ['5'] })).toBe('mcp.arg["path"] contains "5"')
     expect(one({ field: 'mcp.arg', key: 'cmd', operator: 'contains', values: ['$('] })).toBe('mcp.arg["cmd"] contains "$("')
-    // Without them, this would match every identity.
+    // Without them, these would match every identity, and an empty argument.
     expect(one({ field: 'mcp.identity', operator: 'is', values: ['true'] })).toBe('mcp.identity = "true"')
+    expect(one({ field: 'mcp.arg', key: 'force', operator: 'is', values: ['false'] })).toBe('mcp.arg["force"] = "false"')
+  })
+
+  it('keeps the kind of a value that is changed, if it still is one', () => {
+    const [[condition]] = readExpression('mcp.arg["id"] = 12')!
+    expect(one({ ...condition, values: ['13'] })).toBe('mcp.arg["id"] = 13')
+    expect(one({ ...condition, values: ['true'] })).toBe('mcp.arg["id"] = "true"')
+    expect(one({ ...condition, operator: 'contains' })).toBe('mcp.arg["id"] contains "12"')
   })
 
   it('starts with a condition about a tool', () => {

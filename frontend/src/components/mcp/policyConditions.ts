@@ -7,7 +7,14 @@ export interface Condition {
   key: string
   operator: Operator
   values: string[]
+  /**
+   * What it was compared with, if that had no quotes. The gateway compares these in
+   * another way: `= false` is also true for "" and 0, but not for the text "false".
+   */
+  bare?: 'number' | 'truth'
 }
+
+const BARE = { number: /^-?\d+$/, truth: /^(true|false)$/ }
 
 /** Every condition of one alternative has to match, and one of the alternatives. */
 export type Alternatives = Condition[][]
@@ -80,11 +87,15 @@ export const operatorsOf = (field: string): Operator[] => FIELDS.find((one) => o
 
 export const newCondition = (field = 'mcp.tool'): Condition => ({ field, key: '', operator: operatorsOf(field)[0], values: [] })
 
-/** The texts in `["a", 'b', 5]`, or null if there is anything else in it. */
-function readList(text: string): string[] | null {
+/** The texts in `["a", 'b']` or the numbers in `[5, 6]`, or null if there is both or anything else in it. */
+function readList(text: string): Pick<Condition, 'values' | 'bare'> | null {
   const items = /"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|(-?\d+)/g
   if (!/^\[[\s,]*\]$/.test(text.replace(items, ''))) return null
-  return [...text.matchAll(items)].map(([, double, single, number]) => number ?? (double ?? single).replace(/\\([\\"'])/g, '$1'))
+  const read = [...text.matchAll(items)]
+  const numbers = read.filter(([, , , number]) => number !== undefined).length
+  if (numbers > 0 && numbers < read.length) return null
+  const values = read.map(([, double, single, number]) => number ?? (double ?? single).replace(/\\([\\"'])/g, '$1'))
+  return numbers > 0 ? { values, bare: 'number' } : { values }
 }
 
 const READ: Record<string, [Operator, Operator]> = {
@@ -98,7 +109,7 @@ const READ: Record<string, [Operator, Operator]> = {
   exists: ['exists', 'missing'],
 }
 
-function readCondition({ field: written, op, value, negated }: BuilderCondition): Condition | null {
+function readCondition({ field: written, op, value, negated }: BuilderCondition, isQuoted: boolean): Condition | null {
   const [, field, , key = ''] = written.match(/^([a-z_][\w.]*)(\[["'](.*)["']\])?$/i) ?? []
   if (!field) return null
   if (op === 'in') {
@@ -106,38 +117,48 @@ function readCondition({ field: written, op, value, negated }: BuilderCondition)
       const name = value.match(/^\$network:(.+)$/)?.[1]
       return name && field === 'ip.src' ? { field, key, operator: negated ? 'notInNetwork' : 'inNetwork', values: [name] } : null
     }
-    const values = readList(value)
-    return values && { field, key, operator: negated ? 'noneOf' : 'oneOf', values }
+    const list = readList(value)
+    return list && { field, key, operator: negated ? 'noneOf' : 'oneOf', ...list }
   }
   // "Not more than 5" is also true without any number, so it is not the same as "5 or less".
-  if (op === '>' || op === '<') return negated ? null : { field, key, operator: op === '>' ? 'more' : 'less', values: [value] }
+  if (op === '>' || op === '<') return negated || isQuoted ? null : { field, key, operator: op === '>' ? 'more' : 'less', values: [value] }
   const operator = READ[op]?.[negated ? 1 : 0]
-  return operator ? { field, key, operator, values: op === 'exists' || !value ? [] : [value] } : null
+  if (!operator) return null
+  const values = op === 'exists' || !value ? [] : [value]
+  const bare = isQuoted ? undefined : BARE.number.test(value) ? 'number' : BARE.truth.test(value) ? 'truth' : undefined
+  if (!bare) return { field, key, operator, values }
+  // No text contains a 5 without quotes, but the form would write it with them.
+  return op === '=' || op === '!=' ? { field, key, operator, values, bare } : null
 }
 
 /** The conditions of an expression, or null if the form cannot show it as it is. */
 export function readExpression(text: string): Alternatives | null {
   if (!text.trim()) return [[newCondition()]]
-  if (!fitsBuilder(text) || tokenize(text).some((token) => token.type === 'VALUE' && token.value === '')) return null
-  const read = parseToGroups(text).map((group) => group.conditions.map(readCondition))
+  const tokens = tokenize(text)
+  if (!fitsBuilder(text) || tokens.some((token) => token.type === 'VALUE' && token.value === '')) return null
+  // For each value after a comparison, in the order of the conditions.
+  const quotes = tokens
+    .filter((token, i) => token.type === 'VALUE' && tokens[i - 1]?.type === 'OPERATOR' && tokens[i - 1].value !== 'exists')
+    .map((token) => /["']/.test(text[token.pos]))
+  const read = parseToGroups(text).map((group) => group.conditions.map((one) => readCondition(one, one.value !== '' && !!quotes.shift())))
   return read.every((group) => group.every((one) => one !== null)) ? read as Alternatives : null
 }
 
 const quote = (text: string) => `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 
-/** Arguments can be numbers and yes/no values, which the gateway only compares as such without quotes. */
-const isBare = (field: string, text: string) => hasKey(field) && /^(true|false|0|-?[1-9]\d{0,14})$/.test(text)
-
-function writeCondition({ field, key, operator, values }: Condition): string {
+function writeCondition({ field, key, operator, values, bare }: Condition): string {
   const name = hasKey(field) ? `${field}[${quote(key.replace(/["'\]]/g, ''))}]` : field
   const [value = ''] = values
   // `field not in …` and not `not field in …`: only that is also false if there is no such list.
   const how = WRITTEN[operator]
   if (WITHOUT_VALUE.includes(operator)) return `${name} ${how}`
-  if (LISTS.includes(operator)) return `${name} ${how} [${values.map(quote).join(', ')}]`
+  // With quotes, the gateway compares texts, and the text of a number or yes/no value is what one expects.
+  const write = (text: string) => (bare && BARE[bare].test(text) ? text : quote(text))
+  if (LISTS.includes(operator)) return `${name} ${how} [${values.map(write).join(', ')}]`
   if (NETWORKS.includes(operator)) return `${name} ${how} ${value && `$network:${value}`}`.trim()
-  const bare = operator === 'more' || operator === 'less' ? /^-?[\d.]+$/.test(value) : (operator === 'is' || operator === 'isNot') && isBare(field, value)
-  const compared = `${how.replace('not ', '')} ${value && (bare ? value : quote(value))}`.trim()
+  const isNumber = operator === 'more' || operator === 'less' ? /^-?[\d.]+$/.test(value) : false
+  const isSame = operator === 'is' || operator === 'isNot'
+  const compared = `${how.replace('not ', '')} ${value && (isNumber ? value : isSame ? write(value) : quote(value))}`.trim()
   return `${how.startsWith('not ') ? 'not ' : ''}${name} ${compared}`
 }
 

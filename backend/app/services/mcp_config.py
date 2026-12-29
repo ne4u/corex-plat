@@ -390,10 +390,7 @@ def build_config_bundle(db: Session) -> dict:
         "dlp_rules": dlp_rule_list,
         "guardrails": guardrail_list,
         "skills": skill_list,
-        # Emptied on the page means the default, too.
-        "jwt_issuer": get_setting(db, "mcp_jwt_issuer") or settings.MCP_JWT_ISSUER or _auth0_issuer(),
-        "jwt_audience": get_setting(db, "mcp_jwt_audience") or settings.MCP_JWT_AUDIENCE or _auth0_audience(),
-        "jwt_jwks_url": get_setting(db, "mcp_jwt_jwks_url") or settings.MCP_JWT_JWKS_URL or _auth0_jwks_url(),
+        **jwt_settings(db),
         "allowed_origins": allowed_origins,
         "log_payloads": get_setting(db, "mcp_log_payloads", str(settings.MCP_LOG_PAYLOADS)).lower()
         in ("true", "1", "yes"),
@@ -434,6 +431,15 @@ def _auth0_jwks_url() -> str:
     if settings.AUTH0_DOMAIN:
         return f"https://{settings.AUTH0_DOMAIN}/.well-known/jwks.json"
     return ""
+
+
+def jwt_settings(db: Session) -> dict[str, str]:
+    """Whose tokens are accepted. Emptied on the page means the default, too."""
+    return {
+        "jwt_issuer": get_setting(db, "mcp_jwt_issuer") or settings.MCP_JWT_ISSUER or _auth0_issuer(),
+        "jwt_audience": get_setting(db, "mcp_jwt_audience") or settings.MCP_JWT_AUDIENCE or _auth0_audience(),
+        "jwt_jwks_url": get_setting(db, "mcp_jwt_jwks_url") or settings.MCP_JWT_JWKS_URL or _auth0_jwks_url(),
+    }
 
 
 def _build_team_rpm_overrides(db: Session, teams: list[Team]) -> dict:
