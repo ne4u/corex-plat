@@ -3185,6 +3185,62 @@ def _errorfiles_dir(listener: Listener) -> Path:
     return (_config_dir() / "errorfiles" / _safe_name(listener.name)).resolve()
 
 
+# Angie workers drop to `angie` after the master reads the config as root.
+# Files they serve have to be world-readable, and the directories on the
+# way have to be traversable. mkdir and write_text honour umask, and
+# write_text keeps an existing mode: a 0600 page is served as Angie's 403.
+_ANGIE_FILE_MODE = 0o644
+_ANGIE_DIR_TRAVERSE = 0o055
+
+
+def _angie_readable_file(path: Path) -> None:
+    os.chmod(path, _ANGIE_FILE_MODE)
+
+
+def _angie_traversable_dir(path: Path) -> None:
+    mode = path.stat().st_mode & 0o777
+    os.chmod(path, mode | _ANGIE_DIR_TRAVERSE | 0o700)
+
+
+def _ensure_angie_dir(path: Path) -> None:
+    """Create `path` and make it and its errorfiles parents traversable."""
+    path.mkdir(parents=True, exist_ok=True)
+    root = (_config_dir() / "errorfiles").resolve()
+    current = path.resolve()
+    while True:
+        if current.is_dir():
+            _angie_traversable_dir(current)
+        if current == root or current.parent == current:
+            break
+        current = current.parent
+
+
+def repair_angie_readable_files() -> None:
+    """Make files Angie workers serve readable, including ones an older
+    writer left 0600. Does not rewrite content, so pending changes stay
+    unapplied."""
+    beacon = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
+    try:
+        if beacon.parent.is_dir():
+            _angie_traversable_dir(beacon.parent)
+        if beacon.is_file():
+            _angie_readable_file(beacon)
+    except OSError as e:
+        logger.warning("Could not make the beacon script readable: %s", e)
+
+    root = _config_dir() / "errorfiles"
+    if not root.is_dir():
+        return
+    try:
+        for parent, _dirs, files in os.walk(root):
+            folder = Path(parent)
+            _angie_traversable_dir(folder)
+            for name in files:
+                _angie_readable_file(folder / name)
+    except OSError as e:
+        logger.warning("Could not make error pages readable: %s", e)
+
+
 # Internal locations of the pages, and of the rules that show one.
 _EP_PATH = "/_cx_ep/"
 
@@ -3222,10 +3278,12 @@ def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "",
 
     content = _EP_TEMPLATE_RE.sub(sub, content)
     d = _errorfiles_dir(listener) / "_cx_ep"
-    d.mkdir(parents=True, exist_ok=True)
+    _ensure_angie_dir(d)
     fname = f"{prefix}{ep.code}-{ep.id}.html"
-    (d / fname).write_text(content)
-    return str(d / fname)
+    dest = d / fname
+    dest.write_text(content)
+    _angie_readable_file(dest)
+    return str(dest)
 
 
 def _error_page_location(uri: str, path: str, ep) -> str:

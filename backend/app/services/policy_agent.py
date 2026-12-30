@@ -1345,6 +1345,8 @@ def write_beacon_js(text: str) -> None:
     tmp = None
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
+        parent_mode = dest.parent.stat().st_mode & 0o777
+        os.chmod(dest.parent, parent_mode | 0o055 | 0o700)
         fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".")
         with os.fdopen(fd, "w") as fh:
             fh.write(text)
@@ -1352,6 +1354,7 @@ def write_beacon_js(text: str) -> None:
             os.fsync(fh.fileno())
         os.chmod(tmp, 0o644)
         os.replace(tmp, dest)
+        os.chmod(dest, 0o644)
         tmp = None
     except OSError as e:
         logger.warning("Failed to write beacon JS file: %s", e)
