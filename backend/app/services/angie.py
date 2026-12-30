@@ -3185,6 +3185,90 @@ def _errorfiles_dir(listener: Listener) -> Path:
     return (_config_dir() / "errorfiles" / _safe_name(listener.name)).resolve()
 
 
+# Angie workers drop to `angie` after the master reads the config as root.
+# Files they serve have to be world-readable, and the directories on the
+# way have to be traversable. mkdir and write_text honour umask, and
+# write_text keeps an existing mode: a 0600 page is served as Angie's 403.
+# Workers open a known alias path, so directories only need execute.
+# Adding group/other read would make /app/data listable.
+_ANGIE_FILE_MODE = 0o644
+_ANGIE_DIR_TRAVERSE = 0o011
+
+
+def _angie_chmod(path: Path, mode: int) -> None:
+    """chmod a real file or directory. Never follow a symlink."""
+    if path.is_symlink():
+        return
+    try:
+        os.chmod(path, mode, follow_symlinks=False)
+    except NotImplementedError:
+        os.chmod(path, mode)
+
+
+def _angie_readable_file(path: Path) -> None:
+    _angie_chmod(path, _ANGIE_FILE_MODE)
+
+
+def _angie_traversable_dir(path: Path) -> None:
+    if path.is_symlink() or not path.is_dir():
+        return
+    mode = path.stat(follow_symlinks=False).st_mode & 0o777
+    _angie_chmod(path, mode | _ANGIE_DIR_TRAVERSE | 0o700)
+
+
+def _ensure_angie_dir(path: Path) -> None:
+    """Create `path` and make it and its errorfiles parents traversable."""
+    path.mkdir(parents=True, exist_ok=True)
+    root = (_config_dir() / "errorfiles").resolve()
+    current = path.resolve()
+    try:
+        current.relative_to(root)
+    except ValueError:
+        return
+    while True:
+        if current.is_dir():
+            _angie_traversable_dir(current)
+        if current == root:
+            break
+        current = current.parent
+
+
+def repair_angie_readable_files() -> None:
+    """Make files Angie workers serve readable, including ones an older
+    writer left 0600. Does not rewrite content, so pending changes stay
+    unapplied."""
+    beacon = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
+    try:
+        if not beacon.parent.is_symlink() and beacon.parent.is_dir():
+            _angie_traversable_dir(beacon.parent)
+        if (
+            not beacon.parent.is_symlink()
+            and not beacon.is_symlink()
+            and beacon.is_file()
+        ):
+            _angie_readable_file(beacon)
+    except OSError as e:
+        logger.warning("Could not make the beacon script readable: %s", e)
+
+    root = _config_dir() / "errorfiles"
+    if root.is_symlink() or not root.is_dir():
+        return
+    try:
+        for parent, dirs, files in os.walk(root, followlinks=False):
+            folder = Path(parent)
+            if folder.is_symlink():
+                dirs[:] = []
+                continue
+            _angie_traversable_dir(folder)
+            dirs[:] = [name for name in dirs if not (folder / name).is_symlink()]
+            for name in files:
+                path = folder / name
+                if not path.is_symlink():
+                    _angie_readable_file(path)
+    except OSError as e:
+        logger.warning("Could not make error pages readable: %s", e)
+
+
 # Internal locations of the pages, and of the rules that show one.
 _EP_PATH = "/_cx_ep/"
 
@@ -3222,10 +3306,12 @@ def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "",
 
     content = _EP_TEMPLATE_RE.sub(sub, content)
     d = _errorfiles_dir(listener) / "_cx_ep"
-    d.mkdir(parents=True, exist_ok=True)
+    _ensure_angie_dir(d)
     fname = f"{prefix}{ep.code}-{ep.id}.html"
-    (d / fname).write_text(content)
-    return str(d / fname)
+    dest = d / fname
+    dest.write_text(content)
+    _angie_readable_file(dest)
+    return str(dest)
 
 
 def _error_page_location(uri: str, path: str, ep) -> str:

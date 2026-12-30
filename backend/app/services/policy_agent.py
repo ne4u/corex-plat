@@ -1345,6 +1345,9 @@ def write_beacon_js(text: str) -> None:
     tmp = None
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
+        from .angie import _angie_readable_file, _angie_traversable_dir
+
+        _angie_traversable_dir(dest.parent)
         fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".")
         with os.fdopen(fd, "w") as fh:
             fh.write(text)
@@ -1352,6 +1355,8 @@ def write_beacon_js(text: str) -> None:
             os.fsync(fh.fileno())
         os.chmod(tmp, 0o644)
         os.replace(tmp, dest)
+        if not dest.parent.is_symlink() and not dest.is_symlink():
+            _angie_readable_file(dest)
         tmp = None
     except OSError as e:
         logger.warning("Failed to write beacon JS file: %s", e)

@@ -5,6 +5,7 @@ Its debug API shows that: `reloads` has the hashes of the running and of the ref
 
 import hashlib
 import io
+import os
 import threading
 import zipfile
 from pathlib import Path
@@ -179,6 +180,13 @@ def test_the_beacon_script_is_readable_by_angie(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "PAGE_PROTECT_BEACON_JS_PATH", str(path))
     policy_agent.write_beacon_js("/*! beacon */")
     assert path.read_text() == "/*! beacon */"
+    assert path.stat().st_mode & 0o777 == 0o644
+    old = os.umask(0o077)
+    try:
+        policy_agent.write_beacon_js("/*! beacon 2 */")
+    finally:
+        os.umask(old)
+    assert path.read_text() == "/*! beacon 2 */"
     assert path.stat().st_mode & 0o777 == 0o644
 
 

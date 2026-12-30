@@ -233,6 +233,14 @@ async def lifespan(app: FastAPI):
 
         resolve_pp_hasher_token(db)
         policy_agent.write_startup_bundle(db)
+        # Workers cannot read a 0600 beacon or error page. Repair the mode
+        # even when pending changes keep the bundle from being rewritten.
+        try:
+            from .services.angie import repair_angie_readable_files
+
+            repair_angie_readable_files()
+        except Exception as _r_exc:
+            logging.getLogger(__name__).warning("Could not repair Angie file modes: %s", _r_exc)
         # Seed vector.toml on first boot so the vector container has a valid
         # config; don't overwrite an existing file — pending DB changes stay
         # unapplied until the user applies them (config diff banner).
