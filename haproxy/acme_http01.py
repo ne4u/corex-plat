@@ -12,6 +12,8 @@ WEBROOT = os.environ.get("ACME_WEBROOT_PATH", "/app/data/acme-webroot")
 API_HOST = os.environ.get("ACME_CHALLENGE_BACKEND_HOST", "api")
 API_PORT = os.environ.get("ACME_CHALLENGE_BACKEND_PORT", "80")
 PREFIX = "/.well-known/acme-challenge/"
+# If the API is behind this HAProxy, the question comes back here.
+ASKED = "X-Corex-Acme-Asked"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -33,8 +35,12 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if self.headers.get(ASKED):
+            self.send_error(404)
+            return
         try:
-            with urllib.request.urlopen(f"http://{API_HOST}:{API_PORT}{path}", timeout=5) as resp:
+            request = urllib.request.Request(f"http://{API_HOST}:{API_PORT}{path}", headers={ASKED: "1"})
+            with urllib.request.urlopen(request, timeout=5) as resp:
                 data = resp.read()
                 self.send_response(resp.status)
                 self.send_header("Content-Type", resp.headers.get("Content-Type", "text/plain"))

@@ -8,6 +8,7 @@
     DELETE /files/<path>   delete one from a folder of policy files
     GET  /info     version/paths/uptime
     GET  /stats    HAProxy `show stat` CSV as rows
+    GET  /runtime  the answers to `show info`, `show cache` and `show stat`
 
 Runs inside the HAProxy container next to the master. Stdlib only.
 
@@ -22,6 +23,7 @@ Env:
 """
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -284,13 +286,21 @@ def _install(tmp: str) -> dict:
             previous = f.read()
     except FileNotFoundError:
         previous = None
-    os.replace(tmp, CONFIG_PATH)
+    _replace_config(tmp)
     result = _reload()
     if result.get("rejected") and previous is not None:
         with open(tmp, "wb") as f:
             f.write(previous)
-        os.replace(tmp, CONFIG_PATH)
+        _replace_config(tmp)
     return result
+
+
+def _replace_config(tmp: str) -> None:
+    """Under the lock of the entrypoint, which puts an older config back as soon
+    as that is valid, but not over a new one."""
+    with open(os.path.join(_data_dir(), ".config_write.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        os.replace(tmp, CONFIG_PATH)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -347,6 +357,13 @@ class Handler(BaseHTTPRequestHandler):
                 "engine": _haproxy_version(),
                 "proxy_engine": "haproxy",
             })
+        elif self.path == "/runtime":
+            # For the control plane, which reads them from the socket elsewhere.
+            try:
+                texts = {c: _socket_command(c) for c in ("show info", "show cache", "show stat")}
+                self._send(200, {"status": "ok", "texts": texts})
+            except Exception as e:
+                self._send(502, {"status": "error", "message": str(e)})
         elif self.path == "/stats":
             try:
                 self._send(200, {"status": "ok", "data": _status()})
