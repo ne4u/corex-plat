@@ -29,9 +29,16 @@ class Settings(BaseSettings):
         if url.startswith("sqlite") and v > 1:
             return 1
         return v
+    # Install-time data plane. Empty and unknown values mean Angie.
+    COREX_PROXY_ENGINE: str = "angie"
     HAPROXY_CONFIG_PATH: str = "data/haproxy.cfg"
     HAPROXY_SOCKET_PATH: str = "/var/run/haproxy.sock"
     HAPROXY_MASTER_SOCKET_PATH: str = "/var/run/haproxy-master.sock"
+    HAPROXY_CONTAINER_NAME: str = "dataplane"
+    HAPROXY_BINARY_PATH: str = "/usr/local/sbin/haproxy"
+    DATAPLANE_CONTAINER_NAME: str = ""
+    DATAPLANE_HOST_SERVICE: str = ""
+    K8S_DATAPLANE_CONTAINER: str = ""
     CERT_DIR: str = "certs"
 
     # Angie data plane (corex_plat replaces HAProxy)
@@ -442,7 +449,6 @@ class Settings(BaseSettings):
     HAPROXY_LOG_VIEWER_ENABLED: bool = True  # enable the /logs/recent Docker SDK log tailing endpoint
     HAPROXY_LOG_MAX_LEN: int = 65535  # max HAProxy log line length (HAProxy default 1024 truncates CSP report bodies)
     HAPROXY_LOG_RING_SIZE: int = 32 * 1024 * 1024  # `ring vector_tcp` buffer size — must exceed HAPROXY_LOG_MAX_LEN or large log lines never reach Vector
-    HAPROXY_CONTAINER_NAME: str = "corex"  # container name for Docker SDK log retrieval
 
     # Vector log pipeline (managed vector.dev sidecar/service)
     VECTOR_CONFIG_PATH: str = "data/vector/vector.toml"  # generated config on the shared haproxy data volume

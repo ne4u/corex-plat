@@ -73,6 +73,19 @@ class ImpactedImagesTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.impacted([path]), set())
 
+    def test_haproxy_inputs_impact_haproxy_only(self):
+        cases = [
+            "haproxy/Dockerfile",
+            "haproxy/entrypoint.sh",
+            "haproxy/keepalived_notify.sh",
+            "haproxy/receiver.py",
+            "haproxy/acme_http01.py",
+            "haproxy/haproxy.cfg",
+        ]
+        for path in cases:
+            with self.subTest(path=path):
+                self.assertEqual(self.impacted([path]), {"haproxy"})
+
     def test_angie_inputs_impact_angie_only(self):
         cases = [
             "angie/Dockerfile",
@@ -170,7 +183,7 @@ class ImpactedImagesTests(unittest.TestCase):
     def test_root_dockerignore_impacts_root_context_images(self):
         self.assertEqual(
             self.impacted([".dockerignore"]),
-            {"api", "angie", "mcp-server", "policy-agent", "mcp-gateway-rs", "xdp-guard"},
+            {"api", "angie", "haproxy", "mcp-server", "policy-agent", "mcp-gateway-rs", "xdp-guard"},
         )
 
     def test_multiple_impacts_are_union(self):

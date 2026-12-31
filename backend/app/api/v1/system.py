@@ -106,8 +106,16 @@ def system_health(
     """Return health status for key system components."""
     from ...core.valkey_client import health as valkey_health
 
-    # Angie status API reachability
-    angie_ok, _angie_err = _angie_reachable()
+    # Dataplane reachability: Angie status API, or HAProxy stats socket.
+    from ...services.proxy_engine import engine_label, installed_engine, is_haproxy
+
+    if is_haproxy():
+        from ...services.haproxy import show_info
+
+        info = show_info()
+        angie_ok, _angie_err = (bool(info), None if info else "HAProxy stats socket did not answer")
+    else:
+        angie_ok, _angie_err = _angie_reachable()
 
     # Valkey/Redis — live PING (the cached-client check would never reflect
     # an outage that starts after the first successful connection).
@@ -152,6 +160,9 @@ def system_health(
 
     return {
         "angie_api": {"available": angie_ok, "url": settings.ANGIE_API_URL},
+        "proxy_engine": installed_engine(db),
+        "proxy_engine_label": engine_label(installed_engine(db)),
+        "proxy_version": (get_runtime().dataplane_version() or "").splitlines()[0] if angie_ok else None,
         "database": _database_health(db),
         "valkey": valkey,
         "docker": {"available": rt_desc.get("available", False), "error": rt_desc.get("error")},
@@ -231,7 +242,7 @@ def _mcp_health(db: Session, user: User) -> dict[str, Any]:
 # Platform services an admin may restart from the dashboard. The backend api
 # container itself is deliberately excluded — restarting it mid-request would
 # kill the process serving the request. Keys match the compose/k8s service names.
-RESTARTABLE_SERVICES = frozenset({"angie", "vector", "policy-agent", "valkey", "mcp-gateway-rs", "mcp-server", "cap", "xdp-guard"})
+RESTARTABLE_SERVICES = frozenset({"dataplane", "angie", "vector", "policy-agent", "valkey", "mcp-gateway-rs", "mcp-server", "cap", "xdp-guard"})
 
 
 @router.post("/system/services/{service}/restart")

@@ -3,7 +3,7 @@
 # publish 443 on 0.0.0.0 there. 127.0.0.1 is free. `!override` replaces the
 # list in docker-compose.yml; without it, Compose would add to that list.
 services:
-  angie:
+  dataplane:
     ports: !override
       - "80:80"
       - "127.0.0.1:443:443"

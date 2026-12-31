@@ -92,12 +92,12 @@ def test_a_node_gets_everything_once(db, cluster):
     assert cluster.two.files() == _expected(cluster.home)
     assert (cluster.two.data / "angie.conf").read_bytes() == b"config 1\r\n"
     assert os.stat(cluster.two.data / "page-protect-beacon.js").st_mode & 0o777 == 0o644
-    assert [r.split()[0] for r in cluster.one.requests] == ["GET"], "it has the same folder"
+    assert [r.split()[1].split("?")[0] for r in cluster.one.requests] == ["/info", "/files"], "it has the same folder"
     assert not list(cluster.home.glob(".node-probe-*"))
 
     cluster.two.requests.clear()
     assert node_sync.sync_nodes(db) == {}
-    assert [r.split()[0] for r in cluster.two.requests] == ["GET"], "nothing changed"
+    assert [r.split()[1].split("?")[0] for r in cluster.two.requests] == ["/info", "/files"], "nothing changed"
 
 
 def test_config_and_bundle_come_after_the_files_and_deletions_last(db, cluster):
@@ -108,7 +108,8 @@ def test_config_and_bundle_come_after_the_files_and_deletions_last(db, cluster):
 
     calls = [r.split()[:2] for r in cluster.two.requests]
     kinds = [path if method == "POST" else method for method, path in calls]
-    assert kinds == ["GET", *["PUT"] * 7, "/config", "/bundle", "DELETE"]
+    assert kinds == ["GET", "GET", *["PUT"] * 7, "GET", "/config", "/bundle", "DELETE"]
+    assert [path.split("?")[0] for method, path in calls if method == "GET"] == ["/info", "/files", "/info"]
     assert not (cluster.two.data / "crs" / "3.3").exists()
 
 
@@ -122,7 +123,8 @@ def test_changes_without_an_apply(db, cluster):
 
     assert node_sync.sync_nodes(db) == {}
     assert cluster.two.files() == _expected(cluster.home)
-    assert [r.split()[0] for r in cluster.two.requests] == ["GET", "PUT", "DELETE"]
+    assert [r.split()[0] for r in cluster.two.requests] == ["GET", "GET", "PUT", "DELETE"]
+    assert cluster.two.requests[0].split()[1] == "/info"
     assert cluster.one.files()["crs/4.0/rules/a.conf"] == "rule a"
 
 
@@ -135,13 +137,13 @@ def test_a_config_for_an_older_image_is_sent_once(db, cluster):
 
     cluster.two.requests.clear()
     assert node_sync.sync_nodes(db) == {}
-    assert [r.split()[0] for r in cluster.two.requests] == ["GET"]
+    assert [r.split()[1].split("?")[0] for r in cluster.two.requests] == ["/info", "/files"]
 
     (cluster.home / "angie.conf").write_text(load.format("recode"))
     node_sync.sync_nodes(db)
     cluster.two.requests.clear()
     node_sync.sync_nodes(db)
-    assert [r.split()[0] for r in cluster.two.requests] == ["GET"]
+    assert [r.split()[1].split("?")[0] for r in cluster.two.requests] == ["/info", "/files"]
 
 
 def test_a_node_with_an_older_image_is_named_as_the_reason(db, cluster):

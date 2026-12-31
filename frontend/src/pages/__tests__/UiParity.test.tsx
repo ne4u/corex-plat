@@ -24,6 +24,7 @@ const apiMocks = vi.hoisted(() => ({
   settingsGet: vi.fn(),
   apiArmorSettingsGet: vi.fn(),
   cacheListConfigs: vi.fn(),
+  getSystemHealth: vi.fn(),
 }))
 
 vi.mock('../../services/api', () => ({
@@ -37,6 +38,7 @@ vi.mock('../../services/api', () => ({
   settings: { get: apiMocks.settingsGet },
   apiArmor: { settings: { get: apiMocks.apiArmorSettingsGet } },
   cache: { listConfigs: apiMocks.cacheListConfigs },
+  getSystemHealth: apiMocks.getSystemHealth,
   getErrorDetail: (err: any, fallback: string) => err?.response?.data?.detail || fallback,
 }))
 
@@ -57,6 +59,7 @@ describe('UI parity guards', () => {
     apiMocks.settingsGet.mockResolvedValue({ data: { value: 'false' } })
     apiMocks.apiArmorSettingsGet.mockResolvedValue({ data: { api_armor_enabled: false } })
     apiMocks.cacheListConfigs.mockResolvedValue({ data: [] })
+    apiMocks.getSystemHealth.mockResolvedValue({ data: { proxy_engine: 'angie' } })
     apiMocks.backendsCreate.mockResolvedValue({ data: {} })
     apiMocks.backendsUpdate.mockResolvedValue({ data: {} })
     apiMocks.backendsAddServer.mockResolvedValue({ data: {} })
@@ -82,6 +85,15 @@ describe('UI parity guards', () => {
   })
 
 
+
+  it('shows HAProxy-only backend fields on a HAProxy install', async () => {
+    apiMocks.getSystemHealth.mockResolvedValue({ data: { proxy_engine: 'haproxy' } })
+    render(<MemoryRouter><Backends /></MemoryRouter>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Backend' }))
+    expect(await screen.findByText('Stick Table')).toBeInTheDocument()
+    expect(screen.getByText('Redispatch')).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'hdr' })).toBeInTheDocument()
+  })
 
   it('strips deprecated advanced fields from backend and server write payloads', async () => {
     apiMocks.backendsList.mockResolvedValue({ data: [{ id: 1, name: 'be', mode: 'http', protocol: 'http', algorithm: 'roundrobin', servers: [] }] })

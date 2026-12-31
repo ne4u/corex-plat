@@ -84,8 +84,16 @@ def active(db: Session) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _config_file() -> Path:
+    """Config of the installed engine, from this module's settings object."""
+    from .proxy_engine import is_haproxy
+
+    path = settings.HAPROXY_CONFIG_PATH if is_haproxy() else settings.ANGIE_CONFIG_PATH
+    return Path(path)
+
+
 def _data_dir() -> Path:
-    return Path(os.path.abspath(settings.ANGIE_CONFIG_PATH)).parent
+    return Path(os.path.abspath(_config_file())).parent
 
 
 def _sha256(path: Path) -> str:
@@ -195,7 +203,7 @@ def _send_config(node: ha_service.HaproxyInstance, state: dict[str, Any], retry:
     Angie was reloaded."""
     reloaded = False
     to = {"base_url": node.url, "user": node.user, "password": node.password}
-    config = Path(settings.ANGIE_CONFIG_PATH)
+    config = _config_file()
     if config.exists() and (digest := _sha256(config)) != state.get("config"):
         known = _rejected.get(node.name)
         if known and not retry and known[0] == digest and time.monotonic() - known[1] < RETRY_REJECTED_SECONDS:
@@ -220,7 +228,7 @@ def _send_config(node: ha_service.HaproxyInstance, state: dict[str, Any], retry:
 def _reload_pod(node: ha_service.HaproxyInstance, reload: bool) -> None:
     """Reload a pod that uses our folder, if the config changed. Without
     Kubernetes, such a node is our own Angie, which the Apply has reloaded."""
-    pod, config = settings.COREX_POD_NAME, Path(settings.ANGIE_CONFIG_PATH)
+    pod, config = settings.COREX_POD_NAME, _config_file()
     if not pod or _swarm() or not config.exists():
         return
     digest = _sha256(config)
@@ -232,7 +240,12 @@ def _reload_pod(node: ha_service.HaproxyInstance, reload: bool) -> None:
 
 
 def _sync_node(node: ha_service.HaproxyInstance, *, in_apply: bool, reload: bool) -> None:
-    from .angie import apply_locked
+    from .proxy_engine import apply_locked, refuse_mixed_peer
+
+    try:
+        refuse_mixed_peer(dataplane.get_info(node.url, node.user, node.password))
+    except ValueError as exc:
+        raise NodeError(str(exc)) from exc
 
     with _client(node) as client:
         state = _node_state(client)

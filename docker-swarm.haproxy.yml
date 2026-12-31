@@ -1,0 +1,28 @@
+# HAProxy Swarm data plane. Used only when COREX_PROXY_ENGINE=haproxy.
+
+services:
+  api:
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data
+    environment:
+      - COREX_PROXY_ENGINE=haproxy
+      - HAPROXY_CONFIG_PATH=/app/data/haproxy.cfg
+      - HAPROXY_SOCKET_PATH=/var/run/haproxy.sock
+      - HAPROXY_CONTAINER_NAME=dataplane
+      - DATAPLANE_CONTAINER_NAME=dataplane
+      - ANGIE_CONTAINER_NAME=dataplane
+      - ANGIE_CONFIG_PATH=/app/data/haproxy.cfg
+
+  dataplane:
+    image: ${SWARM_ANGIE_IMAGE:-corex-plat-haproxy:latest}
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data
+      - ${DATA_DIR:-./data}/certs:/app/certs
+
+  policy-agent:
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data
+
+  vector:
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data:ro

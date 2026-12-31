@@ -22,6 +22,10 @@ image:
     repository: corex-plat-angie
     tag: latest
     pullPolicy: IfNotPresent
+  haproxy:
+    repository: corex-plat-haproxy
+    tag: latest
+    pullPolicy: IfNotPresent
   policyAgent:
     repository: corex-plat-policy-agent
     tag: latest
@@ -42,6 +46,10 @@ image:
     repository: timberio/vector
     tag: 0.64.0-alpine
     pullPolicy: IfNotPresent
+
+# angie (default) or haproxy. Chosen at install; the chart schedules only that sidecar.
+proxy:
+  engine: angie
 
 # -- The sidecar Pod (api + angie + policy-agent + vector)
 corexPod:

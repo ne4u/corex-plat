@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from ...models.models import NetworkList, RateLimit, Setting
 from ...models.security import SecurityRule
 from ...schemas.settings import AngieTuningState, AngieTuningUpdate, SettingCreate, SettingResponse
-from ...services import angie_tuning
+from ...services import angie_tuning, haproxy_tuning
+from ...services.proxy_engine import is_haproxy
 from ...services.rate_limits import reads_fields
 from ...services.security_rules import (
     FINGERPRINT_TOGGLE_FIELDS,
@@ -130,6 +131,8 @@ def get_angie_tuning(
     user=Depends(require_admin),
     _=Depends(rate_limit),
 ):
+    if is_haproxy(db):
+        raise HTTPException(status_code=400, detail="Angie tuning is only available on an Angie install")
     return angie_tuning.tuning_state(db)
 
 
@@ -145,6 +148,8 @@ def update_angie_tuning(
     The proxy buffer settings constrain each other, so they are checked as
     a group against the final state rather than one key at a time.
     """
+    if is_haproxy(db):
+        raise HTTPException(status_code=400, detail="Angie tuning is only available on an Angie install")
     err = angie_tuning.validate_pending(db, body.values)
     if err:
         raise HTTPException(status_code=400, detail=err)
@@ -175,6 +180,32 @@ def get_setting_endpoint(
     return row
 
 
+@router.get("/settings/haproxy/tuning", response_model=AngieTuningState)
+def get_haproxy_tuning(
+    db: Session = Depends(get_db),
+    user=Depends(require_admin),
+    _=Depends(rate_limit),
+):
+    if not is_haproxy(db):
+        raise HTTPException(status_code=400, detail="HAProxy tuning is only available on a HAProxy install")
+    return haproxy_tuning.tuning_state(db)
+
+
+@router.put("/settings/haproxy/tuning", response_model=AngieTuningState)
+def update_haproxy_tuning(
+    body: AngieTuningUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_admin),
+    _=Depends(rate_limit),
+):
+    if not is_haproxy(db):
+        raise HTTPException(status_code=400, detail="HAProxy tuning is only available on a HAProxy install")
+    try:
+        return haproxy_tuning.apply_update(db, body.values)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.put("/settings/{key}", response_model=SettingResponse)
 def update_setting_endpoint(
     key: str,
@@ -183,6 +214,11 @@ def update_setting_endpoint(
     user=Depends(require_admin),
     _=Depends(rate_limit),
 ):
+    if key == "proxy_engine":
+        raise HTTPException(
+            status_code=400,
+            detail="proxy_engine is chosen at install and cannot be changed on a live install",
+        )
     if key == "session_timeout_minutes":
         try:
             val = int(s_in.value)

@@ -114,6 +114,12 @@ def push_config(
     if not _enabled():
         return {"status": "ok", "message": "Remote node API is disabled; config not pushed"}
     try:
+        from .proxy_engine import refuse_mixed_peer
+
+        refuse_mixed_peer(get_info(base_url, user, password))
+    except ValueError as exc:
+        return {"status": "error", "message": str(exc)}
+    try:
         with _client(base_url, user, password) as c:
             r = c.post(
                 "/config",

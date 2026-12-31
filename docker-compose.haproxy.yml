@@ -1,0 +1,43 @@
+# HAProxy data plane. Used only when COREX_PROXY_ENGINE=haproxy.
+# The Angie image is not started. The service slot stays `dataplane`.
+
+services:
+  api:
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data
+    environment:
+      - COREX_PROXY_ENGINE=haproxy
+      - HAPROXY_CONFIG_PATH=/app/data/haproxy.cfg
+      - HAPROXY_SOCKET_PATH=/var/run/haproxy.sock
+      - HAPROXY_CONTAINER_NAME=dataplane
+      - DATAPLANE_CONTAINER_NAME=dataplane
+      - ANGIE_CONTAINER_NAME=dataplane
+      - ANGIE_CONFIG_PATH=/app/data/haproxy.cfg
+      - HAPROXY_BINARY_PATH=/usr/local/sbin/haproxy
+
+  dataplane:
+    image: ${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}/corex-plat-haproxy:${COREX_IMAGE_TAG:-main}
+    build:
+      context: .
+      dockerfile: haproxy/Dockerfile
+      args:
+        HAPROXY_VERSION: ${HAPROXY_VERSION:-3.5.2}
+        AWSLC_TAG: ${HAPROXY_AWSLC_TAG:-v5.19.0}
+        XNGIN_REF: ${HAPROXY_XNGIN_REF:-e3788bc81c9a435b32f0c08ddcb92cfe7ae09a2e}
+        RECODE_REF: ${HAPROXY_RECODE_REF:-b98abac28c70a4692ccf2c1c6695db5cbb78d42d}
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data
+      - ${DATA_DIR:-./data}/certs:/app/certs
+      - xngin-run:/run/xngin
+
+  policy-agent:
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data
+
+  vector:
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data:ro
+
+  mcp-gateway-rs:
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data

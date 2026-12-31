@@ -49,6 +49,7 @@ refuses() {
 
 render default
 render full "${HA[@]}" "${MCP[@]}"
+render haproxy --set proxy.engine=haproxy
 
 for chart in default full; do
     # The names of the pods in DNS come from the headless service.
@@ -64,6 +65,13 @@ for chart in default full; do
     # A node refuses these unless its kubelet allows them.
     has_not "$chart" 'net.core.somaxconn'
 done
+has default 'name: dataplane'
+has default 'corex-plat-angie'
+has default 'COREX_PROXY_ENGINE: "angie"'
+has_not default 'corex-plat-haproxy'
+has haproxy 'corex-plat-haproxy'
+has haproxy 'COREX_PROXY_ENGINE: "haproxy"'
+has_not haproxy 'corex-plat-angie'
 has default 'resourceNames: ["corex-corex-0"]'
 has default 'value: "127.0.0.1:9100"'
 has_not default 'HAPROXY_INSTANCES'

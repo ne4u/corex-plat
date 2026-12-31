@@ -298,6 +298,10 @@ _COREX_PARSE_JSON = r"""
 parsed, err = parse_json(.message)
 if err == null {
   . = merge!(., parsed)
+  # Some proxies emit the same JSON access log over syslog. Map leftover
+  # field names onto the names the sinks already expect.
+  if exists(.client) && !exists(.client_ip) { .client_ip = .client }
+  if exists(.time) && !exists(.ts) { .ts = .time }
 } else {
   # Not JSON — unexpected for the corex_json access log; keep the raw line
   # in .message rather than dropping it.

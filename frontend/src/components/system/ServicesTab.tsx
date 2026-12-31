@@ -5,7 +5,7 @@ import useAction from '../../hooks/useAction'
 import useLoad from '../../hooks/useLoad'
 import useSettingsForm from '../../hooks/useSettingsForm'
 import { readSettings } from '../../lib/settings'
-import { settings } from '../../services/api'
+import { getSystemHealth, settings } from '../../services/api'
 import { LoadState, SaveBar } from '../apiArmor/shared'
 import { Field, NumberField, Section } from '../pageProtect/formFields'
 import { TabHeader } from '../pageProtect/layout'
@@ -39,6 +39,7 @@ export default function ServicesTab() {
   const { data: status, error, reload } = useLoad(loadStatus)
   const { busy, run } = useAction()
 
+  const { data: health } = useLoad(() => getSystemHealth().then(({ data }) => data as { proxy_engine_label?: string; proxy_version?: string | null }))
   const download = () => void run('MaxMind GeoIP', async () => {
     const { ok, results } = (await settings.downloadGeoip()).data as { ok: boolean; results: { ok: boolean; error?: string }[] }
     await reload()
@@ -48,6 +49,11 @@ export default function ServicesTab() {
   return (
     <form onSubmit={submit} className="space-y-4">
       <TabHeader title={t('pages:system.tabs.services')} description={t('settings:services.description')} />
+      {health?.proxy_engine_label && (
+        <Section title={t('settings:services.proxyEngine')} help={t('settings:services.proxyEngineHelp')}>
+          <p className="text-sm">{health.proxy_engine_label}{health.proxy_version ? ` · ${health.proxy_version}` : ''}</p>
+        </Section>
+      )}
       <LoadState {...state} />
       {values && stored && (
         <>

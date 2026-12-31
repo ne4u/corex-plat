@@ -27,6 +27,21 @@ settings = get_settings()
 _PURGE_TIMEOUT = 10
 
 
+def _purge_haproxy_cache(backend_name: str) -> bool:
+    from .angie import _safe_name
+    from .runtime import get_runtime
+
+    cache_name = f"cache_{_safe_name(backend_name)}"
+    code, output = get_runtime().dataplane_exec(
+        ["sh", "-c", f"echo 'clear cache {cache_name}' | socat stdio {settings.HAPROXY_SOCKET_PATH}"],
+        timeout=8,
+    )
+    if code != 0:
+        logger.warning("HAProxy cache clear failed: %s", output)
+        return False
+    return True
+
+
 def _purge_zone(cache_id: str) -> bool:
     """PURGE a whole cache zone via the dataplane's /_purge endpoint."""
     base = getattr(settings, "ANGIE_API_URL", "http://127.0.0.1:8404/status/").rstrip("/")
@@ -77,7 +92,10 @@ def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
 
     # A backend switched to TCP keeps its cache config, but has no cache.
     if backend.protocol != "tcp" and (cc.disk_cache_enabled or cc.haproxy_enabled):
-        if _purge_zone(_zone_for_backend(backend)):
+        from .proxy_engine import is_haproxy
+
+        purged = _purge_haproxy_cache(backend.name) if is_haproxy() else _purge_zone(_zone_for_backend(backend))
+        if purged:
             disk_cleared = cc.disk_cache_enabled
             memory_cleared = cc.haproxy_enabled
             messages.append(f"Cache cleared for backend '{backend.name}'")
@@ -121,7 +139,10 @@ def clear_all_caches(db: Session) -> dict[str, Any]:
             backend = backends.get(cc.backend_id)
             if not backend:
                 continue
-            if _purge_zone(_zone_for_backend(backend)):
+            from .proxy_engine import is_haproxy
+
+            purged = _purge_haproxy_cache(backend.name) if is_haproxy() else _purge_zone(_zone_for_backend(backend))
+            if purged:
                 memory_cleared = memory_cleared or cc.haproxy_enabled
                 disk_cleared = disk_cleared or cc.disk_cache_enabled
             else:

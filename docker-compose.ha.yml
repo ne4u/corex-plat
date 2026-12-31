@@ -35,7 +35,7 @@ services:
   # -------------------------------------------------------------------------
   # angie (primary) — add HA env vars
   # -------------------------------------------------------------------------
-  angie:
+  dataplane:
     environment:
       - HA_ENABLED=true
       - KEEPALIVED_VIP=${KEEPALIVED_VIP:-}

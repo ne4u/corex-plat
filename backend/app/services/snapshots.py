@@ -89,6 +89,7 @@ _KEPT_SETTINGS = (
     "page_protect_events_last_id",
     "node_reload_wanted",
     "policy_agent_bundle_version",
+    "proxy_engine",
 )
 
 # A saved state or an export with this key is from after the disk cache lost its global switch.
@@ -96,11 +97,15 @@ DISK_CACHE_MARK = "disk_cache_without_switch"
 
 
 def _snapshot_path() -> str:
-    return os.path.join(os.path.dirname(settings.ANGIE_CONFIG_PATH), "config_snapshot.json")
+    from .proxy_engine import config_path
+
+    return os.path.join(os.path.dirname(config_path()), "config_snapshot.json")
 
 
 def _snapshots_dir() -> str:
-    return os.path.join(os.path.dirname(settings.ANGIE_CONFIG_PATH), "snapshots")
+    from .proxy_engine import config_path
+
+    return os.path.join(os.path.dirname(config_path()), "snapshots")
 
 
 def _jsonable(value: Any) -> Any:

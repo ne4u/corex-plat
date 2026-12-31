@@ -29,7 +29,9 @@ services:
       # --- Angie data plane (was HAPROXY_*) ---
       - ANGIE_CONFIG_PATH=/app/data/angie.conf
       - ANGIE_API_URL=http://angie:8404/status/
-      - ANGIE_CONTAINER_NAME=angie
+      - ANGIE_CONTAINER_NAME=dataplane
+      - DATAPLANE_CONTAINER_NAME=dataplane
+      - COREX_PROXY_ENGINE=${COREX_PROXY_ENGINE:-angie}
       - ANGIE_BINARY_PATH=/usr/sbin/angie
       - POLICY_AGENT_CONFIG_PATH=/app/data/policy-agent.json
       - POLICY_AGENT_LOG_PATH=/app/data/policy-agent.log
@@ -86,8 +88,8 @@ services:
     networks:
       - corex-net
 
-  angie:
-    container_name: angie
+  dataplane:
+    container_name: dataplane
     image: ${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}/corex-plat-angie:${COREX_IMAGE_TAG:-main}
     build:
       context: .
@@ -127,6 +129,7 @@ services:
         aliases:
           - haproxy   # transitional alias until backend envs migrate
           - angie
+          - dataplane
     user: "0:0"
     cap_add:
       - NET_ADMIN

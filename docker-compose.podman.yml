@@ -21,7 +21,7 @@ services:
     <<: *podman
     volumes:
       - /run/podman/podman.sock:/var/run/docker.sock
-  angie: *podman
+  dataplane: *podman
   policy-agent: *podman
   xdp-guard: *podman
   vector:

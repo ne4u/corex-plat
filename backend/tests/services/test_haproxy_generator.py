@@ -1,0 +1,115 @@
+"""HAProxy generator emits xngin, recode, native cache, ACME, and stats."""
+
+from app.models.cache import CacheConfig
+from app.models.proxy import FcgiApp
+from app.models.routing import Redirect, RequestHeader
+from app.services import haproxy
+from app.services.settings import set_setting
+from tests.factories import make_backend, make_listener, make_server
+
+
+def _http_stack(db, **listener_kw):
+    backend = make_backend(db, name="web")
+    make_server(db, backend.id, address="10.0.0.8", port=8080)
+    listener = make_listener(db, backend=backend, name="edge", **listener_kw)
+    return backend, listener
+
+
+def test_http_listener_emits_xngin_filter_and_policy_backend(db):
+    set_setting(db, "ja4h_enabled", "true")
+    _http_stack(db)
+    cfg = haproxy.generate_config(db)
+    assert "backend policy" in cfg
+    assert "server a1 unix@/run/xngin/policy.sock" in cfg
+    assert "filter xngin agent policy timeout 6s" in cfg
+    assert "ja4h-h3-host" in cfg
+    assert "request-body hold" in cfg
+    assert "fail open" in cfg
+    assert "frontend edge" in cfg
+    assert "bind 0.0.0.0:80" in cfg
+    assert "default_backend web" in cfg
+    assert "server srv1 10.0.0.8:8080" in cfg
+    assert "frontend stats" in cfg
+    assert "bind *:8404" in cfg
+    assert "backend acme_webroot" in cfg
+    assert "use_backend acme_webroot if is_acme" in cfg
+    assert "Coraza" not in cfg
+    assert "varnish" not in cfg.lower()
+    assert "lua-load" not in cfg
+
+
+def test_native_cache_and_recode(db):
+    backend, _listener = _http_stack(db)
+    backend.options = {
+        "compression_enabled": True,
+        "compression_algorithm": "zstd",
+        "img_2_webp_enabled": True,
+    }
+    db.add(CacheConfig(backend_id=backend.id, haproxy_enabled=True, haproxy_max_age=120, haproxy_total_max_size=50))
+    db.commit()
+    cfg = haproxy.generate_config(db)
+    assert "cache cache_web" in cfg
+    assert "http-request cache-use cache_web" in cfg
+    assert "http-response cache-store cache_web" in cfg
+    assert "recode-profile recode_web" in cfg
+    assert "filter recode recode_web" in cfg
+    assert "zstd on" in cfg
+    assert "webp on" in cfg
+
+
+def test_mcp_route_when_the_gateway_is_on(db):
+    set_setting(db, "mcp_gateway_enabled", "true")
+    _http_stack(db, options={"mcp_route_enabled": True})
+    cfg = haproxy.generate_config(db)
+    assert "backend mcp_gateway" in cfg
+    assert "use_backend mcp_gateway if is_mcp or is_mcp_oauth" in cfg
+
+
+def test_tcp_listener_skips_the_http_filter(db):
+    backend = make_backend(db, name="tcp_pool", protocol="tcp", mode="tcp")
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, name="tcp_in", protocol="tcp", mode="tcp", bind_port=9000)
+    cfg = haproxy.generate_config(db)
+    assert "frontend tcp_in" in cfg
+    assert "mode tcp" in cfg
+    assert "filter xngin" not in cfg.split("frontend tcp_in", 1)[1].split("backend", 1)[0]
+
+
+def test_tls_quic_redirect_headers_and_fastcgi(db, monkeypatch):
+    backend, listener = _http_stack(db, ssl_enabled=True, bind_port=443)
+    listener.quic = True
+    listener.force_https = False
+    db.add(Redirect(name="old", source="/old", target="https://example.test/new", code=302, listener_id=listener.id))
+    db.add(RequestHeader(name="trace", header="X-Trace", value="1", action="add", backend_id=backend.id))
+    app = FcgiApp(name="php", docroot="/srv/php", index="index.php")
+    db.add(app)
+    db.flush()
+    backend.fcgi_app_id = app.id
+    backend.protocol = "fastcgi"
+    db.commit()
+    monkeypatch.setattr(haproxy, "_listener_certs", lambda listener, db: ["/app/data/haproxy-certs/site.pem"])
+    cfg = haproxy.generate_config(db)
+    assert "bind 0.0.0.0:443 ssl crt /app/data/haproxy-certs/site.pem" in cfg
+    assert "bind quic4@0.0.0.0:443 ssl crt /app/data/haproxy-certs/site.pem alpn h3" in cfg
+    assert "http-request redirect location https://example.test/new code 302 if redir_" in cfg
+    assert "http-request add-header X-Trace 1" in cfg
+    assert "fcgi-app php" in cfg
+    assert "use-fcgi-app php" in cfg
+    assert "tune.bufsize 65536" in cfg
+
+
+def test_haproxy_tuning_overrides_defaults(db):
+    from app.services.settings import set_setting as store
+
+    store(db, "haproxy_nbthread", "4")
+    store(db, "haproxy_timeout_client", "30s")
+    _http_stack(db)
+    cfg = haproxy.generate_config(db)
+    assert "nbthread 4" in cfg
+    assert "timeout client 30s" in cfg
+
+
+def test_validate_accepts_generated_text_without_a_binary(db):
+    _http_stack(db)
+    ok, _out = haproxy.validate_config_text(haproxy.generate_config(db))
+    assert ok is True

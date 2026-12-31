@@ -24,6 +24,8 @@ INSTALL_DIR="${COREX_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 DATA_DIR_OPTION=""
 DATA_DIR_OPTION_SET=0
 ENABLE_XDP=0
+PROXY_ENGINE=""
+PROXY_ENGINE_SET=0
 # Overridden by scripts/test-install.sh only.
 PROC_MOUNTS="${COREX_PROC_MOUNTS:-/proc/mounts}"
 SYSTEMD_RUN_DIR="${COREX_SYSTEMD_RUN_DIR:-/run/systemd/system}"
@@ -132,6 +134,7 @@ Options:
   --path DIR               Installation root (default: /opt/corex_manager)
   --data-dir DIR           Persistent data directory, absolute path; fresh installs
                            only (default: <installation root>/data)
+  --proxy ENGINE           Data-plane proxy for a new install: angie (default) or haproxy
   --enable-xdp             Turn on the XDP host defense sidecar (not for Swarm; Linux
                            5.10+ with bpffs); saved in .env for later updates
   --ref REF                Git branch, tag, or commit (default: main)
@@ -867,6 +870,28 @@ provided_env_value() {
     printenv "$1" 2>/dev/null || true
 }
 
+record_proxy_engine() {
+    local env_file="$1" current wanted
+    current=$(env_get COREX_PROXY_ENGINE "$env_file")
+    [ -n "$current" ] || current=angie
+    case "$current" in
+        angie|haproxy) ;;
+        *) die "COREX_PROXY_ENGINE must be angie or haproxy" ;;
+    esac
+    if [ "$PROXY_ENGINE_SET" -eq 1 ]; then
+        wanted="$PROXY_ENGINE"
+        case "$wanted" in
+            angie|haproxy) ;;
+            *) die "--proxy must be angie or haproxy" ;;
+        esac
+        if [ -n "$(env_get COREX_PROXY_ENGINE "$env_file")" ] && [ "$wanted" != "$current" ]; then
+            die "this install already runs $current; changing the proxy is a new install"
+        fi
+        current="$wanted"
+    fi
+    set_env COREX_PROXY_ENGINE "$current" "$env_file"
+}
+
 create_or_update_env() {
     local example="$RELEASE_DIR/.env.example" env_file="$INSTALL_DIR/.env" key value provided
     local admin_generated=0
@@ -896,6 +921,7 @@ create_or_update_env() {
         fi
 
         generate_node_api_login "$env_file"
+        record_proxy_engine "$env_file"
 
         # PostgreSQL has explicit operational defaults; make them visible in the
         # generated env rather than relying on compose-file fallbacks.
@@ -928,6 +954,7 @@ create_or_update_env() {
         log "Using existing .env file; existing secrets and values will be preserved."
         migrate_renamed_env_keys "$env_file"
         append_missing_env_keys "$example" "$env_file"
+        record_proxy_engine "$env_file"
 
         # Shared secrets introduced by upgrades should not remain empty. The API
         # does not start without SECRET_KEY, MCP_SECRETS_KEY gates bundle authentication and the MCP
@@ -1058,6 +1085,14 @@ set_compose_files() {
     fi
     if [ "$TARGET" = "podman" ]; then
         COMPOSE_FILES+=( -f docker-compose.podman.yml )
+    fi
+    local engine
+    engine=$(env_get COREX_PROXY_ENGINE "$INSTALL_DIR/.env")
+    if [ "$engine" = "haproxy" ]; then
+        COMPOSE_FILES+=( -f docker-compose.haproxy.yml )
+        if is_true "$ha_enabled"; then
+            COMPOSE_FILES+=( -f docker-compose.ha.haproxy.yml )
+        fi
     fi
 }
 
@@ -1198,10 +1233,13 @@ podman_remove_boot_service() {
 
 # Compose would need BuildKit for this, which Podman does not have.
 podman_build_images() {
-    local entry name dockerfile context key value
+    local entry name dockerfile context key value proxy_image proxy_docker
+    proxy_image=$(proxy_image_name)
+    proxy_docker=angie/Dockerfile
+    [ "$proxy_image" = "corex-plat-haproxy" ] && proxy_docker=haproxy/Dockerfile
     local -a args entries=(
         "corex-plat-api backend/Dockerfile ."
-        "corex-plat-angie angie/Dockerfile ."
+        "$proxy_image $proxy_docker ."
         "corex-plat-policy-agent policy-agent/Dockerfile ."
         "corex-plat-frontend frontend/Dockerfile frontend"
         "corex-plat-mcp-gateway-rs mcp-gateway-rs/Dockerfile ."
@@ -1277,11 +1315,32 @@ bare_firewall_hint() {
 
 # Check whether CI published prebuilt images for the target commit. Public
 # GHCR packages allow anonymous manifest inspection without docker login.
+proxy_image_name() {
+    local engine=""
+    if [ "$PROXY_ENGINE_SET" -eq 1 ]; then
+        engine="$PROXY_ENGINE"
+    elif [ -f "$INSTALL_DIR/.env" ]; then
+        engine=$(env_get COREX_PROXY_ENGINE "$INSTALL_DIR/.env")
+    fi
+    if [ "$engine" = "haproxy" ]; then
+        printf '%s' corex-plat-haproxy
+    else
+        printf '%s' corex-plat-angie
+    fi
+}
+
 prebuilt_images_available() {
     local name
-    local -a names=("${PREBUILT_IMAGE_NAMES[@]}")
+    local -a names=()
     local engine=docker
     [ "$TARGET" != "podman" ] || engine=podman
+    for name in "${PREBUILT_IMAGE_NAMES[@]}"; do
+        if [ "$name" = "corex-plat-angie" ]; then
+            names+=("$(proxy_image_name)")
+        else
+            names+=("$name")
+        fi
+    done
     if uses_compose; then
         if xdp_requested; then
             names+=(corex-plat-xdp-guard)
@@ -1417,7 +1476,11 @@ swarm_build_images() {
     fi
 
     build_one_swarm_image corex-plat-api backend/Dockerfile .
-    build_one_swarm_image corex-plat-angie angie/Dockerfile .
+    if [ "$(env_get COREX_PROXY_ENGINE "$INSTALL_DIR/.env")" = "haproxy" ]; then
+        build_one_swarm_image corex-plat-haproxy haproxy/Dockerfile .
+    else
+        build_one_swarm_image corex-plat-angie angie/Dockerfile .
+    fi
     build_one_swarm_image corex-plat-policy-agent policy-agent/Dockerfile .
     build_one_swarm_image corex-plat-frontend frontend/Dockerfile frontend
     build_one_swarm_image corex-plat-mcp-gateway-rs mcp-gateway-rs/Dockerfile .
@@ -1464,7 +1527,7 @@ swarm_deploy() {
 
     stack_env+=(
         "SWARM_API_IMAGE=$(swarm_image_ref corex-plat-api)"
-        "SWARM_ANGIE_IMAGE=$(swarm_image_ref corex-plat-angie)"
+        "SWARM_ANGIE_IMAGE=$(swarm_image_ref "$(proxy_image_name)")"
         "SWARM_POLICY_AGENT_IMAGE=$(swarm_image_ref corex-plat-policy-agent)"
         "SWARM_FRONTEND_IMAGE=$(swarm_image_ref corex-plat-frontend)"
         "SWARM_MCP_GATEWAY_RS_IMAGE=$(swarm_image_ref corex-plat-mcp-gateway-rs)"
@@ -1472,6 +1535,9 @@ swarm_deploy() {
     )
 
     deploy_args=(docker stack deploy -c docker-swarm.yml)
+    if [ "$(env_get COREX_PROXY_ENGINE "$INSTALL_DIR/.env")" = "haproxy" ]; then
+        deploy_args+=(-c docker-swarm.haproxy.yml)
+    fi
     if [ -n "$REGISTRY" ]; then
         deploy_args+=(--with-registry-auth)
     fi
@@ -2042,6 +2108,12 @@ parse_args() {
             --keep-releases)
                 need_arg "$@"
                 KEEP_RELEASES="$2"
+                shift
+                ;;
+            --proxy)
+                need_arg "$@"
+                PROXY_ENGINE="$2"
+                PROXY_ENGINE_SET=1
                 shift
                 ;;
             --enable-xdp) ENABLE_XDP=1 ;;

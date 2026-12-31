@@ -35,7 +35,7 @@ ANGIE = "http://localhost"
 
 LONG_RUNNING = [
     "api",
-    "angie",
+    "dataplane",
     "policy-agent",
     "vector",
     "postgres",
@@ -54,6 +54,7 @@ ALL_CONTAINERS = sorted(LONG_RUNNING + ONE_SHOT)
 ANGIE_FAILURE_MARKERS = ("[emerg]", "[alert]")
 AGENT_FAILURE_MARKERS = ("panic", "failed to listen", "cannot parse")
 
+PROXY_ENGINE = os.environ.get("COREX_PROXY_ENGINE", "angie")
 COMPOSE = [
     "docker",
     "compose",
@@ -66,6 +67,8 @@ COMPOSE = [
     "-f",
     "scripts/ci_compose_smoke.override.yml",
 ]
+if PROXY_ENGINE == "haproxy":
+    COMPOSE.extend(["-f", "docker-compose.haproxy.yml"])
 
 _insecure_ctx = ssl.create_default_context()
 _insecure_ctx.check_hostname = False
@@ -291,7 +294,7 @@ def api_json(path: str, method: str = "GET", token: str | None = None, json_body
 
 def scan_dataplane_logs() -> None:
     for container, markers in (
-        ("angie", ANGIE_FAILURE_MARKERS),
+        ("dataplane", ANGIE_FAILURE_MARKERS),
         ("policy-agent", AGENT_FAILURE_MARKERS),
     ):
         result = subprocess.run(
@@ -315,7 +318,7 @@ def dump_diagnostics(env: dict) -> None:
     print("\n[smoke] ===== docker compose ps =====", flush=True)
     compose(env, "ps", "--all", check=False)
     print("\n[smoke] ===== service logs (tail) =====", flush=True)
-    for service in ["api", "angie", "policy-agent", "vector", "postgres", "valkey",
+    for service in ["api", "dataplane", "policy-agent", "vector", "postgres", "valkey",
                     "frontend", "mcp-gateway-rs", "mcp-server", "cap"]:
         print(f"\n[smoke] ----- logs: {service} -----", flush=True)
         compose(env, "logs", "--no-color", "--tail", "150", service, check=False)
@@ -654,11 +657,12 @@ def smoke(env: dict, env_values: dict[str, str]) -> None:
     wait_http("API direct health", f"{API}/api/v1/health", validate=is_api_health)
     wait_http("frontend HTML", "http://localhost:3000/")
     wait_http("frontend-to-API proxy", "http://localhost:3000/api/v1/health", validate=is_api_health)
-    wait_http("Angie status API", "http://localhost:8404/status/")
-    wait_http("Angie dataplane health", "http://localhost:8404/healthz")
+    if PROXY_ENGINE != "haproxy":
+        wait_http("Angie status API", "http://localhost:8404/status/")
+    wait_http("dataplane health", "http://localhost:8404/healthz")
     # The remote-node receiver is container-internal; probe it via exec.
     probe = run([
-        "docker", "exec", "angie", "python3", "-c",
+        "docker", "exec", "dataplane", "python3", "-c",
         "import urllib.request,os;"
         "u=os.environ.get('REMOTE_NODE_API_USER','admin');"
         "p=os.environ.get('REMOTE_NODE_API_PASSWORD','');"

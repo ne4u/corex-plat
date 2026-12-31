@@ -12,11 +12,15 @@ data:
   COREX_RUNTIME: "kubernetes"
   # Angie dataplane — pod-local containers share the XNAP socket dir and
   # the /status/ API over localhost.
-  ANGIE_CONTAINER_NAME: "angie"
-  ANGIE_CONFIG_PATH: "/app/data/angie.conf"
+  COREX_PROXY_ENGINE: {{ .Values.proxy.engine | default "angie" | quote }}
+  ANGIE_CONTAINER_NAME: "dataplane"
+  ANGIE_CONFIG_PATH: {{ if eq (.Values.proxy.engine | default "angie") "haproxy" }}"/app/data/haproxy.cfg"{{ else }}"/app/data/angie.conf"{{ end }}
+  HAPROXY_CONFIG_PATH: "/app/data/haproxy.cfg"
+  HAPROXY_SOCKET_PATH: "/var/run/haproxy.sock"
   ANGIE_API_URL: "http://127.0.0.1:8404/status/"
   ANGIE_BINARY_PATH: "/usr/sbin/angie"
-  K8S_ANGIE_CONTAINER: "angie"
+  K8S_ANGIE_CONTAINER: "dataplane"
+  K8S_DATAPLANE_CONTAINER: "dataplane"
   K8S_AGENT_CONTAINER: "policy-agent"
   K8S_VECTOR_CONTAINER: "vector"
   VECTOR_CONTAINER_NAME: "vector"

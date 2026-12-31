@@ -366,7 +366,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          for pkg in corex-plat-api corex-plat-angie corex-plat-policy-agent corex-plat-frontend \
+          for pkg in corex-plat-api corex-plat-angie corex-plat-haproxy corex-plat-policy-agent corex-plat-frontend \
               corex-plat-mcp-gateway-rs corex-plat-mcp-server corex-plat-xdp-guard; do
             echo "== $pkg =="
             ids=$(

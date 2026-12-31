@@ -84,8 +84,19 @@ def _validate_unsupported_defaults(
         )
 
 
+def _haproxy_install() -> bool:
+    from .proxy_engine import is_haproxy
+
+    return is_haproxy()
+
+
 def validate_backend_advanced_write(data: dict[str, Any], current: Any = None) -> None:
     """Reject new writes to backend fields with no runtime consumer."""
+    if _haproxy_install():
+        tunnel = data.get("timeout_tunnel")
+        if tunnel is not None and not 0 <= tunnel <= _LONGEST_TUNNEL_MS:
+            raise ValueError(f"backend timeout_tunnel must be from 0 to {_LONGEST_TUNNEL_MS} milliseconds")
+        return
     _validate_unsupported_defaults(data, _BACKEND_UNSUPPORTED_DEFAULTS, surface="backend", current=current)
     tunnel = data.get("timeout_tunnel")
     if tunnel is not None and not 0 <= tunnel <= _LONGEST_TUNNEL_MS:
@@ -139,6 +150,8 @@ def validate_server_advanced_write(
     PROXY-protocol server flags are implemented only for stream/TCP pools.
     HTTP Angie upstreams have no upstream PROXY-protocol directive.
     """
+    if _haproxy_install():
+        return
     _validate_unsupported_defaults(data, _SERVER_UNSUPPORTED_DEFAULTS, surface="server", current=current)
     if (backend_protocol or "http") == "tcp":
         return

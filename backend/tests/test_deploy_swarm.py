@@ -221,7 +221,7 @@ def test_the_mcp_gateway_trusts_its_own_angie_by_default(name, angies):
 
     # The names are those that containers on this network have for it.
     if name != "docker-compose.ha.yml":
-        assert "angie" in services
+        assert "dataplane" in services
     else:
         assert services["angie2"]["networks"]["corex-net"]["aliases"] == ["angie2"]
 

@@ -59,22 +59,30 @@ class HostRuntime(RuntimeBackend):
 
     def validate_dataplane_config(self, config_path: str) -> tuple[bool, str]:
         try:
-            code, output = self._exec("angie", ["angie", "-t", "-c", config_path], 30)
+            from ..proxy_engine import host_service_name, validate_command
+
+            code, output = self._exec(host_service_name(), validate_command(config_path), 30)
         except HostRuntimeError as exc:
             return False, f"angie container check failed: {exc}"
         return code == 0, output
 
     def dataplane_exec(self, command: list[str], timeout: int = 15) -> tuple[int, str]:
         try:
-            return self._exec("angie", command, timeout)
+            from ..proxy_engine import host_service_name
+
+            return self._exec(host_service_name(), command, timeout)
         except HostRuntimeError as exc:
             return -1, str(exc)
 
     def reload_dataplane(self) -> bool:
-        return self._done("signal", service="angie", signal="HUP")
+        from ..proxy_engine import host_service_name, reload_signal
+
+        return self._done("signal", service=host_service_name(), signal=reload_signal())
 
     def dataplane_version(self) -> str | None:
-        code, output = self.dataplane_exec(["angie", "-V"])
+        from ..proxy_engine import version_command
+
+        code, output = self.dataplane_exec(version_command())
         return output if code == 0 and output else None
 
     def dataplane_logs(
@@ -84,7 +92,9 @@ class HostRuntime(RuntimeBackend):
         timestamps: bool = False,
     ) -> str:
         try:
-            return _request("logs", service="angie", tail=tail, since=since, timestamps=timestamps)["output"]
+            from ..proxy_engine import host_service_name
+
+            return _request("logs", service=host_service_name(), tail=tail, since=since, timestamps=timestamps)["output"]
         except HostRuntimeError as exc:
             logger.warning("Could not read the Angie log: %s", exc)
             return ""
@@ -127,10 +137,14 @@ class HostRuntime(RuntimeBackend):
         }
 
     def is_available(self) -> bool:
-        return self._status("angie")["available"]
+        from ..proxy_engine import host_service_name
+
+        return self._status(host_service_name())["available"]
 
     def describe(self) -> dict:
-        status = self._status("angie")
+        from ..proxy_engine import host_service_name
+
+        status = self._status(host_service_name())
         return {key: status[key] for key in ("available", "error", "type")}
 
     def describe_vector(self) -> dict:

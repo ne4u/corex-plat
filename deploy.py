@@ -182,6 +182,10 @@ SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
         "rebuild": ["angie/"],
         "restart": [],
     },
+    "haproxy": {
+        "rebuild": ["haproxy/"],
+        "restart": [],
+    },
     "policy-agent": {
         # Build context is the repo root: policy-agent/ (src + vendored
         # xngin-rs) plus the shared in-repo crates under crates/.
@@ -206,7 +210,7 @@ SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
 }
 
 # Services that have a Dockerfile (can be rebuilt)
-BUILDABLE_SERVICES = {"api", "angie", "policy-agent", "frontend", "mcp-gateway-rs"}
+BUILDABLE_SERVICES = {"api", "angie", "haproxy", "policy-agent", "frontend", "mcp-gateway-rs"}
 
 # Swarm image build (context relative to the release root, Dockerfile path
 # relative to the context). Rust images build from the repo root because they
@@ -214,6 +218,7 @@ BUILDABLE_SERVICES = {"api", "angie", "policy-agent", "frontend", "mcp-gateway-r
 SWARM_BUILD_SPECS = {
     "api": (".", "backend/Dockerfile"),
     "angie": (".", "angie/Dockerfile"),
+    "haproxy": (".", "haproxy/Dockerfile"),
     "policy-agent": (".", "policy-agent/Dockerfile"),
     "frontend": ("frontend", "Dockerfile"),
     "mcp-gateway-rs": (".", "mcp-gateway-rs/Dockerfile"),
@@ -232,7 +237,12 @@ OPT_IN_SERVICES = {"xdp-guard"}
 # changes to it have no runtime effect on an existing deploy (the remote .env
 # is already seeded), so it only warrants an advisory note, not a rebuild.
 # Edit the remote .env by hand and use --force-rebuild to pick it up.
-FULL_REDEPLOY_PATHS = {"docker-compose.yml", "docker-compose.ha.yml"}
+FULL_REDEPLOY_PATHS = {
+    "docker-compose.yml",
+    "docker-compose.ha.yml",
+    "docker-compose.haproxy.yml",
+    "docker-compose.ha.haproxy.yml",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +256,7 @@ HELM_CHART_PATH = PROJECT_ROOT / "k8s" / "charts" / "corex-manager"
 K8S_SERVICE_TO_IMAGE_KEY = {
     "api": "image.api.tag",
     "angie": "image.angie.tag",
+    "haproxy": "image.haproxy.tag",
     "policy-agent": "image.policyAgent.tag",
     "frontend": "image.frontend.tag",
 }
@@ -254,6 +265,7 @@ K8S_SERVICE_TO_IMAGE_KEY = {
 K8S_IMAGE_NAMES = {
     "api": "corex-plat-api",
     "angie": "corex-plat-angie",
+    "haproxy": "corex-plat-haproxy",
     "policy-agent": "corex-plat-policy-agent",
     "frontend": "corex-plat-frontend",
 }
@@ -270,6 +282,7 @@ SWARM_STACK_FILE = "docker-swarm.yml"
 SWARM_IMAGE_NAMES = {
     "api": "corex-plat-api",
     "angie": "corex-plat-angie",
+    "haproxy": "corex-plat-haproxy",
     "policy-agent": "corex-plat-policy-agent",
     "frontend": "corex-plat-frontend",
 }
@@ -568,16 +581,19 @@ def _detect_ha_enabled(
     return val in ("true", "1", "yes")
 
 
-def _compose_cmd(ha_enabled: bool, *args: str) -> str:
-    """Build a docker compose command, including the HA override when enabled.
+_COMPOSE_PROXY_ENGINE = "angie"
 
-    When HA is disabled, returns a plain ``docker compose ...`` command
-    (preserving the original behavior). When HA is enabled, returns
-    ``docker compose -f docker-compose.yml -f docker-compose.ha.yml ...``.
-    """
+
+def _compose_cmd(ha_enabled: bool, *args: str) -> str:
+    """Build a docker compose command, including the HA and HAProxy overrides."""
+    files = ["-f", "docker-compose.yml"]
     if ha_enabled:
-        return "docker compose -f docker-compose.yml -f docker-compose.ha.yml " + " ".join(args)
-    return "docker compose " + " ".join(args)
+        files += ["-f", "docker-compose.ha.yml"]
+    if _COMPOSE_PROXY_ENGINE == "haproxy":
+        files += ["-f", "docker-compose.haproxy.yml"]
+        if ha_enabled:
+            files += ["-f", "docker-compose.ha.haproxy.yml"]
+    return "docker compose " + " ".join(files + list(args))
 
 
 def _detect_ha_state_change(
@@ -839,6 +855,9 @@ def _build_image_local(service: str, image_tag: str = "latest") -> int:
     elif service == "angie":
         context = str(PROJECT_ROOT)
         dockerfile = "angie/Dockerfile"
+    elif service == "haproxy":
+        context = str(PROJECT_ROOT)
+        dockerfile = "haproxy/Dockerfile"
     elif service == "frontend":
         context = str(PROJECT_ROOT / "frontend")
         dockerfile = "Dockerfile"
@@ -854,7 +873,8 @@ def _build_image_local(service: str, image_tag: str = "latest") -> int:
 
 
 def _helm_upgrade(release_name: str, namespace: str, values_file: str | None,
-                  image_overrides: dict[str, str], dry_run: bool = False) -> int:
+                  image_overrides: dict[str, str], dry_run: bool = False,
+                  proxy_engine: str = "angie") -> int:
     """Run helm upgrade --install for the corex-manager chart."""
     cmd = [
         "helm", "upgrade", "--install", release_name,
@@ -864,6 +884,7 @@ def _helm_upgrade(release_name: str, namespace: str, values_file: str | None,
     ]
     if values_file:
         cmd.extend(["-f", values_file])
+    cmd.extend(["--set", f"proxy.engine={proxy_engine}"])
     # Set image tags for rebuilt services
     for service, tag in image_overrides.items():
         image_key = K8S_SERVICE_TO_IMAGE_KEY.get(service)
@@ -1096,7 +1117,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         f"cd {shlex.quote(remote_path)} && "
         f"set -a && . ./.env && set +a && "
         f"DATA_DIR=${{DATA_DIR:-./data}} && "
-        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgresql\" "
+        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/haproxy\" \"$DATA_DIR/postgresql\" "
         f"\"$DATA_DIR/valkey\" \"$DATA_DIR/certs\""
         + (f" {ha_dirs_cmd}" if ha_dirs_cmd else ""),
         ssh_password,
@@ -1112,6 +1133,10 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         host, user, ssh_password, sudo_prefix, remote_path,
         _ENSURE_MCP_TOKENS_CMD,
     )
+    engine = _record_remote_proxy_engine(
+        host, user, ssh_password, sudo_prefix, remote_path, args.proxy, "--proxy" in sys.argv
+    )
+    print(f"Data-plane proxy: {engine}")
 
     # ------------------------------------------------------------------
     # Execute deploy plan
@@ -1232,7 +1257,43 @@ def _detect_swarm_active(host: str, user: str, ssh_password: str) -> bool:
 
 def _stack_cmd(stack_name: str, *args: str) -> str:
     """Build a docker stack deploy command."""
-    return f"docker stack deploy -c {SWARM_STACK_FILE} {stack_name} " + " ".join(args)
+    files = f"-c {SWARM_STACK_FILE}"
+    if _COMPOSE_PROXY_ENGINE == "haproxy":
+        files += " -c docker-swarm.haproxy.yml"
+    return f"docker stack deploy {files} {stack_name} " + " ".join(args)
+
+
+def _record_remote_proxy_engine(
+    host: str, user: str, ssh_password: str, sudo_prefix: str, remote_path: str, wanted: str, explicit: bool
+) -> str:
+    """Keep the engine already on the host. A new deploy writes `--proxy`."""
+    global _COMPOSE_PROXY_ENGINE
+    rc, out = _ssh_capture(
+        host, user,
+        f"cd {shlex.quote(remote_path)} && "
+        f"set -a && . ./.env 2>/dev/null && set +a && "
+        f'echo "${{COREX_PROXY_ENGINE:-}}"',
+        ssh_password,
+    )
+    current = (out.strip().splitlines()[-1] if rc == 0 and out.strip() else "") or ""
+    if current in ("angie", "haproxy"):
+        if explicit and wanted != current:
+            print(
+                f"Error: this deploy already runs {current}; changing the proxy is a new install.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        engine = current
+    else:
+        engine = wanted if wanted in ("angie", "haproxy") else "angie"
+        _remote_docker(
+            host, user, ssh_password, sudo_prefix, remote_path,
+            "grep -q '^COREX_PROXY_ENGINE=' .env && "
+            f"sed -i 's/^COREX_PROXY_ENGINE=.*/COREX_PROXY_ENGINE={engine}/' .env || "
+            f"printf '\\nCOREX_PROXY_ENGINE={engine}\\n' >> .env",
+        )
+    _COMPOSE_PROXY_ENGINE = engine
+    return engine
 
 
 def _deploy_swarm(args: argparse.Namespace) -> int:
@@ -1385,6 +1446,10 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         host, user, ssh_password, sudo_prefix, remote_path,
         "test -f .env || cp .env.example .env",
     )
+    engine = _record_remote_proxy_engine(
+        host, user, ssh_password, sudo_prefix, remote_path, args.proxy, "--proxy" in sys.argv
+    )
+    print(f"Data-plane proxy: {engine}")
 
     # After it, because DATA_DIR comes from there. Unlike Compose, Swarm does not
     # create the source of a bind mount.
@@ -1398,7 +1463,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         f"cd {shlex.quote(remote_path)} && "
         f"set -a && . ./.env && set +a && "
         f"DATA_DIR=${{DATA_DIR:-./data}} && "
-        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgresql\" "
+        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/haproxy\" \"$DATA_DIR/postgresql\" "
         f"\"$DATA_DIR/valkey\" \"$DATA_DIR/certs\""
         + (f" {ha_dirs_cmd}" if ha_dirs_cmd else ""),
         ssh_password,
@@ -1712,6 +1777,9 @@ def _deploy_k8s(args: argparse.Namespace, target: str) -> int:
             elif service == "angie":
                 ctx = str(remote_path)
                 df = "angie/Dockerfile"
+            elif service == "haproxy":
+                ctx = str(remote_path)
+                df = "haproxy/Dockerfile"
             elif service == "policy-agent":
                 ctx = f"{remote_path}/policy-agent"
                 df = "Dockerfile"
@@ -1742,7 +1810,17 @@ def _deploy_k8s(args: argparse.Namespace, target: str) -> int:
 
         # Helm upgrade on remote
         print(f"\n  Running helm upgrade on remote...")
-        helm_set_args = []
+        helm_engine = args.proxy if "--proxy" in sys.argv else (
+            (remote_manifest or {}).get("proxy_engine") or args.proxy
+        )
+        if "--proxy" in sys.argv and remote_manifest and remote_manifest.get("proxy_engine") not in (None, "", helm_engine):
+            print(
+                f"Error: this deploy already runs {remote_manifest.get('proxy_engine')}; "
+                "changing the proxy is a new install.",
+                file=sys.stderr,
+            )
+            return 1
+        helm_set_args = ["--set", f"proxy.engine={helm_engine}"]
         for service, tag in image_overrides.items():
             image_key = K8S_SERVICE_TO_IMAGE_KEY.get(service)
             if image_key:
@@ -1775,6 +1853,7 @@ def _deploy_k8s(args: argparse.Namespace, target: str) -> int:
         manifest = {
             "deployed_at": datetime.now(UTC).isoformat(),
             "files": local_hashes,
+            "proxy_engine": helm_engine,
         }
         _upload_manifest(host, user, ssh_password, "", remote_path, manifest)
 
@@ -1798,7 +1877,17 @@ def _deploy_k8s(args: argparse.Namespace, target: str) -> int:
 
         # Helm upgrade locally
         print(f"\n  Running helm upgrade...")
-        rc = _helm_upgrade(release_name, namespace, values_file, image_overrides)
+        helm_engine = args.proxy if "--proxy" in sys.argv else (
+            (remote_manifest or {}).get("proxy_engine") or args.proxy
+        )
+        if "--proxy" in sys.argv and remote_manifest and remote_manifest.get("proxy_engine") not in (None, "", helm_engine):
+            print(
+                f"Error: this deploy already runs {remote_manifest.get('proxy_engine')}; "
+                "changing the proxy is a new install.",
+                file=sys.stderr,
+            )
+            return 1
+        rc = _helm_upgrade(release_name, namespace, values_file, image_overrides, proxy_engine=helm_engine)
         if rc != 0:
             print("Error: helm upgrade failed.", file=sys.stderr)
             return 1
@@ -1808,6 +1897,7 @@ def _deploy_k8s(args: argparse.Namespace, target: str) -> int:
         manifest = {
             "deployed_at": datetime.now(UTC).isoformat(),
             "files": local_hashes,
+            "proxy_engine": helm_engine,
         }
         (PROJECT_ROOT / MANIFEST_FILENAME).write_text(json.dumps(manifest, indent=2, sort_keys=True))
 
@@ -1824,6 +1914,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Deploy coreX Manager to Docker, Docker Swarm, or Kubernetes.")
     parser.add_argument("--target", choices=["docker", "swarm", "k8s-remote", "k8s-cluster"],
                         default="docker", help="Deployment target (default: docker)")
+    parser.add_argument("--proxy", choices=["angie", "haproxy"], default="angie",
+                        help="Data-plane proxy for a new deploy (default: angie)")
     parser.add_argument("--host", help="Remote host IP or hostname")
     parser.add_argument("--user", help="Remote SSH user")
     parser.add_argument("--password", help="SSH password (will be prompted if omitted)")

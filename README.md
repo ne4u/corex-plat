@@ -4,11 +4,13 @@
 
 **Website: [www.corex.app](https://www.corex.app)**
 
-A full-featured control plane, data plane, and modern web GUI for Angie —
-load balancing, TLS, WAF, caching, bot protection, and API security, managed
-from one place.
+A full-featured control plane, data plane, and modern web GUI for Angie or
+HAProxy — load balancing, TLS, WAF, caching, bot protection, and API security,
+managed from one place.
 
-The coreX Platform generates and hot-reloads Angie configuration from a friendly
+The operator chooses the data-plane proxy at install (`install.sh --proxy angie|haproxy`).
+The default is Angie. One install runs exactly one of those proxies. The coreX
+Platform generates and hot-reloads that proxy's configuration from a friendly
 UI/REST API, and orchestrates the surrounding data-plane services (Rust policy
 agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 

@@ -56,9 +56,9 @@ class GeoIpDownloader(PeriodicTask):
                 # reload picks up freshly downloaded DBs (no map files —
                 # ngx_http_geoip2_module reads .mmdb directly).
                 if result.get("ok"):
-                    from . import angie
+                    from .proxy_engine import reload_proxy
 
-                    angie.reload_angie()
+                    reload_proxy()
                 self.last_status = {
                     "ts": datetime.now(UTC).isoformat(),
                     "ok": True,

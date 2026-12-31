@@ -18,7 +18,9 @@ import {
   validateTuningValue,
 } from '../../lib/angieTuning'
 import { notifyConfigChanged } from '../../lib/configStatus'
+import { useProxyEngine } from '../../hooks/useProxyEngine'
 import { getErrorDetail, settings } from '../../services/api'
+import HaproxyPerformanceTab from './HaproxyPerformanceTab'
 import { LoadState, SaveBar } from '../apiArmor/shared'
 import { Section, Toggle } from '../pageProtect/formFields'
 import { TabHeader } from '../pageProtect/layout'
@@ -98,6 +100,12 @@ function effective(state: FormState, key: string): string | null {
 }
 
 export default function PerformanceTab() {
+  const engine = useProxyEngine()
+  if (engine === 'haproxy') return <HaproxyPerformanceTab />
+  return <AngiePerformanceTab />
+}
+
+function AngiePerformanceTab() {
   const { t } = useTranslation(['pages', 'common'])
   const p = useCallback((key: string, opts?: Record<string, unknown>) => t(`pages:globalOptions.performance.${key}`, { ...opts }), [t])
 

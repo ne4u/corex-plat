@@ -18,9 +18,9 @@ from ..schemas.config import (
     ConfigSnapshotResponse,
     ConfigSnapshotRollbackResponse,
 )
-from ..services.angie import generate_config
 from ..services.health_sync import normalize_angie_runtime_health
 from ..services.policy_agent import generate_bundle
+from ..services.proxy_engine import config_filename, config_path, generate_config
 from ..services.settings import get_setting, set_setting
 from ..services.tasks import get_task, queue_task
 
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 def _artifact_texts_differ(label: str, left: str, right: str) -> bool:
-    if label == "angie.conf":
+    if label in {"angie.conf", "haproxy.cfg"}:
         return normalize_angie_runtime_health(left) != normalize_angie_runtime_health(right)
     return left != right
 
@@ -59,12 +59,10 @@ def _read_current_config(path: str) -> str:
 
 def _config_status_data(db: Session) -> tuple[bool, dict[str, str], dict[str, str]]:
     cfg = get_settings()
-    # Two generated artifacts replace the old haproxy.cfg/coraza.cfg/
-    # coraza-spoa.yaml/risk_rules_data.lua/varnish.vcl set: the policy-agent
-    # bundle carries WAF profiles, security rules, lists, rate limits, and
-    # risk config as JSON; angie.conf carries caching (proxy_cache zones).
+    # Two generated artifacts: the installed proxy's config and the
+    # policy-agent bundle (WAF, rules, lists, rate limits, risk).
     files: list[tuple[str, str, Any]] = [
-        ("angie.conf", cfg.ANGIE_CONFIG_PATH, generate_config),
+        (config_filename(), config_path(), generate_config),
         ("policy-agent.json", cfg.POLICY_AGENT_CONFIG_PATH, generate_bundle),
     ]
 
@@ -227,19 +225,20 @@ def cert_path_changes_state(db: Session, dir_swaps: list[tuple[str, str]]) -> tu
     if not swaps:
         return (False, False)
     unapplied, current, generated = _config_status_data(db)
-    applied_angie = current.get("angie.conf", "")
-    if not applied_angie or not any(old_prefix in applied_angie for old_prefix, _ in swaps):
+    label = config_filename()
+    applied_proxy = current.get(label, "")
+    if not applied_proxy or not any(old_prefix in applied_proxy for old_prefix, _ in swaps):
         return (False, False)
     if not unapplied:
         return (False, False)
-    if any(current[lbl] != generated[lbl] for lbl in current if lbl != "angie.conf"):
+    if any(current[lbl] != generated[lbl] for lbl in current if lbl != label):
         return (True, False)
-    patched = applied_angie
+    patched = applied_proxy
     for old_prefix, new_prefix in swaps:
         patched = patched.replace(old_prefix, new_prefix)
     return (
         True,
-        not _artifact_texts_differ("angie.conf", patched, generated.get("angie.conf", "")),
+        not _artifact_texts_differ(label, patched, generated.get(label, "")),
     )
 
 
@@ -378,7 +377,7 @@ def preview_all_configs(db: Session) -> dict[str, str]:
     """
     cfg = get_settings()
     configs: dict[str, str] = {}
-    configs["angie.conf"] = generate_config(db)
+    configs[config_filename()] = generate_config(db)
     from ..services.policy_agent import redact_bundle_text
 
     configs["policy-agent.json"] = redact_bundle_text(generate_bundle(db))
@@ -497,11 +496,12 @@ def flag_outdated_config(db: Session) -> None:
     Only an Apply writes it, so after an upgrade the proxy keeps what the
     version before generated, and the counters do not know that it is outdated.
     """
-    path = get_settings().ANGIE_CONFIG_PATH
+    path = config_path()
+    label = config_filename()
     if not os.path.exists(path) or get_config_status(db):
         return
-    if _artifact_texts_differ("angie.conf", _read_current_config(path), generate_config(db)):
-        logger.warning("The live Angie config is from another version of coreX; apply the configuration to update it")
+    if _artifact_texts_differ(label, _read_current_config(path), generate_config(db)):
+        logger.warning("The live proxy config is from another version of coreX; apply the configuration to update it")
         invalidate_config_status()
 
 
@@ -511,13 +511,13 @@ def apply_unless_pending(
     """Apply a change that was just made, unless others were `pending` before
     it: those must not go live with it, so it waits for the next Apply.
     `undo` takes it back if it is rejected. → (does it run, why it was rejected)"""
-    from . import angie
+    from .proxy_engine import apply_config
 
     if pending:
         invalidate_config_status()
         return False, None
     try:
-        result = angie.apply_config(db, created_by=created_by, comment=comment)
+        result = apply_config(db, created_by=created_by, comment=comment)
     except Exception as exc:
         logger.exception("%s failed", comment)
         db.rollback()
@@ -538,7 +538,7 @@ def get_config_diff(db: Session) -> dict:
 
     for label in current:
         left, right = current[label], generated[label]
-        if label == "angie.conf":
+        if label in {"angie.conf", "haproxy.cfg"}:
             left = normalize_angie_runtime_health(left)
             right = normalize_angie_runtime_health(right)
         if left == right:
@@ -557,6 +557,6 @@ def get_config_diff(db: Session) -> dict:
     return {
         "unapplied": unapplied,
         "diff": "\n\n".join(parts),
-        "current": current.get("angie.conf", ""),
-        "generated": generated.get("angie.conf", ""),
+        "current": current.get(config_filename(), ""),
+        "generated": generated.get(config_filename(), ""),
     }

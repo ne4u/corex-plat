@@ -284,6 +284,11 @@ jobs:
       - name: Validate Docker Compose HA configuration
         run: docker compose -f docker-compose.yml -f docker-compose.ha.yml config --quiet
 
+      - name: Validate Docker Compose HAProxy configuration
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.haproxy.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.ha.yml -f docker-compose.haproxy.yml -f docker-compose.ha.haproxy.yml config --quiet
+
       - name: Validate Docker Compose configuration for Podman
         run: |
           docker compose -f docker-compose.yml -f docker-compose.podman.yml config --quiet
@@ -302,6 +307,8 @@ jobs:
           set -a && . ./.env && set +a
           docker stack config -c docker-swarm.yml >/dev/null
           docker stack config -c docker-swarm.yml -c docker-swarm.xdp.yml >/dev/null
+          docker compose -f docker-swarm.yml -f docker-swarm.haproxy.yml config --quiet
+          docker stack config -c docker-swarm.yml -c docker-swarm.haproxy.yml >/dev/null
 
       - name: Validate Helm chart
         run: scripts/test-helm-chart.sh
@@ -464,6 +471,125 @@ jobs:
       - name: Run Compose runtime smoke test
         run: python3 scripts/ci_compose_smoke.py
 
+  compose-smoke-haproxy:
+    name: Compose runtime smoke (HAProxy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    needs:
+      - container-changes
+      - docker-build
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || startsWith(github.head_ref, 'renovate/')) &&
+      needs.container-changes.result == 'success' &&
+      (needs.docker-build.result == 'success' || needs.docker-build.result == 'skipped')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and load api image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: backend/Dockerfile
+          tags: ghcr.io/ne4u/corex-plat-api:ci-smoke
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=api
+
+      - name: Build and load frontend image
+        uses: docker/build-push-action@v7
+        with:
+          context: frontend
+          file: frontend/Dockerfile
+          tags: ghcr.io/ne4u/corex-plat-frontend:ci-smoke
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=frontend
+
+      - name: Build and load haproxy image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: haproxy/Dockerfile
+          tags: ghcr.io/ne4u/corex-plat-haproxy:ci-smoke
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=haproxy
+
+      - name: Build and load policy-agent image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: policy-agent/Dockerfile
+          tags: ghcr.io/ne4u/corex-plat-policy-agent:ci-smoke
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=policy-agent
+
+      - name: Build and load mcp-gateway-rs image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: mcp-gateway-rs/Dockerfile
+          tags: ghcr.io/ne4u/corex-plat-mcp-gateway-rs:ci-smoke
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=mcp-gateway-rs
+
+      - name: Build and load mcp-server image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: mcp-server/Dockerfile
+          tags: ghcr.io/ne4u/corex-plat-mcp-server:ci-smoke
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=mcp-server
+
+      - name: Create smoke-test env file
+        run: |
+          cp .env.example .env
+          python3 - <<'PY'
+          import secrets
+          from pathlib import Path
+
+          env_path = Path(".env")
+          values = {
+              "SECRET_KEY": secrets.token_urlsafe(32),
+              "POSTGRES_PASSWORD": secrets.token_urlsafe(32),
+              "VALKEY_PASSWORD": secrets.token_hex(32),
+              "REMOTE_NODE_API_PASSWORD": secrets.token_urlsafe(32),
+              "ADMIN_PASSWORD": secrets.token_urlsafe(24),
+              "CAP_ADMIN_KEY": secrets.token_urlsafe(32),
+              "MCP_GATEWAY_ENABLED": "true",
+              "MCP_SECRETS_KEY": secrets.token_urlsafe(32),
+              "MCP_ADMIN_TOKEN": secrets.token_urlsafe(32),
+              "MCP_SERVICE_TOKEN": secrets.token_urlsafe(32),
+              "COREX_MCP_TOKEN": secrets.token_urlsafe(32),
+              "COREX_PROXY_ENGINE": "haproxy",
+              "COREX_IMAGE_TAG": "ci-smoke",
+          }
+          out = []
+          for line in env_path.read_text().splitlines():
+              key, sep, _ = line.partition("=")
+              if sep and not line.startswith("#") and key in values:
+                  line = f"{key}={values[key]}"
+              out.append(line)
+          if not any(line.startswith("COREX_PROXY_ENGINE=") for line in out):
+              out.append("COREX_PROXY_ENGINE=haproxy")
+          env_path.write_text("\n".join(out) + "\n")
+          print("Generated throwaway CI .env (values not printed).")
+          PY
+
+      - name: Run HAProxy Compose runtime smoke test
+        env:
+          COREX_PROXY_ENGINE: haproxy
+        run: python3 scripts/ci_compose_smoke.py
+
   ci-complete:
     name: CI complete
     runs-on: ubuntu-latest
@@ -479,6 +605,7 @@ jobs:
       - compose-config
       - docker-build
       - compose-smoke
+      - compose-smoke-haproxy
     if: always()
     steps:
       - name: Verify all required jobs succeeded
@@ -500,7 +627,7 @@ jobs:
           failed = {
               name: data["result"]
               for name, data in sorted(needs.items())
-              if name not in ("docker-build", "compose-smoke", "rust", "xdp-kernel")
+              if name not in ("docker-build", "compose-smoke", "compose-smoke-haproxy", "rust", "xdp-kernel")
               and data["result"] != "success"
           }
 
@@ -536,6 +663,14 @@ jobs:
               print("Compose smoke intentionally skipped: not a Renovate PR/main/manual run.")
           else:
               failed["compose-smoke"] = smoke_result
+
+          haproxy_smoke = needs.get("compose-smoke-haproxy", {}).get("result", "missing")
+          if haproxy_smoke == "success":
+              pass
+          elif haproxy_smoke == "skipped" and not smoke_required:
+              print("HAProxy Compose smoke intentionally skipped: not a Renovate PR/main/manual run.")
+          else:
+              failed["compose-smoke-haproxy"] = haproxy_smoke
 
           if failed:
               print("Required CI jobs did not succeed:")

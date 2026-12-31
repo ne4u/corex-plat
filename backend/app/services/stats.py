@@ -219,9 +219,58 @@ def _connection_capacity() -> int:
 
 
 @cache(ttl=5, key_prefix="angie")
+def _haproxy_info() -> dict[str, Any]:
+    from .haproxy import show_info
+
+    info: dict[str, Any] = {}
+    for line in show_info().splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        info[key.strip()] = value.strip()
+    return info
+
+
+def _haproxy_stat_rows() -> list[dict[str, Any]]:
+    from .haproxy import show_stat
+
+    text = show_stat()
+    if not text:
+        return []
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        return []
+    header = [col.strip() for col in lines[0].lstrip("# ").split(",")]
+    rows: list[dict[str, Any]] = []
+    for line in lines[1:]:
+        values = line.split(",")
+        row = {header[i]: values[i] if i < len(values) else "" for i in range(len(header))}
+        rows.append(row)
+    return rows
+
+
 def get_process_info() -> dict[str, Any]:
     """Normalize the Angie ``/status/`` root into the ``show info`` key/value
     shape metrics.py reads (CurrConns/Maxconn/CumReq/CumInBytes/…)."""
+    from .proxy_engine import is_haproxy
+
+    if is_haproxy():
+        info = _haproxy_info()
+        if not info:
+            return {}
+        return {
+            "Pid": info.get("Pid", "0"),
+            "Name": "HAProxy",
+            "Version": info.get("Version", ""),
+            "CurrConns": info.get("CurrConns", "0"),
+            "ConnAccepted": info.get("CumConns", info.get("ConnRate", "0")),
+            "Maxconn": info.get("Maxconn", "0"),
+            "CumReq": info.get("CumReq", "0"),
+            "CumInBytes": info.get("BytesIn", info.get("CumInBytes", "0")),
+            "TotalBytesOut": info.get("BytesOut", info.get("TotalBytesOut", "0")),
+            "Idle_pct": info.get("Idle_pct", "0"),
+            "PoolUsed_MB": "0",
+        }
     root = _fetch_status()
     if not root:
         return {}
@@ -265,6 +314,10 @@ def get_process_info() -> dict[str, Any]:
 @cache(ttl=5, key_prefix="angie")
 def get_backend_stats() -> list[dict[str, Any]]:
     """Translate /status/http/ into pseudo-CSV rows (frontend/backend/server)."""
+    from .proxy_engine import is_haproxy
+
+    if is_haproxy():
+        return _haproxy_stat_rows()
     http = _fetch_status("http")
     rows: list[dict[str, Any]] = []
     for name, zone in (http.get("server_zones") or {}).items():
@@ -605,6 +658,13 @@ def _live_alerts(
 @cache(ttl=5, key_prefix="angie")
 def get_live_status() -> dict[str, Any]:
     """Structured live view of the Angie status tree (peers, zones, slabs, caches)."""
+    from .proxy_engine import is_haproxy
+
+    if is_haproxy():
+        rows = _haproxy_stat_rows()
+        if not rows:
+            return {"available": False}
+        return {"available": True, "engine": "haproxy", "rows": rows}
     root = _fetch_status()
     if not root:
         return {"available": False}
