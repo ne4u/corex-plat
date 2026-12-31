@@ -45,11 +45,14 @@ CGROUP_V1_CPUACCT_USAGE = "/sys/fs/cgroup/cpuacct/cpuacct.usage"
 CGROUP_V1_CPUACCT_USAGE_ALT = "/sys/fs/cgroup/cpu,cpuacct/cpuacct.usage"
 DOCKER_SOCK_PATH = "/var/run/docker.sock"
 
-_BASELINE_KEY = "corex:cpu_load:baseline"
+# Live dashboard / get_stats polls and stored Metrics snapshots keep separate
+# baselines so a dashboard poll cannot shorten the interval a history point averages.
+LIVE_BASELINE_KEY = "corex:cpu_load:baseline"
+METRICS_BASELINE_KEY = "corex:cpu_load:baseline:metrics"
 _BASELINE_TTL = 3600
 
 # Process-local copy covers a Valkey outage, same pattern as dropped-connection alerts.
-_local_baseline: dict[str, Any] = {}
+_local_baselines: dict[str, dict[str, Any]] = {}
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,7 @@ class CpuSample:
 
 def reset_cpu_sampler() -> None:
     """Drop in-process baseline state. Tests call this between cases."""
-    _local_baseline.clear()
+    _local_baselines.clear()
 
 
 def clamp_cpu_percent(value: float) -> float:
@@ -211,7 +214,6 @@ def _container_lookup_names() -> list[str]:
     for candidate in (
         os.environ.get("HOSTNAME", ""),
         "api",
-        os.environ.get("ANGIE_CONTAINER_NAME", ""),
     ):
         if candidate and candidate not in names:
             names.append(candidate)
@@ -275,19 +277,19 @@ def read_cpu_counters() -> dict[str, Any] | None:
     return _read_host_proc_counters() or _read_cgroup_counters() or _read_docker_counters()
 
 
-def _load_baseline() -> dict[str, Any] | None:
-    shared = cache_get(_BASELINE_KEY)
+def _load_baseline(baseline_key: str) -> dict[str, Any] | None:
+    shared = cache_get(baseline_key)
     if isinstance(shared, dict) and shared.get("source"):
         return shared
-    if _local_baseline.get("source"):
-        return dict(_local_baseline)
+    local = _local_baselines.get(baseline_key)
+    if local and local.get("source"):
+        return dict(local)
     return None
 
 
-def _store_baseline(baseline: dict[str, Any]) -> None:
-    _local_baseline.clear()
-    _local_baseline.update(baseline)
-    cache_set(_BASELINE_KEY, baseline, ttl=_BASELINE_TTL)
+def _store_baseline(baseline_key: str, baseline: dict[str, Any]) -> None:
+    _local_baselines[baseline_key] = dict(baseline)
+    cache_set(baseline_key, baseline, ttl=_BASELINE_TTL)
 
 
 def _percent_from_counters(previous: dict[str, Any], current: dict[str, Any]) -> float | None:
@@ -320,22 +322,30 @@ def _percent_from_counters(previous: dict[str, Any], current: dict[str, Any]) ->
     return None
 
 
-def sample_environment_cpu() -> CpuSample:
-    """Sample CoreX environment CPU. First sample has ``percent is None``."""
+def sample_environment_cpu(baseline_key: str = LIVE_BASELINE_KEY) -> CpuSample:
+    """Sample CoreX environment CPU. First sample has ``percent is None``.
+
+    ``baseline_key`` selects which previous counters to compare against.
+    Live polls and stored Metrics snapshots use different keys.
+    """
     current = read_cpu_counters()
     if current is None:
         return CpuSample(percent=None, source=None)
 
-    previous = _load_baseline()
+    previous = _load_baseline(baseline_key)
     percent: float | None = None
+    same_source = previous is not None and previous.get("source") == current.get("source")
     if previous is not None:
         try:
             percent = _percent_from_counters(previous, current)
         except (KeyError, TypeError, ValueError):
             percent = None
-        if percent is None and previous.get("percent") is not None:
-            # Counters did not advance (same-tick re-read). Keep the last
-            # measured percent rather than inventing a spike or a drop to 0.
+        if percent is None and same_source and previous.get("percent") is not None:
+            # Same source, but no new delta (same-tick re-read or counters
+            # that did not advance). Keep the last measured percent rather
+            # than inventing a spike or a drop to 0. A source change must
+            # not reuse the previous percent: a host reading is not a
+            # container sample.
             try:
                 percent = clamp_cpu_percent(float(previous["percent"]))
             except (TypeError, ValueError):
@@ -344,8 +354,7 @@ def sample_environment_cpu() -> CpuSample:
     stored = dict(current)
     if percent is not None:
         stored["percent"] = percent
-    elif previous is not None and previous.get("source") == current.get("source"):
-        if previous.get("percent") is not None:
-            stored["percent"] = previous["percent"]
-    _store_baseline(stored)
+    elif same_source and previous is not None and previous.get("percent") is not None:
+        stored["percent"] = previous["percent"]
+    _store_baseline(baseline_key, stored)
     return CpuSample(percent=percent, source=str(current["source"]))
