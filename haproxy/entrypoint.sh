@@ -21,17 +21,24 @@ apply_bootstrap_stats() {
     user=${ANGIE_STATS_USER:-}
     pass=${ANGIE_STATS_PASS:-}
     auth=""
-    case "$user$pass" in
-        *[!A-Za-z0-9._:@%+=,-]*) user=""; pass="" ;;
-    esac
     if [ -n "$user" ] && [ -n "$pass" ]; then
-        auth="    stats auth ${user}:${pass}"
+        plain=$(printf '%s' "$user$pass" | tr -d '\000-\037\177')
+        case "$user" in *:*) plain="" ;; esac
+        if [ "$plain" = "$user$pass" ]; then
+            auth="    stats auth '$(printf '%s' "$user:$pass" | sed "s/'/'\\\\''/g")'"
+        else
+            # HAProxy cannot check this login, so nobody gets in.
+            echo "haproxy: the stats page is closed: ANGIE_STATS_USER has a colon, or one of the two a control character" >&2
+            auth="    http-request deny unless { path /healthz }"
+        fi
     fi
     tmp=$(mktemp)
-    awk -v bind="$bind" -v auth="$auth" '
+    # Not with -v, where awk gives backslashes a meaning.
+    AUTH="$auth" awk -v bind="$bind" '
+        BEGIN { auth = ENVIRON["AUTH"] }
         $1 == "frontend" && $2 == "stats" { in_stats=1 }
         in_stats && $1 == "bind" { print "    bind " bind; next }
-        in_stats && $1 == "stats" && $2 == "auth" { next }
+        in_stats && ($1 == "stats" && $2 == "auth" || $1 == "http-request" && $2 == "deny") { next }
         in_stats && $1 == "stats" && $2 == "uri" {
             print
             if (auth != "") print auth
@@ -48,6 +55,7 @@ if ! haproxy -c -f /app/data/haproxy.cfg; then
     echo "haproxy: /app/data/haproxy.cfg is invalid, backing up and using the bootstrap config" >&2
     mv /app/data/haproxy.cfg "/app/data/haproxy.cfg.broken.$(date +%s)"
     cp /usr/local/etc/haproxy/haproxy.cfg.bootstrap /app/data/haproxy.cfg
+    apply_bootstrap_stats
 fi
 
 python3 /usr/local/lib/corex/acme_http01.py &

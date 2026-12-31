@@ -3389,18 +3389,6 @@ def _quantum_safe_curves() -> str:
     return ":".join(_CURVE_ALIASES.get(c, c) for c in QUANTUM_SAFE_CURVES.split(":"))
 
 
-def _default_tls_cipher_directives() -> list[str]:
-    """TLS profile for listeners that keep the cipher-suite Default.
-
-    Mozilla Intermediate AEAD suites with forward secrecy, plus ML-KEM
-    hybrid groups. TLS 1.2 and 1.3 stay enabled by the caller. That is
-    the combination SSL Labs currently grades as A, and it keeps
-    quantum-safe key exchange on.
-    """
-    return [
-        f'ssl_ciphers  "{CIPHER_BASELINES["modern"]}";',
-        f'ssl_ecdh_curve  "{_quantum_safe_curves()}";',
-    ]
 
 _TLS_MIN_TO_PROTOCOLS = {
     "TLSv1.0": "TLSv1 TLSv1.1 TLSv1.2 TLSv1.3",
@@ -3514,41 +3502,58 @@ def _emit_site_hsts(sites: set[int], ctx: _GenCtx) -> list[str]:
     return ['more_set_headers  "Strict-Transport-Security: $cx_hsts";']
 
 
-def _emit_cipher_directives(listener: Listener, db: Session, include_hsts: bool = True) -> list[str]:
-    """CipherSuite → ssl_* directives.
+class TlsProfile(NamedTuple):
+    """What a listener's cipher suite says. Empty: the proxy's own default."""
+
+    ciphers: str = ""  # for TLS 1.2 and below
+    curves: str = ""
+    protocols: str = ""  # as in `ssl_protocols`
+    notes: tuple[str, ...] = ()  # comments: what was left out, and why
+
+
+def listener_tls_profile(listener: Listener, db: Session) -> TlsProfile:
+    """CipherSuite → ciphers, curves and versions, for both proxies.
 
     TLS 1.2-and-below ciphers are configurable on this AWS-LC build; TLS 1.3
     suite names remain informational comments because ssl_conf_command is
-    unsupported. include_hsts is accepted for call-site compatibility and
-    ignored: HSTS is a per-site header policy, not a cipher-suite setting.
+    unsupported.
     """
     cipher, warning = _resolve_listener_cipher_suite(listener, db)
     if warning:
-        return [warning]
+        return TlsProfile(notes=(warning,))
     if not cipher:
-        return _default_tls_cipher_directives()
-    cname = cipher.name
-    out: list[str] = []
+        # Mozilla Intermediate AEAD suites with forward secrecy, plus ML-KEM
+        # hybrid groups. TLS 1.2 and 1.3 stay enabled by the caller. That is
+        # the combination SSL Labs currently grades as A, and it keeps
+        # quantum-safe key exchange on.
+        return TlsProfile(CIPHER_BASELINES["modern"], _quantum_safe_curves())
     raw = cipher.ciphers or CIPHER_BASELINES.get(cipher.baseline, "")
     try:
         raw = validate_openssl_cipher_list(raw) or ""
     except ValueError:
-        return [f"# cipher_suite '{cname}' ignored: invalid or unsupported cipher list"]
-    suites = [c for c in (raw or "").split(":") if c.strip()]
-    v12 = [s for s in suites if not s.startswith("TLS_")]
+        return TlsProfile(notes=(f"# cipher_suite '{cipher.name}' ignored: invalid or unsupported cipher list",))
+    suites = [c for c in raw.split(":") if c.strip()]
     v13 = [s for s in suites if s.startswith("TLS_")]
-    if v12:
-        out.append(f'ssl_ciphers  "{":".join(v12)}";')
-    if v13:
-        out.append(
-            "# TLS1.3 ciphersuites not configurable on AWS-LC "
-            f"(ssl_conf_command unsupported): {':'.join(v13)}")
-    if cipher.quantum_safe:
-        out.append(f'ssl_ecdh_curve  "{_quantum_safe_curves()}";')
-    protos = _TLS_MIN_TO_PROTOCOLS.get(cipher.min_tls_version or "")
-    if protos:
-        out.append(f"ssl_protocols  {protos};")
-    return out
+    return TlsProfile(
+        ":".join(s for s in suites if not s.startswith("TLS_")),
+        _quantum_safe_curves() if cipher.quantum_safe else "",
+        _TLS_MIN_TO_PROTOCOLS.get(cipher.min_tls_version or "", ""),
+        ("# TLS1.3 ciphersuites not configurable on AWS-LC "
+         f"(ssl_conf_command unsupported): {':'.join(v13)}",) if v13 else (),
+    )
+
+
+def _emit_cipher_directives(listener: Listener, db: Session, include_hsts: bool = True) -> list[str]:
+    """CipherSuite → ssl_* directives. include_hsts is accepted for call-site
+    compatibility and ignored: HSTS is a per-site header policy, not a
+    cipher-suite setting."""
+    profile = listener_tls_profile(listener, db)
+    return [
+        *([f'ssl_ciphers  "{profile.ciphers}";'] if profile.ciphers else []),
+        *profile.notes,
+        *([f'ssl_ecdh_curve  "{profile.curves}";'] if profile.curves else []),
+        *([f"ssl_protocols  {profile.protocols};"] if profile.protocols else []),
+    ]
 
 
 _SNI_HOST_RE = re.compile(
@@ -4843,12 +4848,22 @@ def _fail_open_lines(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]
     That skips every check of the agent, not only the WAF. As in HAProxy, the
     first WAF rule that covers the listener decides.
     """
-    rules = waf_rules_for_listener(db, listener.id, index=ctx.waf_index)
-    if not rules or not rules[0].fail_open:
-        return []
-    if _agent_checks_users(listener, db, ctx):
+    if listener_fails_open(listener, db, ctx):
+        return ["xngin_fail    open;"]
+    if _wants_fail_open(listener, db, ctx):
         return ["# WAF Fail Open left out: only the policy agent checks logins, tokens, API keys or user rights here"]
-    return ["xngin_fail    open;"]
+    return []
+
+
+def _wants_fail_open(listener: Listener, db: Session, ctx: _GenCtx) -> bool:
+    rules = waf_rules_for_listener(db, listener.id, index=ctx.waf_index)
+    return bool(rules and rules[0].fail_open)
+
+
+def listener_fails_open(listener: Listener, db: Session, ctx: _GenCtx) -> bool:
+    """Whether the listener is served unchecked while the policy agent is down.
+    For both proxies."""
+    return _wants_fail_open(listener, db, ctx) and not _agent_checks_users(listener, db, ctx)
 
 
 def _agent_checks_users(listener: Listener, db: Session, ctx: _GenCtx) -> bool:
