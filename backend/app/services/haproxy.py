@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models.cache import CacheConfig
-from app.models.proxy import Backend, BackendRule, FcgiApp, Listener, Server
+from app.models.proxy import Backend, BackendRule, Certificate, FcgiApp, Listener, Server
 from app.models.routing import Redirect, RequestHeader, ResponseHeader, Rewrite
 from app.services.emit_helpers import _matches_listener, _safe_token
 
@@ -168,15 +168,30 @@ def _listener_certs(listener: Listener, db: Session) -> list[str]:
 
 
 def refresh_combined_certs(db: Session) -> None:
-    """Rewrite the combined PEMs HAProxy binds. Renewal updates the source files
-    in place, and a reload alone would keep serving the previous copy."""
-    listeners = (
-        db.query(Listener)
-        .filter(Listener.enabled.is_(True), Listener.ssl_enabled.is_(True))
-        .all()
-    )
-    for listener in listeners:
-        _listener_certs(listener, db)
+    """Rewrite the combined PEMs already on disk.
+
+    Those files are what the running HAProxy config binds. Renewal updates the
+    source certificate in place, and the listener rows may already name a
+    different certificate that has not been applied yet.
+    """
+    cert_dir = Path(settings.CERT_DIR) / "haproxy"
+    if not cert_dir.is_dir():
+        return
+    certs = {
+        _safe_name(cert.name or str(cert.id)): cert
+        for cert in db.query(Certificate).all()
+    }
+    for dest in sorted(cert_dir.glob("*.pem")):
+        cert = certs.get(dest.stem)
+        if cert is None or not cert.cert_path:
+            continue
+        if not Path(cert.cert_path).exists():
+            raise ValueError(f"could not refresh HAProxy certificate {dest}: source certificate is missing")
+        key = cert.key_path if cert.key_path and Path(cert.key_path).exists() else cert.cert_path
+        try:
+            _combined_pem(cert.cert_path, key, dest)
+        except OSError as exc:
+            raise ValueError(f"could not refresh HAProxy certificate {dest}: {exc}") from exc
 
 
 def _raw_options(options: Any) -> list[str]:

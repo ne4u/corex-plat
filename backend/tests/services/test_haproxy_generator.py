@@ -1,5 +1,7 @@
 """HAProxy generator emits xngin, recode, native cache, ACME, and stats."""
 
+from pathlib import Path
+
 from app.models.cache import CacheConfig
 from app.models.proxy import FcgiApp
 from app.models.routing import Redirect, RequestHeader
@@ -154,7 +156,7 @@ def test_reload_rewrites_combined_certificates(db, tmp_path, monkeypatch):
     monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(tmp_path / "certs"))
     monkeypatch.setattr(haproxy.settings, "SWARM_MODE", False)
     monkeypatch.setattr("app.services.runtime.get_runtime", lambda: Runtime())
-    haproxy.refresh_combined_certs(db)
+    haproxy.generate_config(db)
     dest = tmp_path / "certs" / "haproxy" / "site.pem"
     assert "OLD CERT" in dest.read_text()
 
@@ -164,6 +166,90 @@ def test_reload_rewrites_combined_certificates(db, tmp_path, monkeypatch):
     assert result["status"] == "ok"
     assert "NEW CERT" in dest.read_text()
     assert "OLD CERT" not in dest.read_text()
+
+
+def test_reload_refreshes_the_certificate_the_running_config_binds(db, tmp_path, monkeypatch):
+    from app.models.models import Certificate
+
+    cert_root = tmp_path / "certs"
+    for name, text in (("site", "OLD CERT"), ("other", "OTHER CERT")):
+        folder = cert_root / name
+        folder.mkdir(parents=True)
+        (folder / "haproxy.pem").write_text(f"{text}\nPRIVATE KEY\n")
+        (folder / "privkey.pem").write_text("PRIVATE KEY\n")
+    site = Certificate(
+        name="site",
+        domain="site.test",
+        cert_path=str(cert_root / "site" / "haproxy.pem"),
+        key_path=str(cert_root / "site" / "privkey.pem"),
+    )
+    other = Certificate(
+        name="other",
+        domain="other.test",
+        cert_path=str(cert_root / "other" / "haproxy.pem"),
+        key_path=str(cert_root / "other" / "privkey.pem"),
+    )
+    db.add_all([site, other])
+    db.flush()
+    _backend, listener = _http_stack(db, ssl_enabled=True, bind_port=443)
+    listener.certificate_id = site.id
+    db.commit()
+
+    class Runtime:
+        def reload_agent(self):
+            return None
+
+        def dataplane_exec(self, command, timeout=15):
+            return 0, "Success=1\n"
+
+    monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(cert_root))
+    monkeypatch.setattr(haproxy.settings, "SWARM_MODE", False)
+    monkeypatch.setattr("app.services.runtime.get_runtime", lambda: Runtime())
+    haproxy.generate_config(db)
+    dest = cert_root / "haproxy" / "site.pem"
+    assert "OLD CERT" in dest.read_text()
+
+    # The listener now points at another certificate, but that change is not applied.
+    listener.certificate_id = other.id
+    db.commit()
+    Path(site.cert_path).write_text("NEW CERT\nPRIVATE KEY\n")
+    result = haproxy.reload_haproxy(reload_agent=False)
+    assert result["status"] == "ok"
+    assert "NEW CERT" in dest.read_text()
+    assert not (cert_root / "haproxy" / "other.pem").exists()
+
+
+def test_pending_unreadable_certificate_does_not_block_reload(db, tmp_path, monkeypatch):
+    from app.models.models import Certificate
+
+    cert_root = tmp_path / "certs"
+    folder = cert_root / "site"
+    folder.mkdir(parents=True)
+    (folder / "haproxy.pem").write_text("OLD CERT\nPRIVATE KEY\n")
+    (folder / "privkey.pem").write_text("PRIVATE KEY\n")
+    site = Certificate(
+        name="site",
+        domain="site.test",
+        cert_path=str(folder / "haproxy.pem"),
+        key_path=str(folder / "privkey.pem"),
+    )
+    bad_dir = cert_root / "pending"
+    bad_dir.mkdir()
+    pending = Certificate(name="pending", domain="pending.test", cert_path=str(bad_dir), key_path=str(bad_dir))
+    db.add_all([site, pending])
+    db.flush()
+    backend, listener = _http_stack(db, ssl_enabled=True, bind_port=443)
+    listener.certificate_id = site.id
+    db.commit()
+
+    monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(cert_root))
+    haproxy.generate_config(db)
+
+    extra = make_listener(db, backend=backend, name="pending", bind_port=8443, ssl_enabled=True)
+    extra.certificate_id = pending.id
+    db.commit()
+    haproxy.refresh_combined_certs(db)
+    assert "OLD CERT" in (cert_root / "haproxy" / "site.pem").read_text()
 
 
 def test_disabled_listener_does_not_block_certificate_refresh(db, tmp_path, monkeypatch):
