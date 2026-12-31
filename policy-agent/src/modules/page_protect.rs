@@ -624,8 +624,13 @@ impl PageProtect {
                 }
                 _ => &p.value,
             };
-            v.res_set_headers
-                .push((p.header.clone(), value.to_string()));
+            // HAProxy adds the headers of rules before the agent answers, and what
+            // it says replaces them. A policy of a rule has to stay next to this
+            // one, as with Angie: browsers follow both.
+            let ruled = if p.header.to_ascii_lowercase().ends_with("-report-only") { "csp_report_only" } else { "csp" };
+            let ruled = rules::var_of(req, ruled).unwrap_or_default().trim_matches([',', ' ']);
+            let value = if ruled.is_empty() { value.to_string() } else { format!("{value}, {ruled}") };
+            v.res_set_headers.push((p.header.clone(), value));
         }
     }
 
@@ -1530,5 +1535,13 @@ mod tests {
                 "default-src 'self'".to_string()
             )
         );
+        // Of header rules in HAProxy, whose variable starts with a comma for "add".
+        for (name, sent) in [("csp", "default-src 'self', img-src 'none'"), ("csp_report_only", "default-src 'self'")] {
+            let vars = [("backend_id", "7"), (name, ", img-src 'none'")];
+            r.fields.insert("vars".into(), Value::Kvl(vars.map(|(k, v)| (k.into(), Value::Str(v.into()))).to_vec()));
+            let mut v = Verdict::allow();
+            p.on_response(&r, &mut v);
+            assert_eq!(v.res_set_headers[0].1, sent);
+        }
     }
 }

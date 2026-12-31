@@ -1657,6 +1657,9 @@ impl PolicyAgent {
             }
             return None;
         }
+        if let Some(v) = self.answer_captcha(req) {
+            return Some(v);
+        }
         // Page Protect intercepts (hasher bypass, CSP report, beacon and its script) must
         // pass through to handle() before bans/WAF phase-1 can block them.
         if rt.page_protect.matches_intercept(req) {
@@ -1734,7 +1737,26 @@ impl PolicyAgent {
         None
     }
 
+    /// The page of the CAPTCHA and its check, which HAProxy marks. Angie does
+    /// not ask about them at all, but HAProxy's filter cannot be left out for a
+    /// path. Whoever has to solve it must get there: a rule that asks for it
+    /// would else ask again for each of its parts, without an end.
+    fn answer_captcha(&self, req: &Request) -> Option<Verdict> {
+        if var_of(req, "own").is_none_or(|v| v != "captcha") {
+            return None;
+        }
+        let uid = self.events.uids.for_request(req);
+        if req.msg == "http-response" {
+            self.events.uids.forget(req);
+            return Some(Verdict::allow());
+        }
+        Some(self.answered(req, Verdict::allow(), &uid))
+    }
+
     async fn answer(&self, req: &Request) -> Verdict {
+        if let Some(v) = self.answer_captcha(req) {
+            return v;
+        }
         // Minted once per request-id — the same uid rides every verdict
         // ($xngin_unique_id → JSON log) and every event line, so the
         // Vector decode fields join access logs to WAF events.
@@ -1837,12 +1859,21 @@ impl PolicyAgent {
     }
 
     /// The finished verdict on a request.
-    fn answered(&self, req: &Request, v: Verdict, uid: &str) -> Verdict {
+    fn answered(&self, req: &Request, mut v: Verdict, uid: &str) -> Verdict {
         if v.action != "allow" {
             // The engine answers by itself, and opens no response stream.
             self.events.uids.forget(req);
         } else if v.cache_ttl.is_none() {
             self.events.uids.sent(req);
+        }
+        // HAProxy's filter only tells the agent about them, and its access log
+        // takes what the agent sends back. With Angie, they are variables.
+        if v.cache_ttl.is_none() && var_of(req, "fingerprints").is_some_and(|on| on == "1") {
+            for (field, var) in FINGERPRINTS {
+                if let Some(value) = req.get(field).filter(|value| !value.is_empty()) {
+                    v.vars.push((var.into(), value.to_string().into()));
+                }
+            }
         }
         tag_edge(v, uid)
     }
@@ -1865,6 +1896,10 @@ fn apply_claim_headers(v: &mut Verdict, set: &[(String, String)], unset: &[Strin
     }
     v.set_headers.extend(set.iter().cloned());
 }
+
+/// Fields of a request with a fingerprint of the client → names in the log.
+const FINGERPRINTS: [(&str, &str); 6] =
+    [("ja4", "ja4"), ("ja4l", "ja4l"), ("ja4h", "ja4h"), ("ja4t", "ja4t"), ("h2-fp", "h2fp"), ("h3-fp", "h3fp")];
 
 fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
     maybe_stream_replacement(&mut v);
@@ -7004,6 +7039,43 @@ mod tests {
                 visit("/").await;
             }
             assert_eq!(visit("/").await, refused(429), "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fingerprints_go_back_to_a_proxy_that_asks_for_them() {
+        let agent = ruled_agent(None, &events_path(), json!({}));
+        for asked in ["1", ""] {
+            let (mut request, _) = exchange("a", "1-1", "/", "");
+            set_var(&mut request, "fingerprints", asked);
+            for (field, value) in [("ja4", "t13d"), ("h2-fp", "1:65536"), ("ja4t", "")] {
+                request.fields.insert(field.into(), xngin_rs::Value::Str(value.to_string().into()));
+            }
+            let v = agent.handle(&request).await;
+            let sent: Vec<_> = v.vars.iter().map(|(name, _)| name.to_string())
+                .filter(|name| ["ja4", "h2fp", "ja4t"].contains(&name.as_str())).collect();
+            assert_eq!(sent, if asked == "1" { vec!["ja4", "h2fp"] } else { vec![] });
+        }
+    }
+
+    /// HAProxy asks about the CAPTCHA, too. With an answer for its page, nobody
+    /// could solve it.
+    #[tokio::test]
+    async fn the_captcha_is_open_to_everybody_who_has_to_solve_it() {
+        let agent = ruled_agent(None, &events_path(), json!({}));
+        for (own, passes) in [("captcha", true), ("report", false), ("", false)] {
+            for uri in ["/challenge", "/?q=evil"] {
+                let (mut request, mut response) = exchange("a", "1-1", uri, "");
+                set_var(&mut request, "own", own);
+                set_var(&mut response, "own", own);
+                assert_eq!(agent.handle(&request).await.action == "allow", passes, "{own} {uri}");
+                if passes {
+                    let early = agent.early_verdict(&request).await.expect("at once, without its body");
+                    assert_eq!(early.action, "allow");
+                    assert!(early.vars.iter().any(|(name, _)| name == "unique_id"), "for the access log");
+                    assert_eq!(agent.handle(&response).await.action, "allow");
+                }
+            }
         }
     }
 
