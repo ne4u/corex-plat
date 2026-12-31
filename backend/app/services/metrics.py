@@ -42,7 +42,7 @@ def sample_metrics() -> None:
     db = None
     try:
         db = SessionLocal()
-        info = stats.get_process_info()
+        info = stats.get_process_info(metrics_snapshot=True)
         rows = stats.get_backend_stats()
         logger.debug(
             "HAProxy socket returned info keys=%s, stat rows=%d", list(info.keys()) if info else [], len(rows or [])

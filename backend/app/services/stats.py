@@ -22,6 +22,7 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import cache, cache_get, cache_set
 from .angie_tuning import connection_capacity
+from .cpu_load import LIVE_BASELINE_KEY, METRICS_BASELINE_KEY, sample_environment_cpu
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -219,12 +220,18 @@ def _connection_capacity() -> int:
 
 
 @cache(ttl=5, key_prefix="angie")
-def get_process_info() -> dict[str, Any]:
+def get_process_info(metrics_snapshot: bool = False) -> dict[str, Any]:
     """Normalize the Angie ``/status/`` root into the ``show info`` key/value
-    shape metrics.py reads (CurrConns/Maxconn/CumReq/CumInBytes/…)."""
+    shape metrics.py reads (CurrConns/Maxconn/CumReq/CumInBytes/…).
+
+    ``metrics_snapshot`` selects the stored-Metrics CPU baseline so a
+    dashboard poll cannot change the interval a history point averages.
+    """
     root = _fetch_status()
     if not root:
-        return {}
+        info: dict[str, Any] = {}
+        _attach_cpu_load(info, metrics_snapshot=metrics_snapshot)
+        return info
     conn = root.get("connections", {}) or {}
     http = root.get("http", {}) or {}
 
@@ -244,7 +251,7 @@ def get_process_info() -> dict[str, Any]:
             shm_used_pages += _to_int((zone.get("pages") or {}).get("used"))
 
     angie_info = root.get("angie", {}) or {}
-    return {
+    info = {
         "Pid": "0",  # OSS api tree exposes no pid; dataplane_version fills in
         "Name": "Angie",
         "Version": str(angie_info.get("version", "")),
@@ -260,6 +267,8 @@ def get_process_info() -> dict[str, Any]:
         "TotalBytesOut": str(bytes_out),
         "PoolUsed_MB": str(round(shm_used_pages * _ANGIE_PAGE_SIZE / (1024 * 1024), 3)),
     }
+    _attach_cpu_load(info, metrics_snapshot=metrics_snapshot)
+    return info
 
 
 @cache(ttl=5, key_prefix="angie")
@@ -276,11 +285,41 @@ def get_backend_stats() -> list[dict[str, Any]]:
     return rows
 
 
+def _attach_cpu_load(info: dict[str, Any], metrics_snapshot: bool = False) -> None:
+    """Write the sampled environment CPU into the process_info snapshot.
+
+    ``CpuLoad`` is stored only when a real percent was measured. The source
+    name is stored whenever a counter was readable, including the first
+    sample that cannot yet produce a delta.
+    """
+    baseline_key = METRICS_BASELINE_KEY if metrics_snapshot else LIVE_BASELINE_KEY
+    sample = sample_environment_cpu(baseline_key=baseline_key)
+    if sample.source:
+        info["CpuLoadSource"] = sample.source
+    if sample.percent is not None:
+        info["CpuLoad"] = str(round(sample.percent, 2))
+
+
+def cpu_load_sample(info: dict[str, Any]) -> float | None:
+    """Measured CPU percent from a process_info snapshot, or None if absent.
+
+    A missing ``CpuLoad`` is not a real 0% load. Historical rows from before
+    this collector, and the first sample after start, have no percent.
+    """
+    if "CpuLoad" not in info or info.get("CpuLoad") in (None, ""):
+        return None
+    try:
+        return max(0.0, min(100.0, float(info["CpuLoad"])))
+    except (TypeError, ValueError):
+        return None
+
+
 def _compute_cpu_load(info: dict[str, Any]) -> float:
-    # OSS /status/ exposes no CPU metric — report 0 rather than fabricating.
-    # (The old HAProxy Idle_pct inversion is gone; worker CPU can be added
-    # later via /proc inside the dataplane container if needed.)
-    return _to_float(info.get("CpuLoad"), 0.0)
+    # The Metrics chart and StatsResponse.cpu_load are floats. When no sample
+    # exists, keep the API compatible with 0.0; cpu_load_sample() is the
+    # distinction between a missing sample and a measured idle host.
+    sample = cpu_load_sample(info)
+    return 0.0 if sample is None else sample
 
 
 def _compute_memory_usage_mb(info: dict[str, Any]) -> float:

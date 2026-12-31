@@ -35,17 +35,17 @@ def test_get_metrics_multi_bucket_uses_first_and_last_per_bucket(db):
         [
             MetricSnapshot(
                 captured_at=base - timedelta(seconds=50),
-                process_info={"Idle_pct": "80", "CurrConns": "5", "Maxconn": "100"},
+                process_info={"CpuLoad": "20", "CurrConns": "5", "Maxconn": "100"},
                 stats=[_fe_row("fe1", hrsp_2xx="100", bin="0", bout="0")],
             ),
             MetricSnapshot(
                 captured_at=base - timedelta(seconds=20),
-                process_info={"Idle_pct": "75", "CurrConns": "6", "Maxconn": "100"},
+                process_info={"CpuLoad": "25", "CurrConns": "6", "Maxconn": "100"},
                 stats=[_fe_row("fe1", hrsp_2xx="160", bin="3000", bout="6000")],
             ),
             MetricSnapshot(
                 captured_at=base,
-                process_info={"Idle_pct": "70", "CurrConns": "7", "Maxconn": "100"},
+                process_info={"CpuLoad": "30", "CurrConns": "7", "Maxconn": "100"},
                 stats=[_fe_row("fe1", hrsp_2xx="260", bin="6000", bout="12000")],
             ),
         ]
@@ -59,12 +59,14 @@ def test_get_metrics_multi_bucket_uses_first_and_last_per_bucket(db):
     a = points[0]
     assert a["frontend"]["responses_rate"] == 2.0
     assert a["process"]["current_connections"] == 6  # last snapshot's CurrConns
+    assert a["process"]["cpu_load"] == 25.0  # last snapshot's CpuLoad
 
     # Bucket B: single snapshot, duration falls back to prev_snapshot (last of A).
     # delta = 260-160 = 100 over (base - (base-20s)) = 20s -> 5.0/s
     b = points[1]
     assert b["frontend"]["responses_rate"] == 5.0
     assert b["process"]["current_connections"] == 7
+    assert b["process"]["cpu_load"] == 30.0
 
 
 def test_get_metrics_empty_range_returns_empty(db):
@@ -79,7 +81,7 @@ def test_get_metrics_single_snapshot_uses_sample_interval(db):
     db.add(
         MetricSnapshot(
             captured_at=now,
-            process_info={"Idle_pct": "50", "CurrConns": "1", "Maxconn": "100"},
+            process_info={"CurrConns": "1", "Maxconn": "100"},
             stats=[_fe_row("fe1", hrsp_2xx="10", bin="0", bout="0")],
         )
     )
@@ -89,6 +91,8 @@ def test_get_metrics_single_snapshot_uses_sample_interval(db):
     # With no first row, rates are 0 (no delta). The point still has process info.
     assert points[0]["process"]["current_connections"] == 1
     assert points[0]["frontend"]["responses_rate"] == 0.0
+    # No CpuLoad in the snapshot: API stays a float, and that 0 is not a measured idle sample.
+    assert points[0]["process"]["cpu_load"] == 0.0
 
 
 def test_the_first_point_has_a_rate(db):
