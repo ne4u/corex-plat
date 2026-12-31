@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { useProxyEngine } from '../../hooks/useProxyEngine'
 import { Field, Toggle } from '../pageProtect/formFields'
 
 type Options = Record<string, unknown>
@@ -37,6 +38,7 @@ export default function CompressionFields({ options, before, onChange }: {
   const c = (key: string, values: Record<string, unknown> = {}) => t(`backends.compression.${key}`, values)
   const wasSet = isOn(before) && !effortOf(before)
   const effort = effortOf(options) ?? BEFORE
+  const haproxy = useProxyEngine() === 'haproxy'
 
   const choose = (value: string) => {
     const picked = value === BEFORE
@@ -63,6 +65,7 @@ export default function CompressionFields({ options, before, onChange }: {
               </select>
             )}
           </Field>
+          {haproxy && <p className="text-xs text-muted-foreground">{c('oneGzipLevel')}</p>}
           <Field label={c('contentTypes')} help={c('contentTypesHelp')}>
             {(id) => (
               <input

@@ -242,9 +242,19 @@ function Overview({ data }: { data: LiveStatusData }) {
           <p className="text-xl font-semibold">{data.angie?.version || DASH}</p>
         </div>
         <div className={tile}>
-          <p className={label}>{t('metrics.status.generation')}</p>
-          <p className="text-xl font-semibold">{data.angie?.generation ?? DASH}</p>
-          <p className="text-xs text-muted-foreground truncate" title={loadTime}>{t('metrics.status.loadedAt', { time: loadTime })}</p>
+          {data.engine === 'haproxy' ? (
+            <>
+              <p className={label}>{t('metrics.status.configLoaded')}</p>
+              <p className="text-xl font-semibold truncate" title={loadTime}>{loadTime}</p>
+              <p className="text-xs text-muted-foreground">{t('metrics.status.countsSinceReload')}</p>
+            </>
+          ) : (
+            <>
+              <p className={label}>{t('metrics.status.generation')}</p>
+              <p className="text-xl font-semibold">{data.angie?.generation ?? DASH}</p>
+              <p className="text-xs text-muted-foreground truncate" title={loadTime}>{t('metrics.status.loadedAt', { time: loadTime })}</p>
+            </>
+          )}
         </div>
         <div className={tile}>
           <p className={label}>{t('metrics.status.connections')}</p>
@@ -596,7 +606,7 @@ export default function LiveStatus() {
           <Overview data={data} />
           <UpstreamPeers upstreams={data.upstreams || []} />
           <ServerZones data={data} />
-          <SharedZones data={data} />
+          {data.engine !== 'haproxy' && <SharedZones data={data} />}
           <Caches data={data} />
         </>
       )}

@@ -75,7 +75,9 @@ export interface LiveAlert {
 
 export interface LiveStatusData {
   available: boolean
-  angie?: { version?: string; generation?: number; load_time?: string | null; address?: string | null }
+  /** HAProxy has neither shared zones nor a count of its reloads. */
+  engine?: 'angie' | 'haproxy'
+  angie?: { version?: string; generation?: number | null; load_time?: string | null; address?: string | null }
   connections?: { active: number; idle: number; accepted: number; dropped: number; max: number }
   upstreams?: LiveUpstream[]
   server_zones?: LiveServerZone[]

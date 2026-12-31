@@ -13,6 +13,8 @@ const AMBER = '#d97706'
 
 interface Props {
   configs: CacheConfig[]
+  /** HAProxy has no disk cache. */
+  memoryOnly?: boolean
   data: CacheMetrics | null
   loading: boolean
   failed: boolean
@@ -44,7 +46,7 @@ function UsageTile({ label, used, size }: { label: string; used: number | null; 
   )
 }
 
-export default function CacheMetricsCard({ configs, data, loading, failed, range, onRange, backendId, onBackend }: Props) {
+export default function CacheMetricsCard({ configs, memoryOnly = false, data, loading, failed, range, onRange, backendId, onBackend }: Props) {
   const { t } = useTranslation('pages')
   const { formatTimeCompact, formatDateTimeCompact } = useDateTime()
   const snapshots = data?.snapshots ?? []
@@ -114,9 +116,9 @@ export default function CacheMetricsCard({ configs, data, loading, failed, range
             <Tile label={t('caching.fromBackend')} value={data.summary.total_misses.toLocaleString()} />
             <Tile label={t('caching.trafficSaved')} value={formatBytes(data.summary.total_cache_bytes_saved)} />
             <UsageTile label={t('caching.memoryInUse')} used={data.summary.memory_used} size={data.summary.memory_size} />
-            <UsageTile label={t('caching.diskInUse')} used={data.summary.disk_used} size={data.summary.disk_size} />
+            {!memoryOnly && <UsageTile label={t('caching.diskInUse')} used={data.summary.disk_used} size={data.summary.disk_size} />}
           </div>
-          <p className="text-xs text-muted-foreground">{t('caching.oneCache')}</p>
+          {!memoryOnly && <p className="text-xs text-muted-foreground">{t('caching.oneCache')}</p>}
 
           <div className="grid gap-6 lg:grid-cols-2">
             {chart(t('caching.cacheHitRateOverTime'), (
@@ -138,7 +140,7 @@ export default function CacheMetricsCard({ configs, data, loading, failed, range
               </ResponsiveContainer>
             ))}
             {measured && usageChart('memory_used', t('caching.memoryInUse'))}
-            {measured && usageChart('disk_used', t('caching.diskInUse'))}
+            {measured && !memoryOnly && usageChart('disk_used', t('caching.diskInUse'))}
           </div>
         </div>
       )}

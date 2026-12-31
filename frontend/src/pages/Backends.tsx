@@ -427,10 +427,13 @@ export default function Backends() {
                       <input className="input" placeholder="1m" value={form.options?.sticky_learn_zone_size || ''} onChange={e => setBackendOption('sticky_learn_zone_size', e.target.value)} />
                     </div>
                   </div>
-                  <div className="flex gap-4 flex-wrap">
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.options?.sticky_learn_header} onChange={e => setBackendOption('sticky_learn_header', e.target.checked)} /> <span className="text-sm">{t('pages:backends.affinity.learnHeader')}</span><InfoTooltip content={t('pages:backends.affinity.learnHeaderHelp')} /></label>
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.options?.sticky_learn_norefresh} onChange={e => setBackendOption('sticky_learn_norefresh', e.target.checked)} /> <span className="text-sm">{t('pages:backends.affinity.learnNoRefresh')}</span><InfoTooltip content={t('pages:backends.affinity.learnNoRefreshHelp')} /></label>
-                  </div>
+                  {/* HAProxy always learns from the headers, and each use counts. */}
+                  {!haproxy && (
+                    <div className="flex gap-4 flex-wrap">
+                      <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.options?.sticky_learn_header} onChange={e => setBackendOption('sticky_learn_header', e.target.checked)} /> <span className="text-sm">{t('pages:backends.affinity.learnHeader')}</span><InfoTooltip content={t('pages:backends.affinity.learnHeaderHelp')} /></label>
+                      <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.options?.sticky_learn_norefresh} onChange={e => setBackendOption('sticky_learn_norefresh', e.target.checked)} /> <span className="text-sm">{t('pages:backends.affinity.learnNoRefresh')}</span><InfoTooltip content={t('pages:backends.affinity.learnNoRefreshHelp')} /></label>
+                    </div>
+                  )}
                 </>
               )}
             </div>

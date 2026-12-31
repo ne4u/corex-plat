@@ -11,6 +11,8 @@ interface Props {
   /** The time that the hit rate is for. */
   range: string
   isTcp: (backendId: number) => boolean
+  /** HAProxy has no disk cache. */
+  memoryOnly?: boolean
   onEdit: (config: CacheConfig) => void
   onRules: (config: CacheConfig) => void
   onClear: (config: CacheConfig) => void
@@ -19,11 +21,12 @@ interface Props {
 
 const NONE = <span className="text-muted-foreground">—</span>
 
-export default function CacheTable({ configs, metrics, range, isTcp, onEdit, onRules, onClear, onDelete }: Props) {
+export default function CacheTable({ configs, metrics, range, isTcp, memoryOnly = false, onEdit, onRules, onClear, onDelete }: Props) {
   const { t, i18n } = useTranslation(['pages', 'common'])
 
   const row = (config: CacheConfig) => {
-    const active = (config.haproxy_enabled || config.disk_cache_enabled) && !isTcp(config.backend_id)
+    const onDisk = config.disk_cache_enabled && !memoryOnly
+    const active = (config.haproxy_enabled || onDisk) && !isTcp(config.backend_id)
     const seen = active ? metrics?.find((m) => m.backend_id === config.backend_id) : undefined
     const requests = seen ? seen.hits + seen.misses : 0
     const usage = (['memory', 'disk'] as const).flatMap((tier) => {
@@ -36,15 +39,18 @@ export default function CacheTable({ configs, metrics, range, isTcp, onEdit, onR
         <td className="py-3 pe-4 ps-4">
           <div className="break-words font-medium">{config.backend_name}</div>
           {isTcp(config.backend_id) && <SecondLine className="text-amber-400">{t('pages:caching.tcpBackend')}</SecondLine>}
+          {memoryOnly && config.disk_cache_enabled && !isTcp(config.backend_id) && (
+            <SecondLine className="text-amber-400">{t(config.haproxy_enabled ? 'pages:caching.noDiskCache' : 'pages:caching.noDiskCacheAtAll')}</SecondLine>
+          )}
         </td>
         <td className="py-3 pe-4">
           <div className="flex gap-1">
             {config.haproxy_enabled && <Badge size="sm" variant="info">{t('pages:caching.tierLabels.memory')}</Badge>}
-            {config.disk_cache_enabled && <Badge size="sm" variant="success">{t('pages:caching.tierLabels.disk')}</Badge>}
-            {!config.haproxy_enabled && !config.disk_cache_enabled && <span className="text-muted-foreground">{t('pages:caching.off')}</span>}
+            {onDisk && <Badge size="sm" variant="success">{t('pages:caching.tierLabels.disk')}</Badge>}
+            {!config.haproxy_enabled && !onDisk && <span className="text-muted-foreground">{t('pages:caching.off')}</span>}
           </div>
         </td>
-        <td className="whitespace-nowrap py-3 pe-4">{active ? formatSeconds(keptFor(config, config.disk_cache_enabled), i18n.language) : NONE}</td>
+        <td className="whitespace-nowrap py-3 pe-4">{active ? formatSeconds(keptFor(config, onDisk), i18n.language) : NONE}</td>
         <td className="py-3 pe-4">
           {active && config.rule_count === 0 ? (
             <button type="button" className="inline-flex items-center gap-1 text-start text-amber-400 hover:underline" title={t('pages:caching.rulesWarning')} onClick={() => onRules(config)}>
