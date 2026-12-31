@@ -110,9 +110,9 @@ def system_health(
     from ...services.proxy_engine import engine_label, installed_engine, is_haproxy
 
     if is_haproxy():
-        from ...services.haproxy import show_info
+        from ...services import haproxy_stats
 
-        info = show_info()
+        info = haproxy_stats.info()
         angie_ok, _angie_err = (bool(info), None if info else "HAProxy stats socket did not answer")
     else:
         angie_ok, _angie_err = _angie_reachable()

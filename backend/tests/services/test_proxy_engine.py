@@ -17,8 +17,10 @@ def test_ha_apply_uses_the_installed_engine():
 def test_ha_apply_writes_haproxy_config_when_that_engine_is_installed(client, db, monkeypatch):
     from app.core.config import get_settings
     from app.services import ha as ha_service
-    from app.services import node_sync
+    from app.services import haproxy, node_sync
     from tests.factories import make_backend, make_listener, make_server
+
+    monkeypatch.setattr(haproxy, "validate_config_text", lambda text: (True, ""))
 
     set_setting(db, "proxy_engine", "haproxy")
     backend = make_backend(db, name="web")
