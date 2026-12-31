@@ -14,8 +14,8 @@ Runs inside the HAProxy container next to the master. Stdlib only.
 
 Env:
     REMOTE_NODE_API_LISTEN     host:port to bind (default 0.0.0.0:9100)
-    REMOTE_NODE_API_USER       basic-auth user (empty = no auth)
-    REMOTE_NODE_API_PASSWORD   basic-auth password
+    REMOTE_NODE_API_USER       basic-auth user (both empty = no auth)
+    REMOTE_NODE_API_PASSWORD   basic-auth password (a user without one: all requests are refused)
     HAPROXY_CONFIG_PATH        target config (default /app/data/haproxy.cfg)
     HAPROXY_PID_PATH           master pidfile (default /run/haproxy.pid)
     HAPROXY_BINARY_PATH        haproxy binary (default /usr/local/sbin/haproxy)
@@ -25,6 +25,7 @@ Env:
 import base64
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -312,14 +313,18 @@ class Handler(BaseHTTPRequestHandler):
     def _auth_ok(self) -> bool:
         if not (USER or PASSWORD):
             return True
+        if not PASSWORD:
+            # Only a name is no login. docker-swarm.yml has one by default, and
+            # publishes this port.
+            return False
         hdr = self.headers.get("Authorization", "")
         if not hdr.startswith("Basic "):
             return False
         try:
-            user, _, pw = base64.b64decode(hdr[6:]).decode().partition(":")
-        except Exception:
+            given = base64.b64decode(hdr[6:])
+        except ValueError:
             return False
-        return user == (USER or "") and pw == (PASSWORD or "")
+        return hmac.compare_digest(given, f"{USER or ''}:{PASSWORD}".encode())
 
     def _send(self, code: int, obj, ctype="application/json"):
         body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
@@ -516,6 +521,10 @@ def main():
         sys.stderr.write(
             "receiver: WARNING: REMOTE_NODE_API_USER and REMOTE_NODE_API_PASSWORD are not set. Anyone who "
             "can reach this port can replace the configuration and the policy files.\n")
+    elif not PASSWORD:
+        sys.stderr.write(
+            "receiver: REMOTE_NODE_API_PASSWORD is not set, so every request is refused, also an Apply. "
+            "Set the same password for this container and the API.\n")
     host, _, port = LISTEN.rpartition(":")
     srv = ThreadingHTTPServer((host or "0.0.0.0", int(port)), Handler)
     sys.stderr.write(f"receiver: listening on {host or '0.0.0.0'}:{port}\n")

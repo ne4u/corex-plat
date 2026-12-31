@@ -231,7 +231,7 @@ class TestEnsureMcpTokens:
             text=True,
             check=True,
         )
-        assert "Generated missing MCP secrets in .env" in res.stdout
+        assert "Generated missing secrets in .env" in res.stdout
 
         kv = dict(
             line.split("=", 1)
@@ -249,7 +249,26 @@ class TestEnsureMcpTokens:
             text=True,
             check=True,
         )
-        assert "MCP secrets already present in .env" in res2.stdout
+        assert "Secrets already present in .env" in res2.stdout
+
+    def test_swarm_gets_a_password_for_the_node_receiver(self, deploy_module, tmp_path):
+        """Swarm publishes the receiver; Compose does not, and leaves it to the operator."""
+        import subprocess
+
+        assert "REMOTE_NODE_API_PASSWORD" not in deploy_module._ENSURE_MCP_TOKENS_CMD
+        source = inspect.getsource(deploy_module._deploy_swarm)
+        call = '_ensure_secrets_cmd(*_MCP_SECRETS, "REMOTE_NODE_API_PASSWORD")'
+        assert source.index(call) < source.index("_stack_cmd(stack_name)")
+        command = deploy_module._ensure_secrets_cmd(*deploy_module._MCP_SECRETS, "REMOTE_NODE_API_PASSWORD")
+        env_file = tmp_path / ".env"
+        for before, kept in (("REMOTE_NODE_API_USER=\nREMOTE_NODE_API_PASSWORD=\n", None),
+                             ("REMOTE_NODE_API_PASSWORD=mine\n", "mine"), ("", None)):
+            env_file.write_text(before)
+            subprocess.run(["bash", "-c", command], cwd=tmp_path, capture_output=True, check=True)
+            values = [line.split("=", 1)[1] for line in env_file.read_text().splitlines()
+                      if line.startswith("REMOTE_NODE_API_PASSWORD=")]
+            assert len(values) == 1
+            assert values[0] == kept if kept else len(values[0]) >= 32
 
     def test_incremental_deploy_reconciles_mcp_containers(self, deploy_module):
         """Incremental deploys must reconcile MCP containers with .env every run.

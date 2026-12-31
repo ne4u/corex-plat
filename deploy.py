@@ -73,33 +73,40 @@ SSH_OPTS = [
 # authenticated gateway bundles require MCP_SECRETS_KEY. Generate any missing
 # values on the remote before docker reads the file so blank .env.example
 # copies neither block deploy nor silently disable self-registration.
-_ENSURE_MCP_TOKENS_CMD = (
-    "python3 - <<'PY'\n"
-    "import re, secrets\n"
-    "from pathlib import Path\n"
-    "path = Path('.env')\n"
-    "text = path.read_text() if path.exists() else ''\n"
-    "changed = False\n"
-    "for key in ('COREX_MCP_TOKEN', 'MCP_SERVICE_TOKEN', 'MCP_SECRETS_KEY', 'MCP_ADMIN_TOKEN'):\n"
-    "    m = re.search(rf'^{re.escape(key)}=(.*)$', text, re.M)\n"
-    "    if m and m.group(1).strip():\n"
-    "        continue\n"
-    "    value = secrets.token_urlsafe(32)\n"
-    "    line = f'{key}={value}'\n"
-    "    if m:\n"
-    "        text = re.sub(rf'^{re.escape(key)}=.*$', line, text, count=1, flags=re.M)\n"
-    "    else:\n"
-    "        if text and not text.endswith('\\n'):\n"
-    "            text += '\\n'\n"
-    "        text += line + '\\n'\n"
-    "    changed = True\n"
-    "if changed or not path.exists():\n"
-    "    path.write_text(text)\n"
-    "    print('Generated missing MCP secrets in .env')\n"
-    "else:\n"
-    "    print('MCP secrets already present in .env')\n"
-    "PY"
-)
+_MCP_SECRETS = ("COREX_MCP_TOKEN", "MCP_SERVICE_TOKEN", "MCP_SECRETS_KEY", "MCP_ADMIN_TOKEN")
+
+
+def _ensure_secrets_cmd(*keys: str) -> str:
+    return (
+        "python3 - <<'PY'\n"
+        "import re, secrets\n"
+        "from pathlib import Path\n"
+        "path = Path('.env')\n"
+        "text = path.read_text() if path.exists() else ''\n"
+        "changed = False\n"
+        f"for key in {keys!r}:\n"
+        "    m = re.search(rf'^{re.escape(key)}=(.*)$', text, re.M)\n"
+        "    if m and m.group(1).strip():\n"
+        "        continue\n"
+        "    value = secrets.token_urlsafe(32)\n"
+        "    line = f'{key}={value}'\n"
+        "    if m:\n"
+        "        text = re.sub(rf'^{re.escape(key)}=.*$', line, text, count=1, flags=re.M)\n"
+        "    else:\n"
+        "        if text and not text.endswith('\\n'):\n"
+        "            text += '\\n'\n"
+        "        text += line + '\\n'\n"
+        "    changed = True\n"
+        "if changed or not path.exists():\n"
+        "    path.write_text(text)\n"
+        "    print('Generated missing secrets in .env')\n"
+        "else:\n"
+        "    print('Secrets already present in .env')\n"
+        "PY"
+    )
+
+
+_ENSURE_MCP_TOKENS_CMD = _ensure_secrets_cmd(*_MCP_SECRETS)
 
 
 RSYNC_EXCLUDES = [
@@ -1514,10 +1521,12 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         ssh_password,
     )
 
-    print("Ensuring MCP tokens are set (required by stack deploy)...")
+    # Swarm publishes the node receiver. Who can log in to it can replace the
+    # configuration of the proxy.
+    print("Ensuring MCP tokens and the node API password are set...")
     _remote_docker(
         host, user, ssh_password, sudo_prefix, remote_path,
-        _ENSURE_MCP_TOKENS_CMD,
+        _ensure_secrets_cmd(*_MCP_SECRETS, "REMOTE_NODE_API_PASSWORD"),
     )
 
     # ------------------------------------------------------------------

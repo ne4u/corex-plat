@@ -1,7 +1,10 @@
 """HAProxy receiver reload uses the master CLI, not a changing master PID."""
 
+import base64
 import importlib.util
 from pathlib import Path
+
+import pytest
 
 RECEIVER = Path(__file__).resolve().parents[3] / "haproxy" / "receiver.py"
 
@@ -67,6 +70,39 @@ def test_backend_reload_treats_master_success_zero_as_rejected(db, monkeypatch):
     assert result["rejected"] is True
     assert "socat -t 25" in seen["command"][-1]
     assert seen["timeout"] == 30
+
+
+@pytest.mark.parametrize("user, password, login, allowed", [
+    (None, None, None, True),
+    ("admin", None, None, False),
+    ("admin", None, "admin:", False),
+    (None, "secret", ":secret", True),
+    ("admin", "secret", None, False),
+    ("admin", "secret", "admin:", False),
+    ("admin", "secret", "admin:wrong", False),
+    ("admin", "secret", "other:secret", False),
+    ("admin", "secret", "admin:secret", True),
+    ("admin", "pässwörd", "admin:pässwörd", True),
+    ("admin", "with:colon", "admin:with:colon", True),
+])
+def test_a_user_without_a_password_is_no_login(monkeypatch, user, password, login, allowed):
+    """docker-swarm.yml publishes the port and sets only the user by default."""
+    receiver = _load()
+    monkeypatch.setattr(receiver, "USER", user)
+    monkeypatch.setattr(receiver, "PASSWORD", password)
+    handler = object.__new__(receiver.Handler)
+    handler.headers = {} if login is None else {"Authorization": "Basic " + base64.b64encode(login.encode()).decode()}
+    assert handler._auth_ok() is allowed
+
+
+def test_a_login_that_cannot_be_read_is_refused(monkeypatch):
+    receiver = _load()
+    monkeypatch.setattr(receiver, "USER", "admin")
+    monkeypatch.setattr(receiver, "PASSWORD", "secret")
+    handler = object.__new__(receiver.Handler)
+    for value in ("Bearer x", "Basic a", "Basic /w==", "Basic ä"):
+        handler.headers = {"Authorization": value}
+        assert handler._auth_ok() is False
 
 
 def test_the_control_plane_gets_the_texts_of_the_socket(monkeypatch):

@@ -678,7 +678,9 @@ its result, and the API log names the node and the reason.
 - Set `REMOTE_NODE_API_USER` and `REMOTE_NODE_API_PASSWORD`. Without them the
   receiver on port 9100 accepts a config from anyone who can reach it.
   `install.sh` generates them on a fresh install, and on a Swarm update when the
-  password is empty. Hosts that were installed separately need the same values.
+  password is empty, and `deploy.py` generates a missing password for Swarm. With
+  a user but no password, the receiver of the HAProxy image refuses all requests.
+  Hosts that were installed separately need the same values.
 - Certificates and keys are not sent. Nodes on different hosts need the
   certificate folder on shared storage.
 - The GeoIP databases must be directly in the data folder, as they are by
