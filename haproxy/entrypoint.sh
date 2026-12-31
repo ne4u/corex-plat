@@ -32,7 +32,8 @@ apply_bootstrap_stats() {
             auth="    http-request deny unless { path /healthz }"
         fi
     fi
-    tmp=$(mktemp)
+    # In the same folder, so that another container never sees half a file.
+    tmp=$(mktemp "$cfg.XXXXXX")
     # Not with -v, where awk gives backslashes a meaning.
     AUTH="$auth" awk -v bind="$bind" '
         BEGIN { auth = ENVIRON["AUTH"] }
@@ -49,7 +50,6 @@ apply_bootstrap_stats() {
     ' "$cfg" > "$tmp"
     mv "$tmp" "$cfg"
 }
-apply_bootstrap_stats
 
 # A config that worked can fail for a while: a certificate folder on shared
 # storage that is not there yet, an address that another node still has. So it
@@ -60,38 +60,56 @@ WAITING=/app/data/haproxy.cfg.waiting
 is_bootstrap() {
     grep -q "no configuration applied yet" "$1"
 }
+# Whether visitors of this container still get the 503 page. Only configs of the
+# control plane have a `cx:stats`.
+serves_bootstrap() {
+    rows=$(echo "show stat" | socat -t 5 - UNIX-CONNECT:/var/run/haproxy.sock 2>/dev/null) || return 1
+    printf '%s\n' "$rows" | grep -q '^bootstrap,' && ! printf '%s\n' "$rows" | grep -q '^cx:stats,'
+}
 retry_config() {
     other=0
     # A refused Apply is undone within seconds, and brings the 503 page back.
     while [ "$other" -lt 30 ] && sleep "${HAPROXY_RETRY_SECONDS:-10}"; do
-        if ! is_bootstrap "$CFG"; then
+        if is_bootstrap "$CFG"; then
+            other=0
+            haproxy -c -f "$WAITING" >/dev/null 2>&1 || continue
+            # The control plane and the receiver write under this lock. One of
+            # them may have been faster, and its config is the newer one.
+            (
+                flock 9
+                is_bootstrap "$CFG" && mv "$WAITING" "$CFG"
+            ) 9>>/app/data/.config_write.lock || continue
+        else
             other=$((other + 1))
-            continue
+            # Another container with this folder may have put the config back.
+            # It only reloads itself.
+            serves_bootstrap && haproxy -c -f "$CFG" >/dev/null 2>&1 || continue
         fi
-        other=0
-        haproxy -c -f "$WAITING" >/dev/null 2>&1 || continue
-        # The control plane and the receiver write under this lock. One of them
-        # may have been faster, and its config is the newer one.
-        (
-            flock 9
-            is_bootstrap "$CFG" && mv "$WAITING" "$CFG"
-        ) 9>>/app/data/.config_write.lock || continue
         echo "haproxy: $CFG is valid now, reloading" >&2
         # The shell of this script becomes HAProxy's master.
         kill -USR2 "$1"
-        return 0
     done
     rm -f "$WAITING"
 }
-# From a start that was still waiting.
-if [ -f "$WAITING" ]; then
-    if is_bootstrap "$CFG"; then mv "$WAITING" "$CFG"; else rm -f "$WAITING"; fi
-fi
-if ! haproxy -c -f "$CFG"; then
-    echo "haproxy: $CFG is invalid at the moment, see above. Visitors get a 503 page until it is valid or a new one is applied." >&2
-    mv "$CFG" "$WAITING"
-    cp /usr/local/etc/haproxy/haproxy.cfg.bootstrap "$CFG"
+# One container at a time, because others with this folder may start right now.
+# They read the config without the lock, so it is only replaced as a whole, and
+# never by one that is not valid.
+(
+    flock -w 60 9 || true
+    if is_bootstrap "$CFG"; then
+        # From a start that was still waiting, maybe of another container.
+        if [ -f "$WAITING" ] && haproxy -c -f "$WAITING"; then mv "$WAITING" "$CFG"; fi
+    elif ! haproxy -c -f "$CFG"; then
+        cp "$CFG" "$WAITING"
+        cp /usr/local/etc/haproxy/haproxy.cfg.bootstrap "$CFG.new"
+        mv "$CFG.new" "$CFG"
+    fi
     apply_bootstrap_stats
+    if [ -f "$WAITING" ] && is_bootstrap "$CFG"; then
+        echo "haproxy: the config is invalid at the moment, see above. Visitors get a 503 page until it is valid or a new one is applied." >&2
+    fi
+) 9>>/app/data/.config_write.lock
+if [ -f "$WAITING" ]; then
     retry_config $$ &
 fi
 
