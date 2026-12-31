@@ -53,7 +53,7 @@ RUN patch -p1 < /src/xngin/patches/0001-mux-record-what-a-client-sends-first.pat
     && cp -R /src/recode/addon recode \
     && make -j"$(nproc)" TARGET=linux-glibc USE_OPENSSL_AWSLC=1 USE_QUIC=1 USE_PCRE2=1 USE_ZLIB=1 \
         SSL_INC=/opt/awslc/include SSL_LIB=/opt/awslc/lib \
-        EXTRA_MAKE="xngin/Makefile.mk recode/Makefile.mk" \
+        EXTRA_MAKE="xngin recode" \
     && make install PREFIX=/usr/local \
     && haproxy -vv | grep -q xngin \
     && haproxy -vv | grep -qi recode
