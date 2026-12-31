@@ -36,13 +36,14 @@ IMAGES = (
     ContainerImage("api", "corex-plat-api", ".", "backend/Dockerfile"),
     ContainerImage("frontend", "corex-plat-frontend", "frontend", "frontend/Dockerfile"),
     ContainerImage("angie", "corex-plat-angie", ".", "angie/Dockerfile"),
+    ContainerImage("haproxy", "corex-plat-haproxy", ".", "haproxy/Dockerfile"),
     ContainerImage("policy-agent", "corex-plat-policy-agent", ".", "policy-agent/Dockerfile"),
     ContainerImage("mcp-gateway-rs", "corex-plat-mcp-gateway-rs", ".", "mcp-gateway-rs/Dockerfile"),
     ContainerImage("mcp-server", "corex-plat-mcp-server", ".", "mcp-server/Dockerfile"),
     ContainerImage("xdp-guard", "corex-plat-xdp-guard", ".", "xdp-guard/Dockerfile"),
 )
 IMAGE_BY_KEY = {image.key: image for image in IMAGES}
-ROOT_CONTEXT_IMAGE_KEYS = {"api", "angie", "mcp-server", "policy-agent", "mcp-gateway-rs", "xdp-guard"}
+ROOT_CONTEXT_IMAGE_KEYS = {"api", "angie", "haproxy", "mcp-server", "policy-agent", "mcp-gateway-rs", "xdp-guard"}
 ZERO_SHA = "0" * 40
 SHA_RE = re.compile(r"[0-9a-fA-F]{40}\Z")
 GHCR_REGISTRY = "ghcr.io/ne4u"
@@ -107,6 +108,16 @@ def is_frontend_input(path: str) -> bool:
     if rel.startswith("src/") and ".test." in rel.rsplit("/", 1)[-1]:
         return False
     return True
+
+
+def is_haproxy_input(path: str) -> bool:
+    """Inputs to the corex-plat-haproxy image (root-context Dockerfile)."""
+    if not path.startswith("haproxy/"):
+        return False
+    if root_context_excluded(path):
+        return False
+    rel = path.removeprefix("haproxy/")
+    return rel == "Dockerfile" or ("/" not in rel and rel.endswith((".sh", ".py", ".cfg")))
 
 
 def is_angie_input(path: str) -> bool:
@@ -226,6 +237,8 @@ def impacted_images(changed_files: list[str] | None, workflow: str) -> list[str]
             impacted.add("frontend")
         if is_angie_input(path):
             impacted.add("angie")
+        if is_haproxy_input(path):
+            impacted.add("haproxy")
         if is_policy_agent_input(path):
             impacted.add("policy-agent")
         if is_mcp_gateway_rs_input(path):

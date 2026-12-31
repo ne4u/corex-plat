@@ -367,6 +367,7 @@ class Handler(BaseHTTPRequestHandler):
                 "pid_path": PID_PATH,
                 "master_pid": _master_pid(),
                 "engine": _angie_version(),
+                "proxy_engine": "angie",
             })
         elif self.path == "/stats":
             try:

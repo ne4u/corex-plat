@@ -197,8 +197,54 @@ def _agent_zones() -> dict[str, dict[str, Any]]:
     return zones
 
 
+def _haproxy_socket(command: str) -> str:
+    from .runtime import get_runtime
+
+    code, output = get_runtime().dataplane_exec(
+        ["sh", "-c", f"echo {command!r} | socat stdio {settings.HAPROXY_SOCKET_PATH}"],
+        timeout=8,
+    )
+    return output if code == 0 else ""
+
+
+def _haproxy_zones() -> dict[str, dict[str, Any]]:
+    """HAProxy stick tables, plus the agent debug tables."""
+    zones: dict[str, dict[str, Any]] = {}
+    listing = _haproxy_socket("show table")
+    names: list[str] = []
+    for line in listing.splitlines():
+        # `# table: backend, type: ip, size:1024, used:3`
+        if "table:" not in line:
+            continue
+        name = line.split("table:", 1)[1].split(",", 1)[0].strip()
+        if name:
+            names.append(name)
+    for name in names:
+        dump = _haproxy_socket(f"show table {name}")
+        counters: dict[str, str] = {}
+        for line in dump.splitlines():
+            if not line or line.startswith("#"):
+                continue
+            key = ""
+            for part in line.split():
+                if part.startswith("key="):
+                    key = part.split("=", 1)[1]
+                    break
+            if key:
+                counters[key] = line
+        zones[f"stick:{name}"] = {
+            "type": "stick_table",
+            "size": 0,
+            "used": len(counters),
+            "counters": counters,
+        }
+    return zones
+
+
 def _all_zones() -> dict[str, dict[str, Any]]:
-    zones = _zones()
+    from .proxy_engine import is_haproxy
+
+    zones = _haproxy_zones() if is_haproxy() else _zones()
     zones.update(_agent_zones())
     return zones
 

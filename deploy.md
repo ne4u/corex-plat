@@ -30,6 +30,8 @@ not pipe it directly into a shell:
 curl -fsSL https://raw.githubusercontent.com/ne4u/corex-plat/main/install.sh -o corex-install.sh
 chmod +x corex-install.sh
 sudo ./corex-install.sh install --target compose
+# HAProxy instead of Angie, for a new install only:
+# sudo ./corex-install.sh install --target compose --proxy haproxy
 ```
 
 To update later, preferably download the current installer again and run:
@@ -422,6 +424,7 @@ scheduled there.
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--target compose\|swarm\|podman\|bare` | Deployment target. An installation cannot change to or from `podman` or `bare` | `compose` for new installs; saved target for updates |
+| `--proxy angie\|haproxy` | Data-plane proxy for a new install. An existing install keeps the engine already in `.env` | `angie` |
 | `--path DIR` | Installation root | `/opt/corex_manager` |
 | `--data-dir DIR` | Persistent data directory (absolute path); fresh installs only | `<install-root>/data` |
 | `--enable-xdp` | Turn on the XDP sidecar (not with Swarm; Linux 5.10+ with bpffs) | disabled |

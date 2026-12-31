@@ -23,8 +23,9 @@ from ..core.config import get_settings
 from ..core.database import Base, SessionLocal
 from ..models.models import ConfigSnapshot, Setting
 from ..services import waf_before_limits
-from ..services.angie import applied_config
-from ..services.angie import apply_config as apply_angie_config
+from ..services.proxy_engine import applied_config
+from ..services.proxy_engine import apply_config as apply_angie_config
+from ..services.proxy_engine import config_filename, config_path, installed_engine, refuse_engine_change
 from ..services.backend_names import refuse_restored_name_clashes
 from ..services.secret_settings import SECRET_SETTING_KEYS as _SHARED_SECRET_SETTING_KEYS
 from ..services.snapshots import (
@@ -418,8 +419,12 @@ def _collect_files(
     dirs: list[tuple[str, str]] = []
 
     # Angie + WAF config files.
+    files.append((config_path(), f"config/{config_filename()}"))
+    files.append((f"{config_path()}.applied", f"config/{config_filename()}.applied"))
     files.append((settings.ANGIE_CONFIG_PATH, "config/angie.conf"))
     files.append((f"{settings.ANGIE_CONFIG_PATH}.applied", "config/angie.conf.applied"))
+    files.append((settings.HAPROXY_CONFIG_PATH, "config/haproxy.cfg"))
+    files.append((f"{settings.HAPROXY_CONFIG_PATH}.applied", "config/haproxy.cfg.applied"))
 
     # Policy-agent + Vector configs embed plaintext credentials (CrowdSec
     # LAPI/CTI keys, sink secrets). Archive them only when secrets are
@@ -671,8 +676,26 @@ def restore_export(
     except KeyError:
         raise ValueError("Invalid archive: db.json not found.")
 
-    # What Angie runs now. The archive replaces these files and settings.
+    # What the proxy runs now. The archive replaces these files and settings.
     before = applied_config(db)
+    archived_engine = None
+    settings_rows = db_snapshot.get("settings") or []
+    if isinstance(settings_rows, list):
+        for row in settings_rows:
+            if isinstance(row, dict) and row.get("key") == "proxy_engine":
+                archived_engine = row.get("value")
+                break
+    if archived_engine:
+        try:
+            refuse_engine_change(archived_engine, db)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+    names = set(zf.namelist())
+    current = installed_engine(db)
+    if current == "angie" and "config/haproxy.cfg" in names and "config/angie.conf" not in names:
+        raise ValueError("This backup is from a HAProxy install; restore it onto a HAProxy install.")
+    if current == "haproxy" and "config/angie.conf" in names and "config/haproxy.cfg" not in names:
+        raise ValueError("This backup is from an Angie install; restore it onto an Angie install.")
 
     # An archive without secrets has no snapshot files. Those on this server
     # stay, with their entries, so its own history can still be rolled back to.
@@ -703,8 +726,12 @@ def restore_export(
 
     # Config files.
     config_files = [
+        (f"config/{config_filename()}", config_path()),
+        (f"config/{config_filename()}.applied", f"{config_path()}.applied"),
         ("config/angie.conf", settings.ANGIE_CONFIG_PATH),
         ("config/angie.conf.applied", f"{settings.ANGIE_CONFIG_PATH}.applied"),
+        ("config/haproxy.cfg", settings.HAPROXY_CONFIG_PATH),
+        ("config/haproxy.cfg.applied", f"{settings.HAPROXY_CONFIG_PATH}.applied"),
         ("config/policy-agent.json", settings.POLICY_AGENT_CONFIG_PATH),
         ("config/policy-agent.json.applied", f"{settings.POLICY_AGENT_CONFIG_PATH}.applied"),
         ("config/vector.toml", settings.VECTOR_CONFIG_PATH),

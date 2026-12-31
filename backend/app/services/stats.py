@@ -220,13 +220,66 @@ def _connection_capacity() -> int:
 
 
 @cache(ttl=5, key_prefix="angie")
+def _haproxy_info() -> dict[str, Any]:
+    from .haproxy import show_info
+
+    info: dict[str, Any] = {}
+    for line in show_info().splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        info[key.strip()] = value.strip()
+    return info
+
+
+def _haproxy_stat_rows() -> list[dict[str, Any]]:
+    from .haproxy import show_stat
+
+    text = show_stat()
+    if not text:
+        return []
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        return []
+    header = [col.strip() for col in lines[0].lstrip("# ").split(",")]
+    rows: list[dict[str, Any]] = []
+    for line in lines[1:]:
+        values = line.split(",")
+        row = {header[i]: values[i] if i < len(values) else "" for i in range(len(header))}
+        rows.append(row)
+    return rows
+
+
+@cache(ttl=5, key_prefix="angie")
 def get_process_info(metrics_snapshot: bool = False) -> dict[str, Any]:
-    """Normalize the Angie ``/status/`` root into the ``show info`` key/value
-    shape metrics.py reads (CurrConns/Maxconn/CumReq/CumInBytes/…).
+    """Normalize the data-plane process snapshot into the ``show info`` shape
+    metrics.py reads (CurrConns/Maxconn/CumReq/CumInBytes/…).
 
     ``metrics_snapshot`` selects the stored-Metrics CPU baseline so a
     dashboard poll cannot change the interval a history point averages.
+    CPU comes from the environment sampler for both Angie and HAProxy.
+    HAProxy ``Idle_pct`` is not that series.
     """
+    from .proxy_engine import is_haproxy
+
+    if is_haproxy():
+        raw = _haproxy_info()
+        info = {
+            "Pid": raw.get("Pid", "0"),
+            "Name": "HAProxy",
+            "Version": raw.get("Version", ""),
+            "CurrConns": raw.get("CurrConns", "0"),
+            "ConnAccepted": raw.get("CumConns", raw.get("ConnRate", "0")),
+            "Maxconn": raw.get("Maxconn", "0"),
+            "CumReq": raw.get("CumReq", "0"),
+            "CumInBytes": raw.get("BytesIn", raw.get("CumInBytes", "0")),
+            "TotalBytesOut": raw.get("BytesOut", raw.get("TotalBytesOut", "0")),
+            "Idle_pct": raw.get("Idle_pct", "0"),
+            "PoolUsed_MB": "0",
+        } if raw else {}
+        _attach_cpu_load(info, metrics_snapshot=metrics_snapshot)
+        return info
+
     root = _fetch_status()
     if not root:
         info: dict[str, Any] = {}
@@ -274,6 +327,10 @@ def get_process_info(metrics_snapshot: bool = False) -> dict[str, Any]:
 @cache(ttl=5, key_prefix="angie")
 def get_backend_stats() -> list[dict[str, Any]]:
     """Translate /status/http/ into pseudo-CSV rows (frontend/backend/server)."""
+    from .proxy_engine import is_haproxy
+
+    if is_haproxy():
+        return _haproxy_stat_rows()
     http = _fetch_status("http")
     rows: list[dict[str, Any]] = []
     for name, zone in (http.get("server_zones") or {}).items():
@@ -644,6 +701,13 @@ def _live_alerts(
 @cache(ttl=5, key_prefix="angie")
 def get_live_status() -> dict[str, Any]:
     """Structured live view of the Angie status tree (peers, zones, slabs, caches)."""
+    from .proxy_engine import is_haproxy
+
+    if is_haproxy():
+        rows = _haproxy_stat_rows()
+        if not rows:
+            return {"available": False}
+        return {"available": True, "engine": "haproxy", "rows": rows}
     root = _fetch_status()
     if not root:
         return {"available": False}

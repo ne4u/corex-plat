@@ -66,7 +66,9 @@ class KubernetesRuntime(RuntimeBackend):
 
     @property
     def _angie_container(self) -> str:
-        return getattr(settings, "K8S_ANGIE_CONTAINER", "angie")
+        from ..proxy_engine import k8s_container_name
+
+        return k8s_container_name()
 
     @property
     def _agent_container(self) -> str:
@@ -75,6 +77,21 @@ class KubernetesRuntime(RuntimeBackend):
     @property
     def _vector_container(self) -> str:
         return getattr(settings, "K8S_VECTOR_CONTAINER", "vector")
+
+    def _validate_command(self, config_path: str) -> list[str]:
+        from ..proxy_engine import validate_command
+
+        return validate_command(config_path)
+
+    def _version_command(self) -> list[str]:
+        from ..proxy_engine import version_command
+
+        return version_command()
+
+    def _reload_flag(self) -> str:
+        from ..proxy_engine import is_haproxy
+
+        return "-USR2" if is_haproxy() else "-HUP"
 
     def _ready(self) -> bool:
         """Return True if the K8s client is initialized and pod info is available."""
@@ -124,7 +141,7 @@ class KubernetesRuntime(RuntimeBackend):
             return False, f"angie container check failed: {self._init_error or 'Kubernetes runtime not ready'}"
         ec, output = self._exec(
             self._angie_container,
-            ["angie", "-t", "-c", config_path],
+            self._validate_command(config_path),
             timeout=30,
         )
         if ec == -1:
@@ -143,7 +160,7 @@ class KubernetesRuntime(RuntimeBackend):
             return False
         ec, output = self._exec(
             self._angie_container,
-            ["kill", "-HUP", "1"],
+            ["kill", self._reload_flag(), "1"],
             timeout=15,
         )
         if ec == 0:
@@ -158,7 +175,7 @@ class KubernetesRuntime(RuntimeBackend):
             return None
         ec, output = self._exec(
             self._angie_container,
-            ["angie", "-V"],
+            self._version_command(),
             timeout=15,
         )
         if ec != 0 or not output:

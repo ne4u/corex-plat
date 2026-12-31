@@ -61,6 +61,9 @@ class _Runtime:
     def reload_agent(self):
         return True
 
+    def validate_dataplane_config(self, config_path: str):
+        return True, ""
+
     def dataplane_logs(self, tail=None, since=None, timestamps=False):
         assert since and timestamps
         assert tail is None  # on a busy site the reason would be cut off

@@ -232,6 +232,9 @@ async def lifespan(app: FastAPI):
         from .services.page_protect import resolve_pp_hasher_token
 
         resolve_pp_hasher_token(db)
+        from .services.proxy_engine import record_install_engine
+
+        record_install_engine(db)
         policy_agent.write_startup_bundle(db)
         # Workers cannot read a 0600 beacon or error page. Repair the mode
         # even when pending changes keep the bundle from being rewritten.

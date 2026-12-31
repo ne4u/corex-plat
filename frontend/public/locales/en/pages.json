@@ -972,6 +972,19 @@
       "client": "Client identification",
       "pages": "Response pages"
     },
+    "haproxyPerformance": {
+      "title": "Performance & limits",
+      "description": "Deployment-wide HAProxy tuning for threads, timeouts, and the buffer used while xngin holds a body. Saved changes take effect after you apply the configuration.",
+      "saved": "Saved. Apply the configuration to activate the changes.",
+      "section": "Process and timeouts",
+      "fields": {
+        "nbthread": "Threads",
+        "timeoutConnect": "Connect timeout",
+        "timeoutClient": "Client timeout",
+        "timeoutServer": "Server timeout",
+        "tuneBufsize": "Buffer size"
+      }
+    },
     "performance": {
       "title": "Performance & limits",
       "description": "Deployment-wide Angie tuning for timeouts, retries, buffers and sockets. The defaults are safe; change a value only if you have measured a problem. Saved changes take effect after you apply the configuration.",

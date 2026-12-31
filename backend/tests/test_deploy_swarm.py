@@ -221,7 +221,7 @@ def test_the_mcp_gateway_trusts_its_own_angie_by_default(name, angies):
 
     # The names are those that containers on this network have for it.
     if name != "docker-compose.ha.yml":
-        assert "angie" in services
+        assert "dataplane" in services
     else:
         assert services["angie2"]["networks"]["corex-net"]["aliases"] == ["angie2"]
 
@@ -273,6 +273,15 @@ def test_swarm_sentinels_have_the_settings_of_the_file():
     for line in (REPO_ROOT / "valkey" / "sentinel.conf").read_text().splitlines():
         if line and not line.startswith("#"):
             assert line in script
+
+
+def test_swarm_dataplane_keeps_the_angie_task_name():
+    """Config pushes and the remote node API still address tasks.angie."""
+    service = _swarm_services()["dataplane"]
+    assert service["networks"]["corex-net"]["aliases"] == ["angie", "haproxy"]
+    environment = dict(line.split("=", 1) for line in _swarm_services()["api"]["environment"])
+    assert environment["HAPROXY_INSTANCES"] == "${HAPROXY_INSTANCES:-angie=http://tasks.angie:9100}"
+    assert environment["REMOTE_NODE_API_URL"] == "${REMOTE_NODE_API_URL:-http://tasks.angie:9100}"
 
 
 def test_swarm_angie_asks_the_agent_over_tcp():

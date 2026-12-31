@@ -92,3 +92,15 @@ export const ANGIE_OPTION_CATALOG: OptionCatalogItem[] = [
   { scope: ['backend'], directive: 'keepalive_timeout', label: 'Keepalive timeout', placeholder: '60s', help: 'Idle timeout for upstream keepalive conns.' },
   { scope: ['backend'], directive: 'zone', label: 'Shared zone', placeholder: 'backend 64k', help: 'Shared memory zone — keeps LB state across reloads.' },
 ]
+
+// Catalog of raw HAProxy directives offered on a HAProxy install.
+export const HAPROXY_OPTION_CATALOG: OptionCatalogItem[] = [
+  { scope: ['global'], directive: 'nbthread', label: 'Threads', placeholder: '4', help: 'Worker threads. Empty leaves the process default.' },
+  { scope: ['global'], directive: 'tune.bufsize', label: 'Buffer size', placeholder: '65536', help: 'Bytes held for a request or response body.' },
+  { scope: ['global'], directive: 'ssl-default-bind-ciphers', label: 'Bind ciphers', placeholder: 'ECDHE-ECDSA-AES128-GCM-SHA256', help: 'Default TLS cipher list for binds.' },
+  { scope: ['listener'], directive: 'timeout client', label: 'Client timeout', placeholder: '50s', help: 'Inactivity timeout on the client side.' },
+  { scope: ['listener'], directive: 'option forwardfor', label: 'Forwarded for', placeholder: '', help: 'Add X-Forwarded-For.' },
+  { scope: ['backend'], directive: 'timeout server', label: 'Server timeout', placeholder: '50s', help: 'Inactivity timeout on the server side.' },
+  { scope: ['backend'], directive: 'option httpchk', label: 'HTTP check', placeholder: '', help: 'Use an HTTP health check.' },
+  { scope: ['backend'], directive: 'http-reuse', label: 'HTTP reuse', placeholder: 'safe', help: 'Connection reuse policy.' },
+]

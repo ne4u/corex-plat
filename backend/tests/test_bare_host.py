@@ -31,7 +31,7 @@ OTHER_ADDRESS = {
         "MCP_SERVER_INTERNAL_HOST",
         "VECTOR_SYSLOG_TARGET",
     },
-    "angie": {"REMOTE_NODE_API_LISTEN"},
+    "dataplane": {"REMOTE_NODE_API_LISTEN"},
     "policy-agent": {"POLICY_AGENT_DEBUG_LISTEN"},
     "cap": {"VALKEY_URL"},
     "mcp-gateway-rs": {"VALKEY_HOST", "MCP_TRUSTED_PROXY_CIDRS"},
@@ -120,7 +120,7 @@ class TestSameAsCompose:
                 str(option).startswith("no-new-privileges") for option in service.get("security_opt", [])
             ), name
         # It would be for the network of the host.
-        assert "NET_ADMIN" not in services["angie"].caps
+        assert "NET_ADMIN" not in services["dataplane"].caps
 
     def test_valkey_command(self, corex_host, compose):
         def lines(text):
@@ -176,7 +176,7 @@ class TestAddresses:
         api = services["api"].env
         assert api["ANGIE_STATS_LISTEN"] == "127.0.0.1:8404"
         assert api["VECTOR_SYSLOG_LISTEN"] == "127.0.0.1:601"
-        assert services["angie"].env["REMOTE_NODE_API_LISTEN"] == "127.0.0.1:9100"
+        assert services["dataplane"].env["REMOTE_NODE_API_LISTEN"] == "127.0.0.1:9100"
         assert services["policy-agent"].env["POLICY_AGENT_DEBUG_LISTEN"] == "tcp:127.0.0.1:9200"
         assert "listen_addresses=127.0.0.1" in services["postgres"].command
         assert "--bind 127.0.0.1\n" in services["valkey"].command[2]
@@ -222,7 +222,7 @@ class TestSettings:
     def test_images_follow_env(self, corex_host):
         values = {"COREX_IMAGE_REGISTRY": "registry.example/x", "COREX_IMAGE_TAG": "abc", "VECTOR_IMAGE": ""}
         images = corex_host.compose_images(str(REPO_ROOT), values)
-        assert images["angie"] == "registry.example/x/corex-plat-angie:abc"
+        assert images["dataplane"] == "registry.example/x/corex-plat-angie:abc"
         assert images["vector"].startswith("timberio/vector:")
 
     @pytest.mark.parametrize(
@@ -262,14 +262,14 @@ def hostd(corex_host, monkeypatch):
         return (1, "bad config\n") if "bad.conf" in args else (0, "fine\n")
 
     Path(directory, ".env").write_text("")
-    Path(directory, "angie.log").write_bytes(b"one\ntwo\nthree\n")
+    Path(directory, "dataplane.log").write_bytes(b"one\ntwo\nthree\n")
     monkeypatch.setattr(corex_host, "LOG_DIR", directory)
     monkeypatch.setattr(corex_host, "init_system", Init)
     monkeypatch.setattr(corex_host, "run_self", run_self)
     monkeypatch.setattr(corex_host, "running_pid", lambda name: None if name == "vector" else 4242)
     monkeypatch.setattr(corex_host.os, "kill", lambda pid, number: calls.append((pid, number.name)))
     server = corex_host.ControlServer(directory + "/s", corex_host.Control)
-    server.root, server.angie_log = directory, corex_host.LogFile("angie")
+    server.root, server.angie_log = directory, corex_host.LogFile("dataplane")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(host_runtime.settings, "COREX_HOST_SOCKET", directory + "/s")
     yield calls
@@ -299,7 +299,7 @@ class TestHostRuntime:
         runtime = HostRuntime()
         assert runtime.validate_dataplane_config("/app/data/angie.conf") == (True, "fine")
         assert runtime.validate_dataplane_config("bad.conf") == (False, "bad config")
-        assert hostd[0] == ("exec", "angie", "--", "angie", "-t", "-c", "/app/data/angie.conf")
+        assert hostd[0] == ("exec", "dataplane", "--", "angie", "-t", "-c", "/app/data/angie.conf")
         assert runtime.reload_dataplane() is True
         assert hostd[-1] == (4242, "SIGHUP")
         assert runtime.dataplane_logs(tail=2).split() == ["two", "three"]
@@ -327,12 +327,12 @@ class TestHostRuntime:
         "request_",
         [
             {"op": "exec", "service": "postgres", "argv": ["id"]},
-            {"op": "exec", "service": "angie", "argv": "id"},
-            {"op": "exec", "service": "angie", "argv": []},
+            {"op": "exec", "service": "dataplane", "argv": "id"},
+            {"op": "exec", "service": "dataplane", "argv": []},
             {"op": "restart", "service": "postgres"},
             {"op": "restart", "service": "corex-hostd"},
             {"op": "restart", "service": "../../x"},
-            {"op": "signal", "service": "angie", "signal": "KILL"},
+            {"op": "signal", "service": "dataplane", "signal": "KILL"},
             {"op": "logs", "service": "api"},
             {"op": "shell"},
             {},

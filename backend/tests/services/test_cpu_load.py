@@ -156,6 +156,48 @@ def test_process_info_stores_cpu_load_from_sample(monkeypatch):
     assert stats._compute_cpu_load(second) == pytest.approx(42.5)
 
 
+def test_haproxy_process_info_stores_the_environment_cpu_sample(monkeypatch):
+    monkeypatch.setattr("app.services.proxy_engine.is_haproxy", lambda: True)
+    monkeypatch.setattr(
+        stats,
+        "_haproxy_info",
+        lambda: {"Pid": "9", "Version": "3.5.2", "CurrConns": "4", "Maxconn": "100", "Idle_pct": "10"},
+    )
+    samples = iter(
+        [
+            cpu_load.CpuSample(percent=None, source=cpu_load.SOURCE_HOST_PROC_STAT),
+            cpu_load.CpuSample(percent=18.0, source=cpu_load.SOURCE_HOST_PROC_STAT),
+        ]
+    )
+    monkeypatch.setattr(stats, "sample_environment_cpu", lambda **kwargs: next(samples))
+
+    first = stats.get_process_info()
+    assert first["Name"] == "HAProxy"
+    assert first["Idle_pct"] == "10"
+    assert "CpuLoad" not in first
+    assert stats._compute_cpu_load(first) == 0.0
+
+    second = stats.get_process_info(metrics_snapshot=True)
+    assert second["Name"] == "HAProxy"
+    assert second["CpuLoad"] == "18.0"
+    assert second["CpuLoadSource"] == cpu_load.SOURCE_HOST_PROC_STAT
+    assert stats._compute_cpu_load(second) == pytest.approx(18.0)
+
+
+def test_haproxy_cpu_load_is_sampled_when_show_info_is_empty(monkeypatch):
+    monkeypatch.setattr("app.services.proxy_engine.is_haproxy", lambda: True)
+    monkeypatch.setattr(stats, "_haproxy_info", lambda: {})
+    monkeypatch.setattr(
+        stats,
+        "sample_environment_cpu",
+        lambda **kwargs: cpu_load.CpuSample(percent=7.5, source=cpu_load.SOURCE_CGROUP),
+    )
+
+    info = stats.get_process_info()
+    assert info["CpuLoad"] == "7.5"
+    assert stats._compute_cpu_load(info) == pytest.approx(7.5)
+
+
 def test_compute_cpu_load_clamps_stored_value():
     assert stats._compute_cpu_load({"CpuLoad": "150"}) == 100.0
     assert stats._compute_cpu_load({"CpuLoad": "-3"}) == 0.0

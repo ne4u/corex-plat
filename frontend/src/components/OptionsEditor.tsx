@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Trash2 } from 'lucide-react'
-import { ANGIE_OPTION_CATALOG, OptionCatalogItem } from '../lib/optionsCatalog'
+import { useProxyEngine } from '../hooks/useProxyEngine'
+import { ANGIE_OPTION_CATALOG, HAPROXY_OPTION_CATALOG, OptionCatalogItem } from '../lib/optionsCatalog'
 import LabelWithTooltip from './LabelWithTooltip'
 import InfoTooltip from './InfoTooltip'
 import { IconButton } from './ui'
@@ -28,12 +29,13 @@ interface Props {
 
 export default function OptionsEditor({ scope, value, onChange }: Props) {
   const { t } = useTranslation(['pages', 'common'])
+  const engine = useProxyEngine()
   const [showCatalog, setShowCatalog] = useState(false)
   const [filter, setFilter] = useState('')
 
   const availableCatalog = useMemo(
-    () => ANGIE_OPTION_CATALOG.filter((i) => i.scope.includes(scope) && (i.target ? true : true)),
-    [scope]
+    () => (engine === 'haproxy' ? HAPROXY_OPTION_CATALOG : ANGIE_OPTION_CATALOG).filter((i) => i.scope.includes(scope) && (i.target ? true : true)),
+    [scope, engine]
   )
 
   const update = (index: number, patch: Partial<CorexOption>) => {

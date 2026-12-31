@@ -38,7 +38,24 @@ _CHUNK_TIMESTAMP = re.compile(rb"(?<=[^\n])\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}
 
 
 def _angie_container_name() -> str:
-    return os.environ.get("ANGIE_CONTAINER_NAME", getattr(settings, "ANGIE_CONTAINER_NAME", "angie"))
+    from ..proxy_engine import container_name
+
+    return container_name()
+
+
+def _dataplane_container(client):
+    """The installed proxy container: dataplane, or the older angie/haproxy name."""
+    names = []
+    for name in (_angie_container_name(), "dataplane", "angie", "haproxy"):
+        if name and name not in names:
+            names.append(name)
+    last_error = None
+    for name in names:
+        try:
+            return client.containers.get(name)
+        except Exception as exc:
+            last_error = exc
+    raise last_error or RuntimeError("dataplane container not found")
 
 
 def _agent_container_name() -> str:
@@ -84,8 +101,10 @@ class DockerRuntime(RuntimeBackend):
 
         def _run() -> tuple[int, str]:
             with _docker_client() as client:
-                container = client.containers.get(container_name)
-                ec, output = container.exec_run(f"angie -t -c {config_path}")
+                container = _dataplane_container(client)
+                from ..proxy_engine import validate_command
+
+                ec, output = container.exec_run(" ".join(validate_command(config_path)))
                 return ec, (output or b"").decode().strip()
 
         import concurrent.futures
@@ -112,7 +131,7 @@ class DockerRuntime(RuntimeBackend):
 
         def _run() -> tuple[int, str]:
             with _docker_client() as client:
-                container = client.containers.get(container_name)
+                container = _dataplane_container(client)
                 ec, output = container.exec_run(command)
                 return ec, (output or b"").decode(errors="replace").strip()
 
@@ -141,9 +160,12 @@ class DockerRuntime(RuntimeBackend):
             return False
         try:
             with _docker_client() as client:
-                container = client.containers.get(_angie_container_name())
-                container.kill(signal="SIGHUP")
-                logger.info("Sent SIGHUP to angie container: %s", container.name)
+                container = _dataplane_container(client)
+                from ..proxy_engine import is_haproxy
+
+                signal = "SIGUSR2" if is_haproxy() else "SIGHUP"
+                container.kill(signal=signal)
+                logger.info("Sent %s to dataplane container: %s", signal, container.name)
                 return True
         except Exception as exc:
             logger.error("Failed to reload angie: %s", exc)
@@ -155,8 +177,10 @@ class DockerRuntime(RuntimeBackend):
             return None
         try:
             with _docker_client() as client:
-                container = client.containers.get(_angie_container_name())
-                ec, out = container.exec_run("angie -V")
+                container = _dataplane_container(client)
+                from ..proxy_engine import version_command
+
+                ec, out = container.exec_run(" ".join(version_command()))
                 output = (out or b"").decode("utf-8", errors="replace")
                 return output if output else None
         except Exception:
@@ -173,7 +197,7 @@ class DockerRuntime(RuntimeBackend):
             return ""
         try:
             with _docker_client() as client:
-                container = client.containers.get(_angie_container_name())
+                container = _dataplane_container(client)
                 raw = container.logs(tail=tail, since=since, timestamps=timestamps)
                 if isinstance(raw, bytes):
                     if timestamps:
@@ -327,7 +351,7 @@ class DockerRuntime(RuntimeBackend):
             return False
         try:
             with _docker_client() as client:
-                client.containers.get(_angie_container_name())
+                _dataplane_container(client)
                 return True
         except Exception:
             return False
@@ -338,7 +362,7 @@ class DockerRuntime(RuntimeBackend):
             return {"available": False, "error": "Docker SDK not installed", "type": "docker"}
         try:
             with _docker_client() as client:
-                client.containers.get(_angie_container_name())
+                _dataplane_container(client)
                 return {"available": True, "error": None, "type": "docker"}
         except Exception as exc:
             return {"available": False, "error": str(exc), "type": "docker"}

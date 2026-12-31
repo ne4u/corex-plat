@@ -84,9 +84,9 @@ spec:
 
       containers:
         # ── Angie (edge dataplane) ───────────────────────────────────
-        - name: angie
-          image: {{ include "corex-manager.image" .Values.image.angie }}
-          imagePullPolicy: {{ .Values.image.angie.pullPolicy }}
+        - name: dataplane
+          image: {{ include "corex-manager.image" (ternary .Values.image.haproxy .Values.image.angie (eq (.Values.proxy.engine | default "angie") "haproxy")) }}
+          imagePullPolicy: {{ if eq (.Values.proxy.engine | default "angie") "haproxy" }}{{ .Values.image.haproxy.pullPolicy }}{{ else }}{{ .Values.image.angie.pullPolicy }}{{ end }}
           securityContext:
             runAsUser: {{ .Values.corexPod.angie.runAsUser }}
             capabilities:
@@ -181,7 +181,7 @@ spec:
             - name: ANGIE_WORKER_PROCESSES
               valueFrom:
                 resourceFieldRef:
-                  containerName: angie
+                  containerName: dataplane
                   resource: limits.cpu
             {{- end }}
             {{- if .Values.ha.enabled }}

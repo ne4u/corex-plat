@@ -23,7 +23,19 @@ from ..core.valkey_client import (
     queued_task_ids,
 )
 from ..models.models import Certificate, Task
-from . import angie, certificates
+from . import certificates
+from . import angie
+
+
+def _proxy():
+    """The installed engine. Angie tests patch this module's `angie` name."""
+    from .proxy_engine import is_haproxy
+
+    if is_haproxy():
+        from . import proxy_engine
+
+        return proxy_engine
+    return angie
 from .scheduler import PeriodicTask
 
 settings = get_settings()
@@ -232,7 +244,7 @@ def _renew_and_reload(db) -> dict[str, Any]:
                 needs_apply, can_auto_apply = cert_path_changes_state(db, dir_swaps)
 
         if needs_apply and can_auto_apply:
-            reload_result = angie.apply_config(
+            reload_result = _proxy().apply_config(
                 db, created_by="system", comment="Auto-apply: renewed certificate path update")
             message = (
                 f"Renewed {len(renewed)} certificate(s); applied updated certificate path(s); "
@@ -247,7 +259,7 @@ def _renew_and_reload(db) -> dict[str, Any]:
             pending_apply = [r["cert"] for r in path_changed_entries]
             reload_result = None
             if any(r["result"].get("in_place") for r in renewed):
-                reload_result = angie.reload_angie()
+                reload_result = _proxy().reload_angie()
             message = (
                 f"Renewed {len(renewed)} certificate(s), but {', '.join(pending_apply)} changed path while "
                 "other unapplied config changes exist — apply configuration to activate"
@@ -264,7 +276,7 @@ def _renew_and_reload(db) -> dict[str, Any]:
                 out["reload_result"] = reload_result
             return out
 
-        reload_result = angie.reload_angie()
+        reload_result = _proxy().reload_angie()
         message = f"Renewed {len(renewed)} certificate(s); reload: {reload_result.get('message')}"
         if errors:
             message += f"; failed to renew {len(errors)} certificate(s)"
@@ -305,14 +317,14 @@ def _run_task(task: Task, db) -> None:
         if task.task_type == "apply_config":
             print(f"[TASK] Task {task.id}: starting apply_config", flush=True)
             logger.info("Task %s: starting apply_config", task.id)
-            result = angie.apply_config(
+            result = _proxy().apply_config(
                 db, created_by=task.payload.get("created_by"), comment=task.payload.get("comment"))
             print(f"[TASK] Task {task.id}: apply_config complete: {result.get('status')}", flush=True)
             logger.info("Task %s: apply_config complete: %s", task.id, result.get("status"))
         elif task.task_type == "revert_config":
-            result = angie.revert_to_applied_config(db, created_by=task.payload.get("created_by"))
+            result = _proxy().revert_to_applied_config(db, created_by=task.payload.get("created_by"))
         elif task.task_type == "rollback_snapshot":
-            result = angie.rollback_to_snapshot(
+            result = _proxy().rollback_to_snapshot(
                 db,
                 task.payload.get("snapshot_id"),
                 created_by=task.payload.get("created_by"),
@@ -364,7 +376,7 @@ def _run_task(task: Task, db) -> None:
                         # The rendered config already points at these paths;
                         # a reload makes Angie pick up the new files. A first
                         # issue shows up as an unapplied config change instead.
-                        reload_result = angie.reload_angie()
+                        reload_result = _proxy().reload_angie()
                         if reload_result.get("status") != "ok":
                             result["message"] = (
                                 f"{result.get('message')}; Angie reload failed: {reload_result.get('message')}"
@@ -375,7 +387,7 @@ def _run_task(task: Task, db) -> None:
             result = {"status": "error", "message": f"Unknown task type {task.task_type}"}
 
         if task.task_type in ("apply_config", "revert_config", "rollback_snapshot") and result.get("status") == "ok":
-            if left_out := angie.left_out_listeners(db):
+            if left_out := _proxy().left_out_listeners(db):
                 notice = f"Left out of the configuration: {'; '.join(left_out)}."
                 result["notice"] = " ".join(filter(None, [result.get("notice"), notice]))
 

@@ -99,7 +99,9 @@
     "secretsHelp": "What you leave out becomes a variable or a placeholder that you fill in yourself."
   },
   "services": {
-    "description": "Services on the internet that coreX uses for lookups and tests."
+    "description": "Services on the internet that coreX uses for lookups and tests.",
+    "proxyEngine": "Data-plane proxy",
+    "proxyEngineHelp": "Chosen at install. This install cannot switch to the other proxy."
   },
   "signIn": {
     "title": "Sign-in rules",

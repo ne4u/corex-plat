@@ -7,7 +7,8 @@ import ServicesTab from '../ServicesTab'
 
 const settings = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn(), getMaxmindLicenseKey: vi.fn(), updateMaxmindLicenseKey: vi.fn(), downloadGeoip: vi.fn(), getGeoipStatus: vi.fn() }))
 const notify = vi.hoisted(() => vi.fn())
-vi.mock('../../../services/api', () => ({ settings, getErrorDetail: (err: Error, fallback: string) => err.message || fallback }))
+const getSystemHealth = vi.hoisted(() => vi.fn())
+vi.mock('../../../services/api', () => ({ settings, getSystemHealth, getErrorDetail: (err: Error, fallback: string) => err.message || fallback }))
 vi.mock('../../../contexts/NotificationContext', () => ({ useNotifications: () => ({ addNotification: notify }) }))
 vi.mock('../../../contexts/DateTimeContext', () => ({ useDateTime: () => ({ formatDateTime: (v: string) => v }) }))
 
@@ -18,8 +19,16 @@ beforeEach(() => {
   settings.getMaxmindLicenseKey.mockResolvedValue({ data: { value: 'test-key' } })
   settings.updateMaxmindLicenseKey.mockResolvedValue({})
   settings.getGeoipStatus.mockResolvedValue({ data: { last_download: null, databases: [{ name: 'City', exists: false }] } })
+  getSystemHealth.mockResolvedValue({ data: { proxy_engine_label: 'Angie', proxy_version: 'angie/1.12.6' } })
 })
 const downloadButton = () => screen.findByRole('button', { name: 'Download Now' })
+
+it('shows the installed proxy and does not offer a switch', async () => {
+  render(<ServicesTab />)
+  expect(await screen.findByText('Angie · angie/1.12.6')).toBeInTheDocument()
+  expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /haproxy/i })).not.toBeInTheDocument()
+})
 
 it('says which database is missing and why a download failed', async () => {
   settings.downloadGeoip.mockResolvedValue({ data: { ok: false, results: [{ ok: false, error: 'invalid license' }, { ok: true }] } })

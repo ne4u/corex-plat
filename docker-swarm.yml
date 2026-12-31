@@ -145,7 +145,7 @@ services:
   # Do not set a fixed `hostname:` here: the policy agents tell the requests
   # of the replicas apart by it (default: the container's ID).
   # -------------------------------------------------------------------------
-  angie:
+  dataplane:
     image: ${SWARM_ANGIE_IMAGE:-corex-plat-angie:latest}
     ports:
       - "80:80"
@@ -192,7 +192,10 @@ services:
       restart_policy:
         condition: any
     networks:
-      - corex-net
+      corex-net:
+        aliases:
+          - angie
+          - haproxy
 
   # -------------------------------------------------------------------------
   # policy-agent — XNAP security-policy engine

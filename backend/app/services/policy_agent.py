@@ -1299,7 +1299,7 @@ def write_bundle(db: Session) -> str:
     Writes atomically (0600 temp → fsync → rename) so a crash mid-write
     cannot leave a truncated bundle and so permissions stay tight.
     """
-    from .angie import apply_locked
+    from .proxy_engine import apply_locked
 
     with apply_locked():
         return _write_bundle(db)

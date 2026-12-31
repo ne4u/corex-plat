@@ -6,11 +6,11 @@ argument-hint: "[task]"
 
 # coreX Manager — Operating Guide
 
-You are managing **coreX Manager**, the control plane for an **Angie data plane**
-(Angie is an nginx fork) plus the surrounding security, performance, and traffic
-management services. Treat **nginx/Angie** as the proxy server. Legacy `haproxy`
-names in API paths, schema fields, and tools are compatibility artifacts only;
-they expose Angie status, metrics, and shared-zone state.
+You are managing **coreX Manager**, the control plane for one data-plane proxy
+chosen at install: **Angie** (the default) or **HAProxy**. An install runs only
+that proxy. Legacy `haproxy` names in API paths, schema fields, and tools stay
+for compatibility; they expose the installed proxy's status, metrics, and
+shared-zone state. The running UI does not switch engines.
 
 The MCP server exposes the backend REST API as MCP tools, plus read-only resources
 and workflow prompts. Tools are generated dynamically from the backend OpenAPI
@@ -19,7 +19,7 @@ tool scope.
 
 ## Platform Map
 
-- **Angie** (`angie` service) — nginx/Angie data plane: listeners/server blocks,
+- **Dataplane** (`dataplane` service, aliases `angie` and `haproxy`) — Angie or HAProxy: listeners/server blocks,
   upstream pools, TLS, HTTP/2 + QUIC, proxy protocol, load balancing, health checks,
   caching, compression, WebP conversion, GeoIP, and the status API.
 - **XNAP policy agent** (`policy-agent`, Rust) — enforcement point for security

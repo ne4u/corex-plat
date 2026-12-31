@@ -1,0 +1,22 @@
+# HAProxy HA replica. Used with docker-compose.ha.yml when COREX_PROXY_ENGINE=haproxy.
+# Mixed engines are not allowed: angie2 runs the same HAProxy image as dataplane.
+
+services:
+  angie2:
+    image: ${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}/corex-plat-haproxy:${COREX_IMAGE_TAG:-main}
+    build:
+      context: .
+      dockerfile: haproxy/Dockerfile
+      args:
+        HAPROXY_VERSION: ${HAPROXY_VERSION:-3.5.2}
+        AWSLC_TAG: ${HAPROXY_AWSLC_TAG:-v5.19.0}
+        XNGIN_REF: ${HAPROXY_XNGIN_REF:-e3788bc81c9a435b32f0c08ddcb92cfe7ae09a2e}
+        RECODE_REF: ${HAPROXY_RECODE_REF:-b98abac28c70a4692ccf2c1c6695db5cbb78d42d}
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy2:/app/data
+      - ${DATA_DIR:-./data}/certs:/app/certs
+      - xngin2-run:/run/xngin
+
+  policy-agent2:
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy2:/app/data

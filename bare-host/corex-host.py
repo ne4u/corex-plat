@@ -65,7 +65,7 @@ HOSTD = "hostd"
 IMAGES_FILE = ".images.json"
 
 # The services by name, as they are called on the Compose network.
-HOST_NAMES = "api angie haproxy policy-agent vector postgres valkey cap frontend mcp-gateway-rs"
+HOST_NAMES = "api dataplane angie haproxy policy-agent vector postgres valkey cap frontend mcp-gateway-rs"
 # What the Angie listeners of the user cannot have, because coreX does.
 PORTS = collections.OrderedDict([
     (3000, "web UI"), (3443, "web UI"), (3001, "CAPTCHA"), (5432, "PostgreSQL"), (6379, "Valkey"),
@@ -219,6 +219,24 @@ def compose_images(release, values):
                 service = header.group(1)
             elif image and service:
                 images[service] = interpolate(image.group(1), values)
+    if (values.get("COREX_PROXY_ENGINE") or "angie") == "haproxy":
+        override = os.path.join(release, "docker-compose.haproxy.yml")
+        if os.path.isfile(override):
+            service = None
+            section = None
+            with open(override, encoding="utf-8") as lines:
+                for line in lines:
+                    top = re.match(r"([a-z]+):\s*$", line)
+                    if top:
+                        section = top.group(1)
+                    if section != "services":
+                        continue
+                    header = re.match(r"  ([a-z][a-z0-9-]*):\s*$", line)
+                    image = re.match(r"    image:\s*(\S+)\s*$", line)
+                    if header:
+                        service = header.group(1)
+                    elif image and service:
+                        images[service] = interpolate(image.group(1), values)
     return images
 
 
@@ -324,7 +342,8 @@ def define_services(root, values):
         return values.get(key) or default
 
     data = get("DATA_DIR", os.path.join(root, "data"))
-    angie_data = data + "/angie"
+    proxy_engine = get("COREX_PROXY_ENGINE", "angie")
+    angie_data = data + ("/haproxy" if proxy_engine == "haproxy" else "/angie")
     xngin = (RUN_DIR + "/xngin", "/run/xngin", True)
     pg_user, pg_db = get("POSTGRES_USER", "haproxy"), get("POSTGRES_DB", "haproxy_manager")
     pg_password = get("POSTGRES_PASSWORD", "haproxy")
@@ -353,10 +372,15 @@ def define_services(root, values):
         "COREX_RUNTIME": "host",
         "COREX_HOST_SOCKET": "/run/corex/control.sock",
         "COREX_HOST_PORTS": ",".join("%d=%s" % port for port in PORTS.items()),
-        "ANGIE_CONFIG_PATH": "/app/data/angie.conf",
+        "COREX_PROXY_ENGINE": proxy_engine,
+        "ANGIE_CONFIG_PATH": "/app/data/haproxy.cfg" if proxy_engine == "haproxy" else "/app/data/angie.conf",
+        "HAPROXY_CONFIG_PATH": "/app/data/haproxy.cfg",
+        "HAPROXY_SOCKET_PATH": "/var/run/haproxy.sock",
+        "HAPROXY_BINARY_PATH": "/usr/local/sbin/haproxy",
         "ANGIE_API_URL": "http://127.0.0.1:8404/status/",
         "ANGIE_STATS_LISTEN": "%s:8404" % get("ANGIE_STATS_BIND", "127.0.0.1"),
-        "ANGIE_CONTAINER_NAME": "angie",
+        "ANGIE_CONTAINER_NAME": "dataplane",
+        "DATAPLANE_CONTAINER_NAME": "dataplane",
         "ANGIE_BINARY_PATH": "/usr/sbin/angie",
         "POLICY_AGENT_CONFIG_PATH": "/app/data/policy-agent.json",
         "POLICY_AGENT_LOG_PATH": "/app/data/policy-agent.log",
@@ -481,7 +505,7 @@ def define_services(root, values):
             after=["valkey", "mcp-server"],
         ),
         Service(
-            "angie", "Angie proxy",
+            "dataplane", "HAProxy proxy" if proxy_engine == "haproxy" else "Angie proxy",
             env={
                 "ANGIE_STATS_USER": get("ANGIE_STATS_USER"),
                 "ANGIE_STATS_PASS": get("ANGIE_STATS_PASS"),
@@ -540,6 +564,8 @@ class Host:
         self.services = define_services(self.root, self.values)
 
     def service(self, name):
+        if name in ("angie", "haproxy") and "dataplane" in self.services:
+            name = "dataplane"
         if name not in self.services:
             raise HostError("unknown service %r; there are: %s" % (name, ", ".join(self.services)))
         return self.services[name]
@@ -1750,7 +1776,7 @@ def rotate_logs():
         if not entry.endswith(".log"):
             continue
         path = os.path.join(LOG_DIR, entry)
-        limit = (100 if entry == "angie.log" else 20) << 20
+        limit = (100 if entry in ("angie.log", "dataplane.log") else 20) << 20
         if os.path.getsize(path) < limit:
             continue
         if os.path.exists(path + ".1"):
@@ -1765,9 +1791,9 @@ class Control(socketserver.StreamRequestHandler):
     """One JSON request in one line, one JSON answer."""
 
     timeout = 10
-    EXEC = ("angie", "vector")
-    SIGNALS = {"angie": ("HUP",), "policy-agent": ("HUP", "USR1")}
-    RESTART = ("angie", "vector", "policy-agent", "valkey", "mcp-gateway-rs", "mcp-server", "cap", "xdp-guard")
+    EXEC = ("dataplane", "angie", "vector")
+    SIGNALS = {"dataplane": ("HUP", "USR2"), "angie": ("HUP", "USR2"), "policy-agent": ("HUP", "USR1")}
+    RESTART = ("dataplane", "angie", "vector", "policy-agent", "valkey", "mcp-gateway-rs", "mcp-server", "cap", "xdp-guard")
 
     def handle(self):
         try:
@@ -1783,6 +1809,8 @@ class Control(socketserver.StreamRequestHandler):
     def answer(self, request):
         host = Host(self.server.root)
         operation, name = request.get("op"), request.get("service")
+        if name in ("angie", "haproxy"):
+            name = "dataplane"
 
         def allow(names):
             if name not in names:
@@ -1815,7 +1843,7 @@ class Control(socketserver.StreamRequestHandler):
             init_system().restart(name)
             return {}
         if operation == "logs":
-            allow(("angie",))
+            allow(("dataplane", "angie"))
             return {"output": self.server.angie_log.read(
                 request.get("tail"), request.get("since"), bool(request.get("timestamps")))}
         raise HostError("unknown operation %r" % operation)
@@ -1831,7 +1859,7 @@ def serve(host):
         os.unlink(CONTROL_SOCKET)
     server = ControlServer(CONTROL_SOCKET, Control)
     os.chmod(CONTROL_SOCKET, 0o600)
-    server.root, server.angie_log = host.root, LogFile("angie")
+    server.root, server.angie_log = host.root, LogFile("dataplane")
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     ticks = 0

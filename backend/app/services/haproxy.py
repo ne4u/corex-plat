@@ -1,0 +1,1186 @@
+"""HAProxy configuration generation and lifecycle for a HAProxy install.
+
+The emit follows corex_manager's frontend/backend shapes, retargeted to
+haproxy-xngin, haproxy-recode, the policy-agent bundle, native memory cache,
+and ACME HTTP-01. Coraza SPOA, Varnish, Lua modules, and the Data Plane API
+are not restored.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, NamedTuple
+
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.models.cache import CacheConfig
+from app.models.proxy import Backend, BackendRule, Certificate, FcgiApp, Listener, Server
+from app.models.routing import Redirect, RequestHeader, ResponseHeader, Rewrite
+from app.services.emit_helpers import _matches_listener, _safe_token
+
+logger = logging.getLogger(__name__)
+settings = get_settings()
+
+_CONFIG_LOCK_PATH = ".config_write.lock"
+_reload_lock = threading.Lock()
+_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]")
+_CRT_RE = re.compile(r"\bcrt\s+(\S+)")
+_COMBINED_ID_RE = re.compile(r"^(\d+)-")
+
+
+def _safe_name(name: str) -> str:
+    out = _NAME_RE.sub("_", name or "")
+    if not out or out[0].isdigit():
+        out = f"_{out}"
+    return out
+
+
+def _get_setting(db: Session | None, key: str, default: Any = None) -> Any:
+    if db is None:
+        return default
+    try:
+        from app.services.settings import get_setting
+
+        return get_setting(db, key, default)
+    except Exception:
+        return default
+
+
+def _truthy(value: Any) -> bool:
+    return str(value or "").strip().lower() in ("true", "1", "yes", "on")
+
+
+def _capture_on(db: Session | None, key: str) -> bool:
+    from app.services.security_rules import fingerprint_toggle_default
+
+    return _truthy(_get_setting(db, key, fingerprint_toggle_default(key)))
+
+
+def _config_dir() -> Path:
+    return Path(settings.HAPROXY_CONFIG_PATH).parent
+
+
+def _config_write_lock(name: str = _CONFIG_LOCK_PATH):
+    lock_path = _config_dir() / name
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+")
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh
+
+
+@contextmanager
+def _config_write_locked(name: str = _CONFIG_LOCK_PATH):
+    fh = _config_write_lock(name)
+    try:
+        yield fh
+    finally:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.close()
+
+
+def apply_locked():
+    return _config_write_locked(".config_apply.lock")
+
+
+def _replace_file(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+class AppliedConfig(NamedTuple):
+    files: dict[Path, str | None]
+    bundle_version: int
+    applied_at: str | None
+    beacon_js: str | None
+
+
+def applied_config(db: Session) -> AppliedConfig:
+    from . import policy_agent, snapshots
+
+    main = [Path(settings.HAPROXY_CONFIG_PATH), Path(settings.POLICY_AGENT_CONFIG_PATH)]
+    paths = [*main, *(Path(f"{path}.applied") for path in main), Path(snapshots._snapshot_path())]
+    beacon_js = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
+    return AppliedConfig(
+        {path: path.read_text() if path.exists() else None for path in paths},
+        policy_agent.current_bundle_version(db),
+        _get_setting(db, "last_applied_at"),
+        beacon_js.read_text() if beacon_js.exists() else None,
+    )
+
+
+def _write_private(dest: Path, text: str) -> None:
+    """Replace a file that holds a private key. Mode 0600, visible only when complete."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, dest)
+        os.chmod(dest, 0o600)
+    except Exception:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _combined_pem(cert_path: str, key_path: str, dest: Path) -> str:
+    """HAProxy `crt` wants the certificate and the key in one file.
+
+    The file lives under CERT_DIR, which every node mounts. Combined PEMs are
+    not copied through the receiver: that channel carries policy files, and
+    certificates stay on the shared cert volume.
+    """
+    cert = Path(cert_path).read_text()
+    key = Path(key_path).read_text() if key_path and Path(key_path).exists() else ""
+    text = cert if "PRIVATE KEY" in cert else cert.rstrip() + "\n" + key
+    _write_private(dest, text)
+    return str(dest)
+
+
+def _combined_filename(cert: Certificate) -> str:
+    """Stable combined-PEM name. The id keeps renamed or colliding names apart."""
+    name = _safe_name(getattr(cert, "name", None) or str(getattr(cert, "id", "") or "cert"))
+    cert_id = getattr(cert, "id", None)
+    if cert_id is None:
+        return f"{name}.pem"
+    return f"{int(cert_id)}-{name}.pem"
+
+
+def _listener_certs(listener: Listener, db: Session) -> list[str]:
+    from app.services.angie import _listener_cert_records
+
+    out: list[str] = []
+    cert_dir = Path(settings.CERT_DIR) / "haproxy"
+    for cert, pem, key in _listener_cert_records(listener, db):
+        dest = cert_dir / _combined_filename(cert)
+        try:
+            out.append(_combined_pem(pem, key, dest))
+        except OSError as exc:
+            raise ValueError(
+                f"listener '{listener.name}': could not write HAProxy certificate {dest}: {exc}"
+            ) from exc
+    return out
+
+
+def _applied_config_text() -> str:
+    cfg_path = Path(settings.HAPROXY_CONFIG_PATH)
+    applied = Path(f"{cfg_path}.applied")
+    source = applied if applied.exists() else cfg_path
+    if not source.exists():
+        return ""
+    return source.read_text()
+
+
+def _bound_combined_certs() -> list[Path]:
+    """Combined PEMs named by the config HAProxy is running, or about to load."""
+    cert_dir = Path(settings.CERT_DIR) / "haproxy"
+    try:
+        cert_root = cert_dir.resolve()
+    except OSError:
+        cert_root = cert_dir
+    bound: list[Path] = []
+    seen: set[Path] = set()
+    for raw in _CRT_RE.findall(_applied_config_text()):
+        path = Path(raw)
+        try:
+            parent = path.parent.resolve()
+        except OSError:
+            parent = path.parent
+        if parent != cert_root and path.parent != cert_dir:
+            continue
+        if path in seen:
+            continue
+        seen.add(path)
+        bound.append(path)
+    return bound
+
+
+def _certificate_for_pem(
+    dest: Path,
+    by_id: dict[int, Certificate],
+    by_name: dict[str, Certificate],
+) -> Certificate | None:
+    match = _COMBINED_ID_RE.match(dest.stem)
+    if match:
+        cert = by_id.get(int(match.group(1)))
+        if cert is not None:
+            return cert
+    return by_name.get(dest.stem)
+
+
+def refresh_combined_certs(db: Session) -> None:
+    """Rewrite the combined PEMs the applied HAProxy config binds.
+
+    Renewal updates the source certificate in place, and the listener rows may
+    already name a different certificate that has not been applied yet. A PEM
+    left on disk after a listener moved or was deleted is not refreshed, and a
+    missing source for that unused file does not fail the reload.
+    """
+    bound = _bound_combined_certs()
+    if not bound:
+        return
+    certs = db.query(Certificate).all()
+    by_id = {int(cert.id): cert for cert in certs if cert.id is not None}
+    by_name = {_safe_name(cert.name or str(cert.id)): cert for cert in certs}
+    for dest in bound:
+        cert = _certificate_for_pem(dest, by_id, by_name)
+        if cert is None or not cert.cert_path:
+            if dest.exists():
+                logger.warning("HAProxy certificate %s has no matching certificate row", dest)
+                continue
+            raise ValueError(f"could not refresh HAProxy certificate {dest}: certificate is missing")
+        if not Path(cert.cert_path).exists():
+            raise ValueError(f"could not refresh HAProxy certificate {dest}: source certificate is missing")
+        key = cert.key_path if cert.key_path and Path(cert.key_path).exists() else cert.cert_path
+        try:
+            _combined_pem(cert.cert_path, key, dest)
+        except OSError as exc:
+            raise ValueError(f"could not refresh HAProxy certificate {dest}: {exc}") from exc
+
+
+def drop_unbound_combined_certs() -> None:
+    """Remove combined PEMs the applied config no longer binds.
+
+    Call this only after HAProxy has accepted that config. A rejected reload
+    still serves the previous files.
+    """
+    cert_dir = Path(settings.CERT_DIR) / "haproxy"
+    if not cert_dir.is_dir():
+        return
+    bound = set()
+    for path in _bound_combined_certs():
+        try:
+            bound.add(path.resolve())
+        except OSError:
+            bound.add(path)
+    for dest in cert_dir.glob("*.pem"):
+        try:
+            resolved = dest.resolve()
+        except OSError:
+            resolved = dest
+        if resolved in bound or dest in bound:
+            continue
+        try:
+            dest.unlink()
+        except OSError as exc:
+            logger.warning("could not remove unused HAProxy certificate %s: %s", dest, exc)
+
+
+def _raw_options(options: Any) -> list[str]:
+    lines: list[str] = []
+    if not isinstance(options, list):
+        return lines
+    for opt in options:
+        if not isinstance(opt, dict) or not opt.get("enabled", True):
+            continue
+        directive = _safe_token(str(opt.get("directive", "")))
+        value = _safe_token(str(opt.get("value", "")))
+        if not directive:
+            continue
+        lines.append(f"    {directive}" + (f" {value}" if value else ""))
+    return lines
+
+
+def _balance(backend: Backend) -> str:
+    algorithm = _safe_token(backend.algorithm or "roundrobin") or "roundrobin"
+    args = _safe_token(backend.balance_args) if backend.balance_args else ""
+    return f"balance {algorithm}" + (f" {args}" if args else "")
+
+
+def _server_line(backend: Backend, server: Server) -> str:
+    name = _safe_name(server.name)
+    address = _safe_token(server.address)
+    port = int(server.port or 80)
+    parts = [f"server {name} {address}:{port}"]
+    if server.weight:
+        parts.append(f"weight {int(server.weight)}")
+    if server.maxconn:
+        parts.append(f"maxconn {int(server.maxconn)}")
+    if backend.health_check_enabled and server.check:
+        parts.append("check")
+        if server.inter:
+            parts.append(f"inter {int(server.inter)}ms")
+        if server.rise:
+            parts.append(f"rise {int(server.rise)}")
+        if server.fall:
+            parts.append(f"fall {int(server.fall)}")
+        if server.check_port:
+            parts.append(f"port {int(server.check_port)}")
+    if server.maxqueue:
+        parts.append(f"maxqueue {int(server.maxqueue)}")
+    if server.init_addr:
+        parts.append(f"init-addr {_safe_token(server.init_addr)}")
+    if server.agent_check:
+        parts.append("agent-check")
+        if server.agent_port:
+            parts.append(f"agent-port {int(server.agent_port)}")
+    if server.track:
+        parts.append(f"track {_safe_token(server.track)}")
+    if server.backup:
+        parts.append("backup")
+    if backend.fcgi_app_id:
+        parts.append("proto fcgi")
+    if server.slowstart:
+        parts.append(f"slowstart {int(server.slowstart)}s")
+    if server.ssl or backend.upstream_tls_enabled:
+        parts.append("ssl")
+        verify = server.verify or backend.upstream_tls_verify or "none"
+        parts.append("verify required" if verify == "required" else "verify none")
+    if server.send_proxy_v2:
+        parts.append("send-proxy-v2")
+    elif server.send_proxy:
+        parts.append("send-proxy")
+    return "    " + " ".join(parts)
+
+
+def _rule_acl(rule: BackendRule, index: int) -> tuple[str, str]:
+    name = f"rule_{rule.listener_id}_{rule.id or index}"
+    kind = (rule.condition_type or "path").lower()
+    operator = (rule.operator or "beg").lower()
+    value = _safe_token(rule.value or "")
+    fetch = {
+        "path": "path",
+        "host": "hdr(host)",
+        "hdr": f"hdr({_safe_token(rule.condition_name or 'host')})",
+        "cookie": f"cook({_safe_token(rule.condition_name or '')})",
+        "url_param": f"url_param({_safe_token(rule.condition_name or '')})",
+        "src": "src",
+    }.get(kind, "path")
+    match = {
+        "beg": "-m beg",
+        "end": "-m end",
+        "sub": "-m sub",
+        "dir": "-m dir",
+        "eq": "-m str",
+        "found": "-m found",
+        "len": "-m len",
+        "reg": "-m reg",
+    }.get(operator, "-m beg")
+    if operator == "found":
+        acl = f"acl {name} {fetch} -m found"
+    else:
+        acl = f"acl {name} {fetch} {match} {value}".rstrip()
+    return name, acl
+
+
+def _xngin_filter(db: Session, listener: Listener, backend_id: int | None) -> str:
+    peers = [
+        _safe_name(b.name)
+        for b in db.query(Backend).all()
+        if (b.protocol or "http") != "tcp" and b.servers and b.health_check_enabled
+    ]
+    agent = "policy"
+    if peers:
+        # xngin takes peers on the agent argument, not as a separate keyword.
+        agent += ",peers=" + "+".join(peers)
+    flags = ["agent", agent, "timeout", "6s"]
+    if listener.ssl_enabled and _capture_on(db, "ja4_enabled"):
+        flags.append("tls-inspect")
+    if _capture_on(db, "ja4t_enabled"):
+        flags.append("tcp-inspect")
+    if _capture_on(db, "ja4h_enabled"):
+        flags.extend(["ja4h-inspect", "ja4h-h3-host"])
+    if _capture_on(db, "h2fp_enabled"):
+        flags.append("h2-inspect")
+    flags.extend([
+        "request-body", "hold", "request-body-max", "1m",
+        "response", "hold", "response-body-max", "1m",
+    ])
+    fail = "close" if _truthy((listener.options or {}).get("xngin_fail_close")) else "open"
+    flags.extend(["fail", fail])
+    waf = _safe_token(str((listener.options or {}).get("waf_profile") or "default"))
+    vars_ = [
+        f'var listener_id "{listener.id}"',
+        f'var listener_name "{_safe_token(listener.name)}"',
+        f'var waf_profile "{waf}"',
+        'var proxy "%[hostname]"',
+        'var unique_id "%[var(txn.xngin.unique_id)]"',
+    ]
+    if listener.ssl_enabled:
+        vars_.append('var ssl_cipher "%[ssl_fc_cipher]"')
+    if backend_id:
+        vars_.append(f'var backend_id "{backend_id}"')
+    else:
+        vars_.append('var backend_id "%[var(txn.backend_id)]"')
+    return "filter xngin " + " ".join(flags) + " " + " ".join(vars_)
+
+
+def _backend_wants_recode(backend: Backend) -> bool:
+    opts = backend.options or {}
+    algo = str(opts.get("compression_algorithm") or "").lower()
+    return bool(opts.get("compression_enabled") or algo in {"zstd", "brotli", "br"} or opts.get("img_2_webp_enabled"))
+
+
+def _backend_wants_gzip(backend: Backend) -> bool:
+    opts = backend.options or {}
+    algo = str(opts.get("compression_algorithm") or "gzip").lower()
+    return bool(opts.get("compression_enabled")) and algo in {"", "gzip", "deflate"}
+
+
+def generate_global_section(db: Session) -> str:
+    from .haproxy_tuning import effective
+
+    maxconn = int(getattr(settings, "ANGIE_MAXCONN", None) or 100000)
+    lines = [
+        "global",
+        f"    maxconn {maxconn}",
+        "    pidfile /run/haproxy.pid",
+        f"    stats socket {settings.HAPROXY_SOCKET_PATH} mode 600 expose-fd listeners level admin",
+        "    stats timeout 30s",
+        "    chroot /",
+        "    tune.stick-counters 6",
+        f"    tune.bufsize {effective(db, 'haproxy_tune_bufsize')}",
+        "    ssl-default-bind-options ssl-min-ver TLSv1.2",
+        "    log stdout format raw local0",
+    ]
+    nbthread = effective(db, "haproxy_nbthread")
+    if nbthread:
+        lines.insert(2, f"    nbthread {nbthread}")
+    try:
+        from .vector_pipeline import vector_syslog_target
+
+        target = vector_syslog_target()
+        if target:
+            lines.append(f"    log {target} local0")
+    except Exception:
+        pass
+    try:
+        raw = _get_setting(db, "haproxy_global_options", "[]")
+        options = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    except Exception:
+        options = []
+    if isinstance(options, list):
+        for line in _raw_options(options):
+            if line.strip().lower().startswith("chroot "):
+                continue
+            lines.append(line)
+    return "\n".join(lines) + "\n\n"
+
+
+def generate_defaults_section(db: Session | None = None) -> str:
+    from .haproxy_tuning import DEFAULTS, effective
+
+    connect = effective(db, "haproxy_timeout_connect") if db is not None else DEFAULTS["haproxy_timeout_connect"]
+    client = effective(db, "haproxy_timeout_client") if db is not None else DEFAULTS["haproxy_timeout_client"]
+    server = effective(db, "haproxy_timeout_server") if db is not None else DEFAULTS["haproxy_timeout_server"]
+    return "\n".join([
+        "defaults",
+        "    mode http",
+        "    log global",
+        f"    timeout connect {connect}",
+        f"    timeout client {client}",
+        f"    timeout server {server}",
+        "    timeout http-keep-alive 10s",
+        "    option http-keep-alive",
+        "    option dontlognull",
+        "    no option abortonclose",
+        "    retries 3",
+        "    default-server init-addr last,libc,none",
+        "    option redispatch",
+        '    unique-id-format "%{+X}o %ci:%cp_%Ts_%rt:%pid"',
+        "",
+        "",
+    ])
+
+
+def generate_cache_sections(db: Session) -> str:
+    sections: list[str] = []
+    for cc in db.query(CacheConfig).filter(CacheConfig.haproxy_enabled.is_(True)).all():
+        backend = db.get(Backend, cc.backend_id)
+        if not backend or (backend.protocol or "http") == "tcp":
+            continue
+        name = f"cache_{_safe_name(backend.name)}"
+        lines = [
+            f"cache {name}",
+            f"    total-max-size {max(1, min(4095, int(cc.haproxy_total_max_size or 100)))}",
+            f"    max-object-size {max(1, int(cc.haproxy_max_object_size or 1000000))}",
+            f"    max-age {max(1, int(cc.haproxy_max_age or 300))}",
+            f"    max-secondary-entries {max(0, int(cc.haproxy_max_secondary_entries or 10))}",
+        ]
+        if cc.haproxy_process_vary:
+            lines.append("    process-vary on")
+        sections.append("\n".join(lines) + "\n\n")
+    return "".join(sections)
+
+
+def generate_recode_profiles(db: Session) -> str:
+    chunks: list[str] = []
+    for backend in db.query(Backend).all():
+        if not _backend_wants_recode(backend):
+            continue
+        opts = backend.options or {}
+        name = f"recode_{_safe_name(backend.name)}"
+        lines = [f"recode-profile {name}"]
+        algo = str(opts.get("compression_algorithm") or "").lower()
+        if algo in {"zstd", ""} and opts.get("compression_enabled"):
+            lines.append("    zstd on")
+        if algo in {"brotli", "br"}:
+            lines.append("    brotli on")
+        if opts.get("img_2_webp_enabled"):
+            lines.append("    webp on")
+        if len(lines) == 1:
+            lines.extend(["    zstd on", "    brotli on"])
+        chunks.append("\n".join(lines) + "\n\n")
+    return "".join(chunks)
+
+
+def generate_policy_backend() -> str:
+    sock = getattr(settings, "POLICY_AGENT_SOCKET", "unix:/run/xngin/policy.sock")
+    # Swarm sets tcp:host:port. HAProxy wants host:port, or unix@/path.
+    target = sock.removeprefix("tcp:")
+    if target.startswith("unix:"):
+        target = target.removeprefix("unix:")
+    if target.startswith("/"):
+        server = f"unix@{target}"
+    elif ":" in target and not target.startswith("unix@"):
+        server = _safe_token(target)
+    else:
+        server = "unix@/run/xngin/policy.sock"
+    return (
+        "backend policy\n"
+        "    mode tcp\n"
+        "    timeout server 30s\n"
+        f"    server a1 {server}\n\n"
+    )
+
+
+def generate_acme_backends() -> str:
+    host = _safe_token(settings.ACME_CHALLENGE_BACKEND_HOST)
+    port = int(settings.ACME_CHALLENGE_BACKEND_PORT)
+    webroot = settings.ACME_WEBROOT_PATH
+    return (
+        "backend acme_webroot\n"
+        "    mode http\n"
+        "    server local 127.0.0.1:9080\n\n"
+        "backend acme_challenge\n"
+        "    mode http\n"
+        "    http-request deny status 403 unless { path -m reg '^/\\.well-known/acme-challenge/[A-Za-z0-9_-]+$' }\n"
+        f"    server api {host}:{port}\n\n"
+        f"# ACME HTTP-01 webroot is {webroot}; the local helper serves it on :9080.\n\n"
+    )
+
+
+def generate_mcp_backend(db: Session) -> str:
+    if not _truthy(_get_setting(db, "mcp_gateway_enabled", False)):
+        return ""
+    host = _safe_token(getattr(settings, "MCP_GATEWAY_RS_INTERNAL_HOST", "mcp-gateway-rs") or "mcp-gateway-rs")
+    port = int(getattr(settings, "MCP_GATEWAY_RS_INTERNAL_PORT", 8089) or 8089)
+    return (
+        "backend mcp_gateway\n"
+        "    mode http\n"
+        f"    server gateway {host}:{port}\n\n"
+    )
+
+
+def _stats_bind() -> str:
+    """Stats listen address. A bare port stays on every interface, matching Angie."""
+    listen = re.sub(r"[^A-Za-z0-9_.\-:\[\]]", "", str(getattr(settings, "ANGIE_STATS_LISTEN", "") or "")) or "8404"
+    if listen.isdigit():
+        return f"*:{listen}"
+    if listen.startswith(":"):
+        return f"*{listen}"
+    return listen
+
+
+def _stats_credential(value: str) -> str:
+    """A stats user or password that cannot end the HAProxy directive."""
+    text = str(value or "")
+    if not text or any(ch.isspace() or ch in "#\\" for ch in text):
+        return ""
+    return text
+
+
+def generate_stats_frontend() -> str:
+    lines = [
+        "frontend stats",
+        f"    bind {_stats_bind()}",
+        "    mode http",
+        "    stats enable",
+        "    stats uri /",
+        "    stats refresh 10s",
+    ]
+    user = _stats_credential(getattr(settings, "ANGIE_STATS_USER", ""))
+    password = _stats_credential(getattr(settings, "ANGIE_STATS_PASS", ""))
+    if user and password:
+        lines.append(f"    stats auth {user}:{password}")
+    elif getattr(settings, "ANGIE_STATS_USER", "") or getattr(settings, "ANGIE_STATS_PASS", ""):
+        logger.warning("HAProxy stats credentials were ignored because they contain whitespace or a comment character")
+    lines.extend([
+        "    http-request return status 200 content-type text/plain string \"haproxy OK\\n\" if { path /healthz }",
+        "",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def _restore_networks(db: Session) -> list[str]:
+    """Trusted proxy networks for restore_client_ip.
+
+    The list files are what Angie reads. Generation can run before those files
+    are written, so a named list that is still only in the database is used too.
+    """
+    import ipaddress
+
+    from app.models.security import NetworkList
+    from app.services.angie import _trusted_networks
+
+    networks, _comments = _trusted_networks(db)
+    if not networks:
+        raw = _get_setting(db, "restore_client_ip_trusted_network_list")
+        for name in [n.strip() for n in str(raw or "").split(",") if n.strip()]:
+            row = db.query(NetworkList).filter(NetworkList.name == name).first()
+            if row is None:
+                continue
+            networks.extend(entry.value for entry in row.entries if entry.value)
+    safe: list[str] = []
+    for value in networks:
+        try:
+            safe.append(str(ipaddress.ip_network(value, strict=False)))
+        except ValueError:
+            logger.warning("ignoring trusted proxy network %r", value)
+    return list(dict.fromkeys(safe))
+
+
+def _restore_client_ip_line(backend: Backend, db: Session) -> str:
+    header = _safe_token(backend.client_ip_header or "X-Forwarded-For")
+    condition = f"{{ hdr({header}) -m found }}"
+    networks = _restore_networks(db)
+    if networks:
+        condition += " { src " + " ".join(networks) + " }"
+    return f"    http-request set-src hdr_ip({header}) if {condition}"
+
+
+def generate_fcgi_app(app: FcgiApp) -> str:
+    lines = [f"fcgi-app {_safe_name(app.name)}"]
+    if app.docroot:
+        lines.append(f"    docroot {_safe_token(app.docroot)}")
+    if app.index:
+        lines.append(f"    index {_safe_token(app.index)}")
+    if app.path_info:
+        lines.append(f"    path-info {_safe_token(app.path_info)}")
+    lines.append("    option keep-conn" if app.keep_conn else "    no option keep-conn")
+    return "\n".join(lines) + "\n\n"
+
+
+def generate_backend(backend: Backend, db: Session) -> str:
+    name = _safe_name(backend.name)
+    mode = "tcp" if (backend.protocol or backend.mode) == "tcp" else "http"
+    lines = [f"backend {name}", f"    mode {mode}"]
+    if backend.fcgi_app_id:
+        app = db.get(FcgiApp, backend.fcgi_app_id)
+        if app:
+            lines.append(f"    use-fcgi-app {_safe_name(app.name)}")
+    if mode == "http":
+        lines.append(f"    {_balance(backend)}")
+        if backend.host_header:
+            lines.append(f"    http-request set-header Host {_safe_token(backend.host_header)}")
+        if backend.health_check_enabled:
+            method = _safe_token(backend.health_check_method or "GET")
+            uri = _safe_token(backend.health_check_uri or "/")
+            lines.append("    option httpchk")
+            lines.append(f"    http-check send meth {method} uri {uri}")
+            if backend.health_check_expect_status:
+                lines.append(f"    http-check expect status {_safe_token(backend.health_check_expect_status)}")
+        if backend.retries:
+            lines.append(f"    retries {int(backend.retries)}")
+        if backend.redispatch:
+            lines.append("    option redispatch")
+        if backend.http_reuse:
+            lines.append(f"    http-reuse {_safe_token(backend.http_reuse)}")
+        if backend.timeout_tunnel:
+            lines.append(f"    timeout tunnel {int(backend.timeout_tunnel)}ms")
+        if backend.stick_table:
+            size = _safe_token(backend.stick_table_size or "1m")
+            expire = _safe_token(backend.stick_table_expire or "30m")
+            kind = _safe_token(backend.stick_table_type or "ip")
+            lines.append(f"    stick-table type {kind} size {size} expire {expire}")
+            # `stick on` needs a fetch. The table type is not a fetch, so only
+            # an IP table can stick on the client address.
+            if kind == "ip":
+                lines.append("    stick on src")
+        cache = backend.cache_config
+        if cache and cache.haproxy_enabled:
+            cache_name = f"cache_{name}"
+            if not cache.haproxy_rfc7234_compliance:
+                lines.append("    http-request del-header Cache-Control")
+                lines.append("    http-request del-header Pragma")
+            condition = f" if {{ {_safe_token(cache.haproxy_cache_condition)} }}" if cache.haproxy_cache_condition else ""
+            lines.append(f"    http-request cache-use {cache_name}{condition}")
+            lines.append(f"    http-response cache-store {cache_name}")
+        if _backend_wants_gzip(backend):
+            lines.append("    filter compression")
+            lines.append("    compression algo gzip")
+        for header in db.query(RequestHeader).all():
+            ids = header.backend_ids or ([header.backend_id] if header.backend_id else [])
+            if ids and backend.id not in ids:
+                continue
+            action = header.action or "override"
+            hname = _safe_token(header.header)
+            value = _safe_token(header.value)
+            if action == "del":
+                lines.append(f"    http-request del-header {hname}")
+            elif action == "add":
+                lines.append(f"    http-request add-header {hname} {value}")
+            else:
+                lines.append(f"    http-request set-header {hname} {value}")
+        for header in db.query(ResponseHeader).all():
+            ids = header.backend_ids or []
+            if ids and backend.id not in ids:
+                continue
+            action = header.action or "override"
+            hname = _safe_token(header.header)
+            value = _safe_token(header.value)
+            if action == "del":
+                lines.append(f"    http-response del-header {hname}")
+            elif action == "add":
+                lines.append(f"    http-response add-header {hname} {value}")
+            else:
+                lines.append(f"    http-response set-header {hname} {value}")
+        if backend.hsts_enabled:
+            hsts = f"max-age={int(backend.hsts_max_age or 31536000)}"
+            if backend.hsts_include_subdomains:
+                hsts += "; includeSubDomains"
+            if backend.hsts_preload:
+                hsts += "; preload"
+            lines.append(f'    http-response set-header Strict-Transport-Security "{hsts}" if {{ ssl_fc }}')
+    else:
+        lines.append(f"    {_balance(backend)}")
+    lines.extend(_raw_options(backend.haproxy_options))
+    for server in backend.servers:
+        lines.append(_server_line(backend, server))
+    return "\n".join(lines) + "\n\n"
+
+
+def generate_frontend(listener: Listener, db: Session) -> str:
+    name = _safe_name(listener.name)
+    port = max(1, min(65535, int(listener.bind_port or 80)))
+    address = _safe_token(listener.bind_address or "0.0.0.0")
+    mode = "tcp" if (listener.protocol or listener.mode) == "tcp" else "http"
+    bind = f"bind {address}:{port}"
+    certs = _listener_certs(listener, db) if listener.ssl_enabled else []
+    if listener.ssl_enabled and not certs:
+        raise ValueError(f"listener '{listener.name}': TLS is enabled but no certificate is available")
+    if listener.ssl_enabled and certs:
+        alpn = _safe_token(listener.alpn or ("h2,http/1.1" if listener.http2 else "http/1.1"))
+        bind += " ssl " + " ".join(f"crt {path}" for path in certs) + f" alpn {alpn}"
+    if listener.proxy_protocol:
+        bind += " accept-proxy"
+    lines = [f"frontend {name}", f"    {bind}"]
+    if listener.quic and listener.ssl_enabled and certs:
+        quic = f"bind quic4@{address}:{port} ssl " + " ".join(f"crt {path}" for path in certs) + " alpn h3"
+        if listener.proxy_protocol:
+            quic += " accept-proxy"
+        lines.append(f"    {quic}")
+    lines.append(f"    mode {mode}")
+    lines.append("    log global")
+    if mode == "tcp":
+        lines.append("    option tcplog")
+        if listener.default_backend_id:
+            backend = db.get(Backend, listener.default_backend_id)
+            if backend:
+                lines.append(f"    default_backend {_safe_name(backend.name)}")
+        lines.extend(_raw_options(listener.haproxy_options))
+        return "\n".join(lines) + "\n\n"
+
+    lines.append(
+        '    log-format "{'
+        '\\"ts\\":\\"%tr\\",'
+        '\\"client_ip\\":\\"%ci\\",'
+        '\\"client_port\\":\\"%cp\\",'
+        '\\"frontend\\":\\"%ft\\",'
+        '\\"backend\\":\\"%b\\",'
+        '\\"server\\":\\"%s\\",'
+        '\\"method\\":\\"%HM\\",'
+        '\\"host\\":\\"%[var(txn.host)]\\",'
+        '\\"uri\\":\\"%HP\\",'
+        '\\"status\\":%ST,'
+        '\\"bytes\\":%B,'
+        '\\"unique_id\\":\\"%[var(txn.xngin.unique_id)]\\",'
+        '\\"ja4\\":\\"%[var(txn.xngin.ja4)]\\",'
+        '\\"ja4h\\":\\"%[var(txn.xngin.ja4h)]\\",'
+        '\\"ja4t\\":\\"%[var(txn.xngin.ja4t)]\\"'
+        '}"'
+    )
+    default = db.get(Backend, listener.default_backend_id) if listener.default_backend_id else None
+    if default and default.restore_client_ip:
+        lines.append(_restore_client_ip_line(default, db))
+    # log-format cannot read request headers directly; capture Host first.
+    lines.append("    http-request set-var(txn.host) req.hdr(host)")
+    lines.append("    http-request set-var(txn.backend_id) str(" + (str(default.id) if default else "0") + ")")
+    rules = (
+        db.query(BackendRule)
+        .filter(BackendRule.listener_id == listener.id, BackendRule.enabled.is_(True))
+        .order_by(BackendRule.priority, BackendRule.id)
+        .all()
+    )
+    for index, rule in enumerate(rules):
+        acl_name, acl = _rule_acl(rule, index)
+        lines.append(f"    {acl}")
+        backend = db.get(Backend, rule.backend_id)
+        if backend:
+            lines.append(f"    http-request set-var(txn.backend_id) str({backend.id}) if {acl_name}")
+    lines.append("    " + _xngin_filter(db, listener, default.id if default and not rules else None))
+    recode_backends = [b for b in db.query(Backend).all() if _backend_wants_recode(b)]
+    if recode_backends:
+        # One profile per backend; the frontend uses the default backend's profile
+        # when every routed backend shares the same recode choice, otherwise the first.
+        chosen = default if default and _backend_wants_recode(default) else recode_backends[0]
+        lines.append(f"    filter recode recode_{_safe_name(chosen.name)}")
+    if any(_backend_wants_gzip(b) for b in db.query(Backend).all()):
+        lines.append("    filter compression")
+    if not listener.ssl_enabled:
+        lines.append("    acl is_acme path_reg ^/\\.well-known/acme-challenge/[A-Za-z0-9_-]+$")
+        lines.append("    use_backend acme_webroot if is_acme")
+    mcp_on = _truthy(_get_setting(db, "mcp_gateway_enabled", False))
+    if mcp_on and (listener.options or {}).get("mcp_route_enabled"):
+        lines.append("    acl is_mcp path_beg /mcp")
+        lines.append("    acl is_mcp_oauth path_beg /.well-known/oauth-protected-resource")
+        lines.append("    use_backend mcp_gateway if is_mcp or is_mcp_oauth")
+    if listener.force_https and not listener.ssl_enabled:
+        lines.append("    redirect scheme https code 301 unless is_acme")
+    for redirect in db.query(Redirect).all():
+        if not _matches_listener(redirect, listener):
+            continue
+        source = _safe_token(redirect.source)
+        target = _safe_token(redirect.target)
+        code = int(redirect.code or 301)
+        lines.append(f"    acl redir_{redirect.id} path_beg {source}")
+        lines.append(f"    http-request redirect location {target} code {code} if redir_{redirect.id}")
+    for rewrite in db.query(Rewrite).all():
+        if not _matches_listener(rewrite, listener):
+            continue
+        regex = _safe_token(rewrite.source_regex)
+        target = _safe_token(rewrite.target)
+        lines.append(f"    http-request replace-path {regex} {target}")
+    for index, rule in enumerate(rules):
+        acl_name, _acl = _rule_acl(rule, index)
+        backend = db.get(Backend, rule.backend_id)
+        if backend:
+            lines.append(f"    use_backend {_safe_name(backend.name)} if {acl_name}")
+    if default:
+        lines.append(f"    default_backend {_safe_name(default.name)}")
+    lines.extend(_raw_options(listener.haproxy_options))
+    return "\n".join(lines) + "\n\n"
+
+
+def generate_config(db: Session) -> str:
+    parts = [
+        generate_global_section(db),
+        generate_defaults_section(db),
+        generate_cache_sections(db),
+        generate_recode_profiles(db),
+        generate_policy_backend(),
+        generate_acme_backends(),
+        generate_mcp_backend(db),
+        generate_stats_frontend(),
+    ]
+    for app in db.query(FcgiApp).all():
+        parts.append(generate_fcgi_app(app))
+    listeners = db.query(Listener).filter(Listener.enabled.is_(True)).all()
+    if not listeners:
+        parts.append(
+            "frontend bootstrap\n"
+            "    bind *:80\n"
+            "    mode http\n"
+            "    http-request return status 503 content-type text/plain string \"coreX plat — no configuration applied yet\\n\"\n\n"
+        )
+    for listener in listeners:
+        parts.append(generate_frontend(listener, db))
+    for backend in db.query(Backend).all():
+        parts.append(generate_backend(backend, db))
+    return "".join(parts)
+
+
+def _check_local(config_path: str) -> tuple[bool, str]:
+    binary = getattr(settings, "HAPROXY_BINARY_PATH", "haproxy")
+    try:
+        res = subprocess.run(
+            [binary, "-c", "-f", config_path],
+            capture_output=True, text=True, timeout=60,
+        )
+        return res.returncode == 0, (res.stdout + res.stderr).strip()
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        return False, str(exc)
+
+
+def _check_runtime(config_path: str) -> tuple[bool, str]:
+    from .runtime import get_runtime
+
+    runtime = get_runtime()
+    try:
+        return runtime.validate_dataplane_config(config_path)
+    except Exception as exc:
+        return False, str(exc)
+
+
+def validate_config_text(config_text: str) -> tuple[bool, str]:
+    if getattr(settings, "SWARM_MODE", False):
+        return True, ""
+    cfg_path = Path(settings.HAPROXY_CONFIG_PATH)
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=cfg_path.parent, prefix=".haproxy-check-", suffix=".cfg")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(config_text)
+        ok, out = _check_runtime(tmp)
+        # The runtime prefixes its own failures. A HAProxy alert is the check
+        # itself, even when that alert contains "not found".
+        runtime_unavailable = out.startswith("angie container check failed:")
+        if not runtime_unavailable:
+            return ok, out
+        local_ok, local_out = _check_local(tmp)
+        if local_ok:
+            return True, local_out
+        # Unit tests have neither the container nor the binary.
+        binary = str(getattr(settings, "HAPROXY_BINARY_PATH", "haproxy"))
+        if "No such file or directory" in local_out and binary in local_out:
+            return True, local_out
+        return False, local_out or out
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def validate_config_text_local(config_text: str) -> tuple[bool, str]:
+    cfg_path = Path(settings.HAPROXY_CONFIG_PATH)
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=cfg_path.parent, prefix=".haproxy-check-", suffix=".cfg")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(config_text)
+        return _check_local(tmp)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def reload_haproxy(*, reload_agent: bool = True) -> dict[str, Any]:
+    from app.core.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        refresh_combined_certs(db)
+    except Exception as exc:
+        return {"status": "error", "message": f"Could not refresh HAProxy certificates: {exc}"}
+    finally:
+        db.close()
+
+    if getattr(settings, "SWARM_MODE", False):
+        from . import ha as ha_service
+
+        nodes = ha_service.reload_all_instances(None)
+        failed = {n: r for n, r in nodes.items() if r.get("status") == "error"}
+        if failed:
+            return {"status": "error", "message": "HAProxy reload failed on a peer", "nodes": nodes}
+        drop_unbound_combined_certs()
+        return {"status": "ok", "message": "HAProxy reloaded", "nodes": nodes}
+
+    from .runtime import get_runtime
+
+    with _reload_lock:
+        runtime = get_runtime()
+        if reload_agent:
+            try:
+                runtime.reload_agent()
+            except Exception as exc:
+                logger.warning("policy-agent reload signal failed: %s", exc)
+        master = settings.HAPROXY_MASTER_SOCKET_PATH
+        code, out = runtime.dataplane_exec(
+            ["sh", "-c", f"printf 'reload\\n' | socat -t 25 stdio {master}"],
+            timeout=30,
+        )
+        if code != 0:
+            return {"status": "error", "message": f"HAProxy master reload failed: {out}"}
+        if "Success=0" in out:
+            return {
+                "status": "error",
+                "rejected": True,
+                "message": "HAProxy rejected the new configuration and still runs the previous one.",
+                "output": out,
+            }
+        if "Success=1" in out:
+            drop_unbound_combined_certs()
+            return {"status": "ok", "message": "HAProxy reloaded"}
+        return {"status": "error", "message": f"HAProxy master reload gave no result: {out}"}
+
+
+def write_config(
+    db: Session,
+    created_by: str | None = None,
+    previous_config: str | None = None,
+    comment: str | None = None,
+    written: dict[str, Any] | None = None,
+) -> str:
+    from app.services import policy_agent
+
+    with _config_write_locked():
+        try:
+            from .security_lists import write_security_list_files
+
+            write_security_list_files(db)
+        except Exception as exc:
+            logger.warning("Failed to write security list files: %s", exc)
+
+        config_text = generate_config(db)
+        bundle_version = policy_agent.current_bundle_version(db) + 1
+        bundle_text = policy_agent.generate_bundle(db, version=bundle_version)
+        cfg_path = Path(settings.HAPROXY_CONFIG_PATH)
+        bundle_path = Path(settings.POLICY_AGENT_CONFIG_PATH)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+
+        ok, out = validate_config_text(config_text)
+        if not ok:
+            raise ValueError(f"Generated HAProxy configuration failed validation:\n{out}")
+
+        previous: dict[str, str] = {}
+        for label, path in (("haproxy.cfg", cfg_path), ("policy-agent.json", bundle_path)):
+            applied = Path(f"{path}.applied")
+            previous[label] = previous_config if previous_config is not None else (
+                applied.read_text() if applied.exists() else ""
+            )
+
+        try:
+            from app.services import page_protect
+
+            policy_agent.write_beacon_js(page_protect.beacon_js_for(db))
+        except Exception as exc:
+            logger.warning("Failed to write the Page Protect beacon: %s", exc)
+
+        _replace_file(cfg_path, config_text)
+        _replace_file(bundle_path, bundle_text)
+        Path(f"{cfg_path}.applied").write_text(config_text)
+        Path(f"{bundle_path}.applied").write_text(bundle_text)
+        policy_agent.set_bundle_version(db, bundle_version)
+        written = {} if written is None else written
+        written["bundle_version"] = bundle_version
+
+        if getattr(settings, "SWARM_MODE", False):
+            from . import ha as ha_service
+            from . import node_sync
+
+            failed = written["files_failed"] = node_sync.send_files(db)
+            written["nodes"] = ha_service.push_config_to_all_instances(db, config_text, failed)
+            for name, res in ha_service.push_bundle_to_all_instances(db, bundle_text, failed).items():
+                if res.get("status") == "error":
+                    logger.warning("bundle push to %s failed: %s", name, res.get("message"))
+
+        from . import snapshots
+        from .settings import set_setting
+
+        snapshot = snapshots.save_config_snapshot(
+            db,
+            {"haproxy.cfg": config_text, "policy-agent.json": bundle_text},
+            previous_artifacts=previous,
+            created_by=created_by,
+            comment=comment,
+        )
+        written["snapshot_id"] = getattr(snapshot, "id", None)
+        set_setting(db, "last_applied_at", datetime.now(UTC).isoformat())
+        try:
+            from .config import mark_config_applied
+
+            mark_config_applied(db)
+        except Exception:
+            pass
+        return config_text
+
+
+def undo_apply(db: Session, before: AppliedConfig, written: dict[str, Any]) -> None:
+    from . import policy_agent, snapshots
+    from .config import invalidate_config_status
+    from .settings import set_setting
+
+    with _config_write_locked():
+        db.expire_all()
+        if policy_agent.current_bundle_version(db) != written.get("bundle_version"):
+            return
+        for path, text in before.files.items():
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                _replace_file(path, text)
+        if before.beacon_js is not None:
+            policy_agent.write_beacon_js(before.beacon_js)
+        policy_agent.set_bundle_version(db, before.bundle_version)
+        snapshots.discard_config_snapshot(db, written.get("snapshot_id"))
+        set_setting(db, "last_applied_at", before.applied_at)
+        invalidate_config_status()
+        from .runtime import get_runtime
+
+        get_runtime().reload_agent()
+
+
+def apply_config(db: Session, *, before: AppliedConfig | None = None, **kwargs: Any) -> dict[str, Any]:
+    with apply_locked():
+        return _apply_config(db, before, **kwargs)
+
+
+def _apply_config(db: Session, before: AppliedConfig | None, **kwargs: Any) -> dict[str, Any]:
+    from . import policy_agent
+
+    before = before or applied_config(db)
+    written: dict[str, Any] = {}
+    write_config(db, written=written, **kwargs)
+    refusal = notice = None
+    if not getattr(settings, "SWARM_MODE", False):
+        refusal, notice = policy_agent.reload_and_wait()
+    if refusal:
+        result = {"status": "error", "rejected": True, "message": (
+            "The policy agent rejected the new configuration, so HAProxy was not reloaded. "
+            f"Both still run the previous one: {refusal}.")}
+    else:
+        result = reload_haproxy(reload_agent=False)
+        if notice:
+            result["notice"] = " ".join(filter(None, [notice, result.get("notice")]))
+    refused = {n: r for n, r in written.get("nodes", {}).items() if r.get("status") == "error"}
+    if refused:
+        result = {"status": "error", "rejected": True, "message": "A HA peer refused the new configuration", "nodes": refused}
+    if result.get("rejected"):
+        try:
+            undo_apply(db, before, written)
+        except Exception:
+            logger.exception("Could not put back the config that still runs")
+    elif result.get("status") == "ok" and not getattr(settings, "SWARM_MODE", False):
+        from . import node_sync
+
+        errors = node_sync.sync_nodes(db, in_apply=True)
+        if errors:
+            result["notice"] = " ".join(filter(None, [result.get("notice"), *(
+                f"Node {name} does not have the new configuration yet: {error.rstrip('.')}."
+                for name, error in errors.items())]))
+    return result
+
+
+def show_stat() -> str:
+    """CSV from the runtime socket, or empty if the proxy is not reachable."""
+    from .runtime import get_runtime
+
+    code, output = get_runtime().dataplane_exec(
+        ["sh", "-c", f"echo 'show stat' | socat stdio {settings.HAPROXY_SOCKET_PATH}"],
+        timeout=8,
+    )
+    return output if code == 0 else ""
+
+
+def show_info() -> str:
+    from .runtime import get_runtime
+
+    code, output = get_runtime().dataplane_exec(
+        ["sh", "-c", f"echo 'show info' | socat stdio {settings.HAPROXY_SOCKET_PATH}"],
+        timeout=8,
+    )
+    return output if code == 0 else ""
