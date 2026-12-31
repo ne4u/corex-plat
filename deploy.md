@@ -679,8 +679,10 @@ its result, and the API log names the node and the reason.
   receiver on port 9100 accepts a config from anyone who can reach it.
   `install.sh` generates them on a fresh install, and on a Swarm update when the
   password is empty, and `deploy.py` generates a missing password for Swarm. With
-  a user but no password, the receiver of the HAProxy image refuses all requests.
-  Hosts that were installed separately need the same values.
+  a user but no password, the receiver refuses all requests, and an Apply says
+  so. `docker-swarm.yml` sets the user `admin` by default, so set the password
+  before you update a stack with `docker stack deploy` alone. Hosts that were
+  installed separately need the same values.
 - Certificates and keys are not sent. Nodes on different hosts need the
   certificate folder on shared storage.
 - The GeoIP databases must be directly in the data folder, as they are by

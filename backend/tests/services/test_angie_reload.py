@@ -437,7 +437,8 @@ def test_the_backend_waits_longer_than_the_receiver(receiver):
 
 @pytest.mark.parametrize("user, password", [(None, None), ("", ""), ("u", "p"), (None, "p"), ("u", None)])
 def test_backend_and_receiver_agree_on_the_login(receiver, monkeypatch, tmp_path, user, password):
-    """Without a username, the client used to raise a TypeError."""
+    """Without a username, the client used to raise a TypeError. A user without
+    a password gets no access, and the Apply says why."""
     monkeypatch.setattr(receiver, "USER", user or None)
     monkeypatch.setattr(receiver, "PASSWORD", password or None)
     monkeypatch.setattr(receiver, "BUNDLE_PATH", str(tmp_path / "bundle.json"))
@@ -448,6 +449,11 @@ def test_backend_and_receiver_agree_on_the_login(receiver, monkeypatch, tmp_path
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
     try:
+        if user and not password:
+            for result in (dataplane.push_bundle("{}", base_url=url), dataplane.push_config("x", base_url=url)):
+                assert result["status"] == "error"
+                assert "REMOTE_NODE_API_PASSWORD is not set on this node" in result["message"]
+            return
         assert dataplane.push_bundle("{}", base_url=url)["status"] == "ok"
         # What a node has of its own comes first.
         refused = dataplane.push_bundle("{}", base_url=url, user="x", password="y")["status"] == "error"

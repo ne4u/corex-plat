@@ -340,10 +340,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _guard(self) -> bool:
         if not self._auth_ok():
+            closed = {"status": "error", "message": "REMOTE_NODE_API_PASSWORD is not set on this node"}
+            body = b"" if PASSWORD else json.dumps(closed).encode()
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="corex-node"')
-            self.send_header("Content-Length", "0")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
             return False
         return True
 

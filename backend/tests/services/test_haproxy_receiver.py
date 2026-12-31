@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-RECEIVER = Path(__file__).resolve().parents[3] / "haproxy" / "receiver.py"
+ROOT = Path(__file__).resolve().parents[3]
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("haproxy_receiver", RECEIVER)
+def _load(proxy="haproxy"):
+    spec = importlib.util.spec_from_file_location(f"{proxy}_receiver", ROOT / proxy / "receiver.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -72,6 +72,7 @@ def test_backend_reload_treats_master_success_zero_as_rejected(db, monkeypatch):
     assert seen["timeout"] == 30
 
 
+@pytest.mark.parametrize("proxy", ["angie", "haproxy"])
 @pytest.mark.parametrize("user, password, login, allowed", [
     (None, None, None, True),
     ("admin", None, None, False),
@@ -85,9 +86,9 @@ def test_backend_reload_treats_master_success_zero_as_rejected(db, monkeypatch):
     ("admin", "pässwörd", "admin:pässwörd", True),
     ("admin", "with:colon", "admin:with:colon", True),
 ])
-def test_a_user_without_a_password_is_no_login(monkeypatch, user, password, login, allowed):
+def test_a_user_without_a_password_is_no_login(monkeypatch, proxy, user, password, login, allowed):
     """docker-swarm.yml publishes the port and sets only the user by default."""
-    receiver = _load()
+    receiver = _load(proxy)
     monkeypatch.setattr(receiver, "USER", user)
     monkeypatch.setattr(receiver, "PASSWORD", password)
     handler = object.__new__(receiver.Handler)
@@ -95,8 +96,9 @@ def test_a_user_without_a_password_is_no_login(monkeypatch, user, password, logi
     assert handler._auth_ok() is allowed
 
 
-def test_a_login_that_cannot_be_read_is_refused(monkeypatch):
-    receiver = _load()
+@pytest.mark.parametrize("proxy", ["angie", "haproxy"])
+def test_a_login_that_cannot_be_read_is_refused(monkeypatch, proxy):
+    receiver = _load(proxy)
     monkeypatch.setattr(receiver, "USER", "admin")
     monkeypatch.setattr(receiver, "PASSWORD", "secret")
     handler = object.__new__(receiver.Handler)
