@@ -7993,7 +7993,6 @@ mod tests {
             return;
         };
         let (host, port) = addr.rsplit_once(':').unwrap_or((addr.as_str(), "6379"));
-        let suffix = format!("{:x}", rand::random::<u64>());
         let make_bundle = |consistency, name: &str| {
             let mut bundle = PolicyBundle {
                 state_store: crate::config::StateStoreCfg {
@@ -8015,7 +8014,7 @@ mod tests {
             };
             bundle.rate_limits.push(RateLimitCfg {
                 enabled: true,
-                name: format!("{name}-{suffix}"),
+                name: name.to_string(),
                 events: 1,
                 burst: 0,
                 window_secs: 60,
@@ -8026,15 +8025,32 @@ mod tests {
             bundle
         };
 
-        let strict_a = make_bundle(crate::config::RateConsistency::Strict, "strict-share");
-        let strict_b = make_bundle(crate::config::RateConsistency::Strict, "strict-share");
-        let a = Arc::new(PolicyAgent::new(strict_a, None).expect("agent a"));
-        let b = Arc::new(PolicyAgent::new(strict_b, None).expect("agent b"));
-        assert_eq!(a.handle(&http_request()).await.action, "allow");
-        assert_eq!(b.handle(&http_request()).await.action, "deny");
+        // An agent counts for itself if Valkey takes longer than a request may
+        // wait, which a busy machine can cause. Only then this is tried again.
+        let mut in_time = false;
+        for _ in 0..50 {
+            let name = format!("strict-share-{:x}", rand::random::<u64>());
+            let strict = || make_bundle(crate::config::RateConsistency::Strict, &name);
+            let a = Arc::new(PolicyAgent::new(strict(), None).expect("agent a"));
+            let b = Arc::new(PolicyAgent::new(strict(), None).expect("agent b"));
+            let first = a.handle(&http_request()).await.action;
+            let second = b.handle(&http_request()).await.action;
+            let fell_back = [&a, &b].iter().any(|agent| {
+                agent.snapshot().shared.as_ref().expect("shared state").stats_json()["fallback_ops"] != 0
+            });
+            if !fell_back {
+                assert_eq!(first, "allow");
+                assert_eq!(second, "deny");
+                in_time = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(in_time, "Valkey never answered in time");
 
-        let local_a = make_bundle(crate::config::RateConsistency::Local, "local-independent");
-        let local_b = make_bundle(crate::config::RateConsistency::Local, "local-independent");
+        let name = format!("local-independent-{:x}", rand::random::<u64>());
+        let local_a = make_bundle(crate::config::RateConsistency::Local, &name);
+        let local_b = make_bundle(crate::config::RateConsistency::Local, &name);
         let a = Arc::new(PolicyAgent::new(local_a, None).expect("agent a"));
         let b = Arc::new(PolicyAgent::new(local_b, None).expect("agent b"));
         assert_eq!(a.handle(&http_request()).await.action, "allow");
