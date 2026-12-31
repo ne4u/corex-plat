@@ -174,7 +174,7 @@ def test_get_metrics_end_to_end(tmp_path, monkeypatch):
         now = datetime.now(UTC).replace(tzinfo=None)
         first = MetricSnapshot(
             captured_at=now - timedelta(seconds=30),
-            process_info={"Idle_pct": "80", "CurrConns": "5", "Maxconn": "100"},
+            process_info={"CpuLoad": "20", "CpuLoadSource": "host_proc_stat", "CurrConns": "5", "Maxconn": "100"},
             stats=[
                 _fe_row(
                     "fe1",
@@ -192,7 +192,7 @@ def test_get_metrics_end_to_end(tmp_path, monkeypatch):
         )
         second = MetricSnapshot(
             captured_at=now,
-            process_info={"Idle_pct": "70", "CurrConns": "7", "Maxconn": "100"},
+            process_info={"CpuLoad": "30", "CpuLoadSource": "host_proc_stat", "CurrConns": "7", "Maxconn": "100"},
             stats=[
                 _fe_row(
                     "fe1",
@@ -224,5 +224,7 @@ def test_get_metrics_end_to_end(tmp_path, monkeypatch):
         assert p["frontend"]["sessions_pct"] == pytest.approx(20.0)
         # per-proxy dict also populated
         assert p["frontends"]["fe1"]["responses_rate"] == pytest.approx(2.0)
+        # Historical points keep the CPU sampled into that snapshot, not a live re-read.
+        assert p["process"]["cpu_load"] == pytest.approx(30.0)
     finally:
         db.close()
