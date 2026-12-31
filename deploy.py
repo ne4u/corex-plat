@@ -295,7 +295,7 @@ SWARM_OPTIONAL_IMAGE_NAMES = {
 }
 
 # Files that trigger a full redeploy in Swarm mode.
-SWARM_FULL_REDEPLOY_PATHS = {"docker-swarm.yml"}
+SWARM_FULL_REDEPLOY_PATHS = {"docker-swarm.yml", "docker-swarm.haproxy.yml"}
 
 
 # ---------------------------------------------------------------------------
@@ -1284,6 +1284,13 @@ def _stack_cmd(stack_name: str, *args: str) -> str:
     return f"docker stack deploy {files} {stack_name} " + " ".join(args)
 
 
+def _proxy_stack_env() -> list[str]:
+    """What docker-swarm.yml needs to run HAProxy as its proxy service."""
+    if _COMPOSE_PROXY_ENGINE != "haproxy":
+        return []
+    return ["SWARM_PROXY_DATA=haproxy", "SWARM_ANGIE_IMAGE=${SWARM_HAPROXY_IMAGE:-corex-plat-haproxy:latest}"]
+
+
 def _remove_old_proxy_cmd(stack_name: str) -> str:
     """Remove the proxy service from before it was renamed to `dataplane`.
 
@@ -1582,6 +1589,8 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         stack_env_parts.append("SWARM_SENTINEL_REPLICAS=0")
         stack_env_parts.append("VALKEY_SENTINEL_ENABLED=false")
         stack_env_parts.append("CAP_VALKEY_SENTINELS=")
+
+    stack_env_parts += _proxy_stack_env()
 
     stack_env_prefix = " ".join(stack_env_parts) + " "
 

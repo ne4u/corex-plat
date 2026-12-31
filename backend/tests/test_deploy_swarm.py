@@ -284,6 +284,29 @@ def test_swarm_dataplane_keeps_the_angie_task_name():
     assert environment["REMOTE_NODE_API_URL"] == "${REMOTE_NODE_API_URL:-http://tasks.angie:9100}"
 
 
+def test_swarm_with_haproxy_keeps_all_ports(monkeypatch):
+    """Docker merges the ports of a service by number: with the service in both
+    files, 443/udp replaced 443/tcp."""
+    haproxy = yaml.safe_load((REPO_ROOT / "docker-swarm.haproxy.yml").read_text())["services"]
+    services = _swarm_services()
+    assert "dataplane" not in haproxy
+    assert {"443:443", "443:443/udp"} <= set(services["dataplane"]["ports"])
+    # So the folder and the image come from variables, and the second file
+    # does not deploy without the first of them.
+    assert "${DATA_DIR:-./data}/${SWARM_PROXY_DATA:-angie}:/app/data" in services["dataplane"]["volumes"]
+    assert "${SWARM_PROXY_DATA:?" in haproxy["api"]["volumes"][0]
+    assert 'stack_env+=("SWARM_PROXY_DATA=haproxy")' in (REPO_ROOT / "install.sh").read_text()
+    monkeypatch.setattr(deploy, "_COMPOSE_PROXY_ENGINE", "haproxy")
+    assert deploy._proxy_stack_env() == [
+        "SWARM_PROXY_DATA=haproxy", "SWARM_ANGIE_IMAGE=${SWARM_HAPROXY_IMAGE:-corex-plat-haproxy:latest}"]
+    monkeypatch.setattr(deploy, "_COMPOSE_PROXY_ENGINE", "angie")
+    assert deploy._proxy_stack_env() == []
+    # Every other service that shares the folder of the proxy.
+    folder = "${DATA_DIR:-./data}/angie:/app/data"
+    shared = {n for n, s in services.items() if any(str(v).startswith(folder) for v in s.get("volumes", []))}
+    assert shared == set(haproxy)
+
+
 def test_swarm_angie_asks_the_agent_over_tcp():
     """.env has the unix socket of the other installations, and must not win."""
     assert "POLICY_AGENT_SOCKET=tcp:policy-agent:9000" in _swarm_services()["api"]["environment"]
