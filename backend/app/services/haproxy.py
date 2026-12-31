@@ -588,19 +588,82 @@ def generate_mcp_backend(db: Session) -> str:
     )
 
 
+def _stats_bind() -> str:
+    """Stats listen address. A bare port stays on every interface, matching Angie."""
+    listen = re.sub(r"[^A-Za-z0-9_.\-:\[\]]", "", str(getattr(settings, "ANGIE_STATS_LISTEN", "") or "")) or "8404"
+    if listen.isdigit():
+        return f"*:{listen}"
+    if listen.startswith(":"):
+        return f"*{listen}"
+    return listen
+
+
+def _stats_credential(value: str) -> str:
+    """A stats user or password that cannot end the HAProxy directive."""
+    text = str(value or "")
+    if not text or any(ch.isspace() or ch in "#\\" for ch in text):
+        return ""
+    return text
+
+
 def generate_stats_frontend() -> str:
     lines = [
         "frontend stats",
-        "    bind *:8404",
+        f"    bind {_stats_bind()}",
         "    mode http",
         "    stats enable",
         "    stats uri /",
         "    stats refresh 10s",
+    ]
+    user = _stats_credential(getattr(settings, "ANGIE_STATS_USER", ""))
+    password = _stats_credential(getattr(settings, "ANGIE_STATS_PASS", ""))
+    if user and password:
+        lines.append(f"    stats auth {user}:{password}")
+    elif getattr(settings, "ANGIE_STATS_USER", "") or getattr(settings, "ANGIE_STATS_PASS", ""):
+        logger.warning("HAProxy stats credentials were ignored because they contain whitespace or a comment character")
+    lines.extend([
         "    http-request return status 200 content-type text/plain string \"haproxy OK\\n\" if { path /healthz }",
         "",
         "",
-    ]
+    ])
     return "\n".join(lines)
+
+
+def _restore_networks(db: Session) -> list[str]:
+    """Trusted proxy networks for restore_client_ip.
+
+    The list files are what Angie reads. Generation can run before those files
+    are written, so a named list that is still only in the database is used too.
+    """
+    import ipaddress
+
+    from app.models.security import NetworkList
+    from app.services.angie import _trusted_networks
+
+    networks, _comments = _trusted_networks(db)
+    if not networks:
+        raw = _get_setting(db, "restore_client_ip_trusted_network_list")
+        for name in [n.strip() for n in str(raw or "").split(",") if n.strip()]:
+            row = db.query(NetworkList).filter(NetworkList.name == name).first()
+            if row is None:
+                continue
+            networks.extend(entry.value for entry in row.entries if entry.value)
+    safe: list[str] = []
+    for value in networks:
+        try:
+            safe.append(str(ipaddress.ip_network(value, strict=False)))
+        except ValueError:
+            logger.warning("ignoring trusted proxy network %r", value)
+    return list(dict.fromkeys(safe))
+
+
+def _restore_client_ip_line(backend: Backend, db: Session) -> str:
+    header = _safe_token(backend.client_ip_header or "X-Forwarded-For")
+    condition = f"{{ hdr({header}) -m found }}"
+    networks = _restore_networks(db)
+    if networks:
+        condition += " { src " + " ".join(networks) + " }"
+    return f"    http-request set-src hdr_ip({header}) if {condition}"
 
 
 def generate_fcgi_app(app: FcgiApp) -> str:
@@ -756,8 +819,7 @@ def generate_frontend(listener: Listener, db: Session) -> str:
     )
     default = db.get(Backend, listener.default_backend_id) if listener.default_backend_id else None
     if default and default.restore_client_ip:
-        header = _safe_token(default.client_ip_header or "X-Forwarded-For")
-        lines.append(f"    http-request set-src hdr_ip({header}) if {{ hdr({header}) -m found }}")
+        lines.append(_restore_client_ip_line(default, db))
     # log-format cannot read request headers directly; capture Host first.
     lines.append("    http-request set-var(txn.host) req.hdr(host)")
     lines.append("    http-request set-var(txn.backend_id) str(" + (str(default.id) if default else "0") + ")")

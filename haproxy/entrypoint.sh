@@ -7,6 +7,43 @@ if [ ! -f /app/data/haproxy.cfg ]; then
     cp /usr/local/etc/haproxy/haproxy.cfg.bootstrap /app/data/haproxy.cfg
 fi
 
+# The bootstrap stats listener follows the same bind and credentials as Angie.
+# An applied config is left alone: the control plane writes those directives.
+apply_bootstrap_stats() {
+    cfg=/app/data/haproxy.cfg
+    grep -q "no configuration applied yet" "$cfg" || return 0
+    listen=$(printf '%s' "${ANGIE_STATS_LISTEN:-8404}" | tr -cd 'A-Za-z0-9_.:[]-')
+    [ -n "$listen" ] || listen=8404
+    case "$listen" in
+        *:*) bind="$listen" ;;
+        *) bind="*:$listen" ;;
+    esac
+    user=${ANGIE_STATS_USER:-}
+    pass=${ANGIE_STATS_PASS:-}
+    auth=""
+    case "$user$pass" in
+        *[!A-Za-z0-9._:@%+=,-]*) user=""; pass="" ;;
+    esac
+    if [ -n "$user" ] && [ -n "$pass" ]; then
+        auth="    stats auth ${user}:${pass}"
+    fi
+    tmp=$(mktemp)
+    awk -v bind="$bind" -v auth="$auth" '
+        $1 == "frontend" && $2 == "stats" { in_stats=1 }
+        in_stats && $1 == "bind" { print "    bind " bind; next }
+        in_stats && $1 == "stats" && $2 == "auth" { next }
+        in_stats && $1 == "stats" && $2 == "uri" {
+            print
+            if (auth != "") print auth
+            next
+        }
+        in_stats && $1 == "frontend" && $2 != "stats" { in_stats=0 }
+        { print }
+    ' "$cfg" > "$tmp"
+    mv "$tmp" "$cfg"
+}
+apply_bootstrap_stats
+
 if ! haproxy -c -f /app/data/haproxy.cfg; then
     echo "haproxy: /app/data/haproxy.cfg is invalid, backing up and using the bootstrap config" >&2
     mv /app/data/haproxy.cfg "/app/data/haproxy.cfg.broken.$(date +%s)"

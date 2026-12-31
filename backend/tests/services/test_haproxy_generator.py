@@ -353,6 +353,44 @@ def test_colliding_certificate_names_write_separate_files(db, tmp_path, monkeypa
     assert f"crt {second_pem}" in cfg
 
 
+def test_restore_client_ip_honors_trusted_networks(db):
+    from app.models.security import NetworkList, NetworkListEntry
+
+    backend, _listener = _http_stack(db)
+    backend.restore_client_ip = True
+    backend.client_ip_header = "X-Forwarded-For"
+    edges = NetworkList(name="cdn_edges")
+    db.add(edges)
+    db.flush()
+    db.add(NetworkListEntry(list_id=edges.id, value="173.245.48.0/20"))
+    db.commit()
+    set_setting(db, "restore_client_ip_trusted_network_list", "cdn_edges")
+
+    cfg = haproxy.generate_config(db)
+    assert "http-request set-src hdr_ip(X-Forwarded-For) if { hdr(X-Forwarded-For) -m found } { src 173.245.48.0/20 }" in cfg
+
+
+def test_restore_client_ip_stays_ungated_without_a_trusted_list(db):
+    backend, _listener = _http_stack(db)
+    backend.restore_client_ip = True
+    db.commit()
+
+    cfg = haproxy.generate_config(db)
+    assert "http-request set-src hdr_ip(X-Forwarded-For) if { hdr(X-Forwarded-For) -m found }" in cfg
+    assert "{ src " not in cfg.split("frontend edge", 1)[1]
+
+
+def test_stats_frontend_honors_listen_and_credentials(monkeypatch):
+    monkeypatch.setattr(haproxy.settings, "ANGIE_STATS_LISTEN", "127.0.0.1:8404")
+    monkeypatch.setattr(haproxy.settings, "ANGIE_STATS_USER", "monitor")
+    monkeypatch.setattr(haproxy.settings, "ANGIE_STATS_PASS", "s3cret")
+    cfg = haproxy.generate_stats_frontend()
+    assert "bind 127.0.0.1:8404" in cfg
+    assert "stats auth monitor:s3cret" in cfg
+    assert "path /healthz" in cfg
+    assert "bind *:8404" not in cfg
+
+
 def test_disabled_listener_does_not_block_certificate_refresh(db, tmp_path, monkeypatch):
     from app.models.models import Certificate
 
