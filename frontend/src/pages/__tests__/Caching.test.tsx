@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   listRules: vi.fn(), createRule: vi.fn(), updateRule: vi.fn(), removeRule: vi.fn(), reorderRules: vi.fn(),
 }))
 const notifyConfigChanged = vi.hoisted(() => vi.fn())
+const engine = vi.hoisted(() => ({ name: 'angie' }))
 
 vi.mock('../../services/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/api')>()),
@@ -26,6 +27,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
   },
 }))
 vi.mock('../../lib/configStatus', () => ({ notifyConfigChanged }))
+vi.mock('../../hooks/useProxyEngine', () => ({ useProxyEngine: () => engine.name }))
 
 const config = (backend_id: number, backend_name: string, change = {}) => ({
   id: backend_id * 10, backend_id, backend_name,
@@ -55,6 +57,7 @@ const tile = (label: string) => screen.getAllByText(label).find((e) => e.tagName
 
 beforeEach(() => {
   vi.clearAllMocks()
+  engine.name = 'angie'
   api.listConfigs.mockResolvedValue({ data: [SHOP, BLOG] })
   api.metrics.mockResolvedValue(answer(80))
   api.updateConfig.mockResolvedValue({ data: SHOP })
@@ -161,6 +164,33 @@ describe('Cache settings', () => {
     })
     await waitFor(() => expect(notifyConfigChanged).toHaveBeenCalled())
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('says what HAProxy cannot do', async () => {
+    engine.name = 'haproxy'
+    api.listConfigs.mockResolvedValue({ data: [SHOP, config(3, 'api', { haproxy_enabled: false, disk_cache_enabled: true })] })
+    const numbers = answer(80)
+    Object.assign(numbers.data.backends[0], { disk_used: 0, disk_size: 0 })
+    api.metrics.mockResolvedValue(numbers)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    show()
+    const shop = await row('shop HAProxy has no disk cache, only the memory cache is used')
+    expect(within(shop).getAllByText('Memory')).not.toHaveLength(0)
+    expect(within(shop).queryByText('Disk')).not.toBeInTheDocument()
+    expect(screen.queryByText('Disk in use')).not.toBeInTheDocument()
+    expect(screen.getByText(/Nothing is cached: HAProxy has no disk cache/)).toBeInTheDocument()
+
+    // Its only purge empties all caches.
+    await userEvent.click(within(shop).getByRole('button', { name: 'Clear cache' }))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('those of all other backends'))
+    confirm.mockRestore()
+
+    await userEvent.click(within(shop).getByRole('button', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/HAProxy caches in memory only/)).toBeInTheDocument()
+    expect(within(dialog).queryByLabelText('Disk Cache')).not.toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(api.updateConfig).toHaveBeenLastCalledWith(1, expect.objectContaining({ disk_cache_enabled: false, haproxy_max_age: 300 }))
   })
 
   it('turns the disk cache of a backend on and off', async () => {

@@ -14,6 +14,7 @@ Keepalived (VIP failover) is unchanged; zone/stick-table replication moved to
 the policy-agent's shared Valkey state, so there is no `peers` section to emit.
 """
 
+import logging
 import re
 from typing import Any
 
@@ -21,6 +22,7 @@ import httpx
 
 from ..core.config import get_settings
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 
@@ -83,6 +85,20 @@ def get_stats(
             return data.get("data", data) if isinstance(data, dict) else data
     except Exception:
         return []
+
+
+def get_runtime_texts() -> dict[str, str]:
+    """What HAProxy's runtime socket on a remote node says, by the command."""
+    if not _enabled():
+        return {}
+    try:
+        with _client(None, None, None) as c:
+            r = c.get("/runtime")
+            r.raise_for_status()
+            return r.json()["texts"]
+    except Exception as e:
+        logger.warning("HAProxy's statistics are not available: %s", e)
+        return {}
 
 
 def _refusal(e: httpx.HTTPStatusError, what: str) -> dict[str, Any]:

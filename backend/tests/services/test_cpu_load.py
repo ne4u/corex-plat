@@ -2,7 +2,7 @@
 
 import pytest
 from app.core import valkey_client
-from app.services import cpu_load, stats
+from app.services import cpu_load, haproxy_stats, stats
 
 
 @pytest.fixture(autouse=True)
@@ -158,9 +158,10 @@ def test_process_info_stores_cpu_load_from_sample(monkeypatch):
 
 def test_haproxy_process_info_stores_the_environment_cpu_sample(monkeypatch):
     monkeypatch.setattr("app.services.proxy_engine.is_haproxy", lambda: True)
+    monkeypatch.setattr(haproxy_stats, "rows", list)
     monkeypatch.setattr(
-        stats,
-        "_haproxy_info",
+        haproxy_stats,
+        "info",
         lambda: {"Pid": "9", "Version": "3.5.2", "CurrConns": "4", "Maxconn": "100", "Idle_pct": "10"},
     )
     samples = iter(
@@ -186,7 +187,7 @@ def test_haproxy_process_info_stores_the_environment_cpu_sample(monkeypatch):
 
 def test_haproxy_cpu_load_is_sampled_when_show_info_is_empty(monkeypatch):
     monkeypatch.setattr("app.services.proxy_engine.is_haproxy", lambda: True)
-    monkeypatch.setattr(stats, "_haproxy_info", lambda: {})
+    monkeypatch.setattr(haproxy_stats, "info", lambda: {})
     monkeypatch.setattr(
         stats,
         "sample_environment_cpu",

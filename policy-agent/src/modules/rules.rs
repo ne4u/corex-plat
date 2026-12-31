@@ -1584,7 +1584,7 @@ fn chrono_free_hour() -> i64 {
 }
 
 /// Read a var out of the NOTIFY `vars` KVL.
-fn var_of<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
+pub(crate) fn var_of<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
     if let Some(Value::Kvl(pairs)) = req.fields.get("vars") {
         for (k, v) in pairs {
             if k.as_str() == name {

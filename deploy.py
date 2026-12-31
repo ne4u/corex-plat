@@ -73,33 +73,40 @@ SSH_OPTS = [
 # authenticated gateway bundles require MCP_SECRETS_KEY. Generate any missing
 # values on the remote before docker reads the file so blank .env.example
 # copies neither block deploy nor silently disable self-registration.
-_ENSURE_MCP_TOKENS_CMD = (
-    "python3 - <<'PY'\n"
-    "import re, secrets\n"
-    "from pathlib import Path\n"
-    "path = Path('.env')\n"
-    "text = path.read_text() if path.exists() else ''\n"
-    "changed = False\n"
-    "for key in ('COREX_MCP_TOKEN', 'MCP_SERVICE_TOKEN', 'MCP_SECRETS_KEY', 'MCP_ADMIN_TOKEN'):\n"
-    "    m = re.search(rf'^{re.escape(key)}=(.*)$', text, re.M)\n"
-    "    if m and m.group(1).strip():\n"
-    "        continue\n"
-    "    value = secrets.token_urlsafe(32)\n"
-    "    line = f'{key}={value}'\n"
-    "    if m:\n"
-    "        text = re.sub(rf'^{re.escape(key)}=.*$', line, text, count=1, flags=re.M)\n"
-    "    else:\n"
-    "        if text and not text.endswith('\\n'):\n"
-    "            text += '\\n'\n"
-    "        text += line + '\\n'\n"
-    "    changed = True\n"
-    "if changed or not path.exists():\n"
-    "    path.write_text(text)\n"
-    "    print('Generated missing MCP secrets in .env')\n"
-    "else:\n"
-    "    print('MCP secrets already present in .env')\n"
-    "PY"
-)
+_MCP_SECRETS = ("COREX_MCP_TOKEN", "MCP_SERVICE_TOKEN", "MCP_SECRETS_KEY", "MCP_ADMIN_TOKEN")
+
+
+def _ensure_secrets_cmd(*keys: str) -> str:
+    return (
+        "python3 - <<'PY'\n"
+        "import re, secrets\n"
+        "from pathlib import Path\n"
+        "path = Path('.env')\n"
+        "text = path.read_text() if path.exists() else ''\n"
+        "changed = False\n"
+        f"for key in {keys!r}:\n"
+        "    m = re.search(rf'^{re.escape(key)}=(.*)$', text, re.M)\n"
+        "    if m and m.group(1).strip():\n"
+        "        continue\n"
+        "    value = secrets.token_urlsafe(32)\n"
+        "    line = f'{key}={value}'\n"
+        "    if m:\n"
+        "        text = re.sub(rf'^{re.escape(key)}=.*$', line, text, count=1, flags=re.M)\n"
+        "    else:\n"
+        "        if text and not text.endswith('\\n'):\n"
+        "            text += '\\n'\n"
+        "        text += line + '\\n'\n"
+        "    changed = True\n"
+        "if changed or not path.exists():\n"
+        "    path.write_text(text)\n"
+        "    print('Generated missing secrets in .env')\n"
+        "else:\n"
+        "    print('Secrets already present in .env')\n"
+        "PY"
+    )
+
+
+_ENSURE_MCP_TOKENS_CMD = _ensure_secrets_cmd(*_MCP_SECRETS)
 
 
 RSYNC_EXCLUDES = [
@@ -295,7 +302,7 @@ SWARM_OPTIONAL_IMAGE_NAMES = {
 }
 
 # Files that trigger a full redeploy in Swarm mode.
-SWARM_FULL_REDEPLOY_PATHS = {"docker-swarm.yml"}
+SWARM_FULL_REDEPLOY_PATHS = {"docker-swarm.yml", "docker-swarm.haproxy.yml"}
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +445,10 @@ def _build_and_start(
     `up` call (compose would otherwise try to rebuild the missing image
     itself and fail again).
 
+    Starting the whole project also removes the containers of services that it
+    no longer has. A proxy container from before the service was renamed to
+    `dataplane` would otherwise keep ports 80 and 443.
+
     Returns (rc, failed). A non-empty `failed` set means a partial deploy —
     callers must NOT upload the manifest so the next run retries them.
     """
@@ -470,7 +481,7 @@ def _build_and_start(
                 up_args = " ".join(s for s in all_svcs if s not in failed)
                 rc = _remote_docker(
                     host, user, ssh_pass, sudo_prefix, remote_path,
-                    _compose_cmd(ha_enabled, f"up -d {up_args}"),
+                    _compose_cmd(ha_enabled, f"up -d --remove-orphans {up_args}"),
                 )
             elif built:
                 # Couldn't enumerate services — at least start what built.
@@ -483,7 +494,7 @@ def _build_and_start(
         else:
             rc = _remote_docker(
                 host, user, ssh_pass, sudo_prefix, remote_path,
-                _compose_cmd(ha_enabled, "up -d"),
+                _compose_cmd(ha_enabled, "up -d --remove-orphans"),
             )
     elif built:
         rc = _remote_docker(
@@ -584,6 +595,17 @@ def _detect_ha_enabled(
 _COMPOSE_PROXY_ENGINE = "angie"
 
 
+def _without_other_proxy(targets: set[str]) -> set[str]:
+    """Build targets without the proxy that this installation does not run."""
+    return targets - ({"angie", "haproxy"} - {_COMPOSE_PROXY_ENGINE})
+
+
+def _compose_services(targets: set[str]) -> set[str]:
+    """Names of the build targets in the compose files, where the installed
+    proxy is always called `dataplane`."""
+    return {"dataplane" if t == _COMPOSE_PROXY_ENGINE else t for t in _without_other_proxy(targets)}
+
+
 def _compose_cmd(ha_enabled: bool, *args: str) -> str:
     """Build a docker compose command, including the HA and HAProxy overrides."""
     files = ["-f", "docker-compose.yml"]
@@ -621,6 +643,7 @@ def _detect_ha_state_change(
 # the corresponding HA service should also be rebuilt.
 _HA_COUNTERPARTS: dict[str, list[str]] = {
     "angie": ["angie2"],
+    "haproxy": ["angie2"],  # the same service, with the other image
     "policy-agent": ["policy-agent2"],
 }
 
@@ -780,9 +803,9 @@ def _print_deploy_plan(
     print("\n  Commands:")
     if full_redeploy:
         print("    docker compose build")
-        print("    docker compose up -d")
+        print("    docker compose up -d --remove-orphans")
     elif not services_to_rebuild and not services_to_restart:
-        print("    docker compose up -d")
+        print("    docker compose up -d --remove-orphans")
     else:
         if services_to_rebuild:
             build_targets = " ".join(sorted(services_to_rebuild))
@@ -1077,6 +1100,11 @@ def _deploy_docker(args: argparse.Namespace) -> int:
             services_to_rebuild |= ha_additions
             print(f"\n  HA counterparts added to rebuild: {', '.join(sorted(ha_additions))}")
 
+    # From here on by their names in the compose files.
+    global _COMPOSE_PROXY_ENGINE
+    _COMPOSE_PROXY_ENGINE = _remote_proxy_engine(host, user, ssh_password, remote_path) or args.proxy
+    services_to_rebuild = _compose_services(services_to_rebuild)
+
     # Print deploy plan
     _print_deploy_plan(
         services_to_rebuild, services_to_restart, full_redeploy, all_changes, args.force_rebuild
@@ -1147,14 +1175,14 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         print("\nFull redeploy — building and starting all services...")
         rc, failed_builds = _build_and_start(
             host, user, ssh_password, sudo_prefix, remote_path, ha_enabled,
-            set(BUILDABLE_SERVICES), include_other_services=True,
+            _compose_services(BUILDABLE_SERVICES), include_other_services=True,
         )
     elif not services_to_rebuild and not services_to_restart:
         # No changes — ensure all containers are running (no build)
         print("\nNo changes — ensuring all services are running...")
         rc = _remote_docker(
             host, user, ssh_password, sudo_prefix, remote_path,
-            _compose_cmd(ha_enabled, "up -d"),
+            _compose_cmd(ha_enabled, "up -d --remove-orphans"),
         )
     elif services_to_rebuild:
         # Rebuild changed services (with layer cache, no --no-cache)
@@ -1263,11 +1291,26 @@ def _stack_cmd(stack_name: str, *args: str) -> str:
     return f"docker stack deploy {files} {stack_name} " + " ".join(args)
 
 
-def _record_remote_proxy_engine(
-    host: str, user: str, ssh_password: str, sudo_prefix: str, remote_path: str, wanted: str, explicit: bool
-) -> str:
-    """Keep the engine already on the host. A new deploy writes `--proxy`."""
-    global _COMPOSE_PROXY_ENGINE
+def _proxy_stack_env() -> list[str]:
+    """What docker-swarm.yml needs to run HAProxy as its proxy service."""
+    if _COMPOSE_PROXY_ENGINE != "haproxy":
+        return []
+    return ["SWARM_PROXY_DATA=haproxy", "SWARM_ANGIE_IMAGE=${SWARM_HAPROXY_IMAGE:-corex-plat-haproxy:latest}"]
+
+
+def _remove_old_proxy_cmd(stack_name: str) -> str:
+    """Remove the proxy service from before it was renamed to `dataplane`.
+
+    `docker stack deploy` keeps services that the stack file no longer has, and
+    this one would keep ports 80 and 443. Not `--prune`: that also removes what
+    was added with another file, such as docker-swarm.xdp.yml.
+    """
+    old = shlex.quote(f"{stack_name}_angie")
+    return f"{{ ! docker service inspect {old} >/dev/null 2>&1 || docker service rm {old}; }}"
+
+
+def _remote_proxy_engine(host: str, user: str, ssh_password: str, remote_path: str) -> str:
+    """The proxy in the .env of the host, or "" if it names none."""
     rc, out = _ssh_capture(
         host, user,
         f"cd {shlex.quote(remote_path)} && "
@@ -1275,8 +1318,17 @@ def _record_remote_proxy_engine(
         f'echo "${{COREX_PROXY_ENGINE:-}}"',
         ssh_password,
     )
-    current = (out.strip().splitlines()[-1] if rc == 0 and out.strip() else "") or ""
-    if current in ("angie", "haproxy"):
+    current = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
+    return current if current in ("angie", "haproxy") else ""
+
+
+def _record_remote_proxy_engine(
+    host: str, user: str, ssh_password: str, sudo_prefix: str, remote_path: str, wanted: str, explicit: bool
+) -> str:
+    """Keep the engine already on the host. A new deploy writes `--proxy`."""
+    global _COMPOSE_PROXY_ENGINE
+    current = _remote_proxy_engine(host, user, ssh_password, remote_path)
+    if current:
         if explicit and wanted != current:
             print(
                 f"Error: this deploy already runs {current}; changing the proxy is a new install.",
@@ -1469,10 +1521,12 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         ssh_password,
     )
 
-    print("Ensuring MCP tokens are set (required by stack deploy)...")
+    # Swarm publishes the node receiver. Who can log in to it can replace the
+    # configuration of the proxy.
+    print("Ensuring MCP tokens and the node API password are set...")
     _remote_docker(
         host, user, ssh_password, sudo_prefix, remote_path,
-        _ENSURE_MCP_TOKENS_CMD,
+        _ensure_secrets_cmd(*_MCP_SECRETS, "REMOTE_NODE_API_PASSWORD"),
     )
 
     # ------------------------------------------------------------------
@@ -1483,7 +1537,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
 
     if services_to_rebuild or full_redeploy:
         print(f"\nBuilding images on remote (tag: {image_tag})...")
-        for service in sorted(services_to_rebuild if services_to_rebuild else BUILDABLE_SERVICES):
+        for service in sorted(_without_other_proxy(services_to_rebuild or BUILDABLE_SERVICES)):
             image_name = SWARM_IMAGE_NAMES.get(service, f"corex-{service}")
             full_name = f"{image_name}:{image_tag}"
             if registry:
@@ -1545,10 +1599,13 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         stack_env_parts.append("VALKEY_SENTINEL_ENABLED=false")
         stack_env_parts.append("CAP_VALKEY_SENTINELS=")
 
+    stack_env_parts += _proxy_stack_env()
+
     stack_env_prefix = " ".join(stack_env_parts) + " "
 
     deploy_cmd = (
         f"cd {shlex.quote(remote_path)} && "
+        f"{_remove_old_proxy_cmd(stack_name)} && "
         f"set -a && . ./.env && set +a && "
         f"{stack_env_prefix}"
         f"{_stack_cmd(stack_name)}"

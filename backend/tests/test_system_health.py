@@ -248,3 +248,16 @@ def test_system_health_includes_database(client):
     assert db["error"] is None
     assert db["dialect"]
     assert db["latency_ms"] >= 0
+
+
+@pytest.mark.parametrize("output, version", [(None, None), ("", None), ("HAProxy 3.5.2\nmore", "HAProxy 3.5.2")])
+def test_system_health_without_a_proxy_version(client, monkeypatch, output, version):
+    """On Swarm the api cannot ask the proxy for it."""
+    import app.api.v1.system as system_mod
+
+    runtime = system_mod.get_runtime()
+    monkeypatch.setattr(type(runtime), "dataplane_version", lambda self: output)
+    monkeypatch.setattr(system_mod, "_angie_reachable", lambda: (True, None))
+    resp = client.get("/api/v1/system/health")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["proxy_version"] == version

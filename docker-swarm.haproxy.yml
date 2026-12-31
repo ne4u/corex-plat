@@ -1,9 +1,17 @@
 # HAProxy Swarm data plane. Used only when COREX_PROXY_ENGINE=haproxy.
+#
+# The `dataplane` service is not here on purpose. Docker merges the ports of a
+# service by their number alone, so 443/udp would replace 443/tcp and HTTPS
+# would be gone. docker-swarm.yml takes what differs from two variables, which
+# the installer sets. For a deployment by hand:
+#
+#   SWARM_PROXY_DATA=haproxy SWARM_ANGIE_IMAGE=corex-plat-haproxy:latest \
+#     docker stack deploy -c docker-swarm.yml -c docker-swarm.haproxy.yml corex
 
 services:
   api:
     volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data
+      - ${DATA_DIR:-./data}/${SWARM_PROXY_DATA:?set SWARM_PROXY_DATA=haproxy and SWARM_ANGIE_IMAGE to the HAProxy image}:/app/data
     environment:
       - COREX_PROXY_ENGINE=haproxy
       - HAPROXY_CONFIG_PATH=/app/data/haproxy.cfg
@@ -13,12 +21,6 @@ services:
       - ANGIE_CONTAINER_NAME=dataplane
       - ANGIE_CONFIG_PATH=/app/data/haproxy.cfg
 
-  dataplane:
-    image: ${SWARM_HAPROXY_IMAGE:-corex-plat-haproxy:latest}
-    volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data
-      - ${DATA_DIR:-./data}/certs:/app/certs
-
   policy-agent:
     volumes:
       - ${DATA_DIR:-./data}/haproxy:/app/data
@@ -26,3 +28,7 @@ services:
   vector:
     volumes:
       - ${DATA_DIR:-./data}/haproxy:/app/data:ro
+
+  mcp-gateway-rs:
+    volumes:
+      - ${DATA_DIR:-./data}/haproxy:/app/data

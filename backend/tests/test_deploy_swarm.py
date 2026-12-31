@@ -284,6 +284,29 @@ def test_swarm_dataplane_keeps_the_angie_task_name():
     assert environment["REMOTE_NODE_API_URL"] == "${REMOTE_NODE_API_URL:-http://tasks.angie:9100}"
 
 
+def test_swarm_with_haproxy_keeps_all_ports(monkeypatch):
+    """Docker merges the ports of a service by number: with the service in both
+    files, 443/udp replaced 443/tcp."""
+    haproxy = yaml.safe_load((REPO_ROOT / "docker-swarm.haproxy.yml").read_text())["services"]
+    services = _swarm_services()
+    assert "dataplane" not in haproxy
+    assert {"443:443", "443:443/udp"} <= set(services["dataplane"]["ports"])
+    # So the folder and the image come from variables, and the second file
+    # does not deploy without the first of them.
+    assert "${DATA_DIR:-./data}/${SWARM_PROXY_DATA:-angie}:/app/data" in services["dataplane"]["volumes"]
+    assert "${SWARM_PROXY_DATA:?" in haproxy["api"]["volumes"][0]
+    assert 'stack_env+=("SWARM_PROXY_DATA=haproxy")' in (REPO_ROOT / "install.sh").read_text()
+    monkeypatch.setattr(deploy, "_COMPOSE_PROXY_ENGINE", "haproxy")
+    assert deploy._proxy_stack_env() == [
+        "SWARM_PROXY_DATA=haproxy", "SWARM_ANGIE_IMAGE=${SWARM_HAPROXY_IMAGE:-corex-plat-haproxy:latest}"]
+    monkeypatch.setattr(deploy, "_COMPOSE_PROXY_ENGINE", "angie")
+    assert deploy._proxy_stack_env() == []
+    # Every other service that shares the folder of the proxy.
+    folder = "${DATA_DIR:-./data}/angie:/app/data"
+    shared = {n for n, s in services.items() if any(str(v).startswith(folder) for v in s.get("volumes", []))}
+    assert shared == set(haproxy)
+
+
 def test_swarm_angie_asks_the_agent_over_tcp():
     """.env has the unix socket of the other installations, and must not win."""
     assert "POLICY_AGENT_SOCKET=tcp:policy-agent:9000" in _swarm_services()["api"]["environment"]
@@ -297,3 +320,21 @@ def test_every_swarm_valkey_announces_its_service_name():
     assert "--replica-announce-ip valkey\n" in primary
     assert "--replica-announce-ip valkey-replica\n" in replica
     assert "VALKEY_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-0}" in replica
+
+
+@pytest.mark.parametrize("exists, calls", [
+    (True, ["service inspect corex_angie", "service rm corex_angie"]),
+    (False, ["service inspect corex_angie"]),
+])
+def test_swarm_removes_the_proxy_service_with_its_old_name(tmp_path, exists, calls):
+    """`stack deploy` keeps it otherwise, and with it ports 80 and 443."""
+    import subprocess
+
+    log, docker = tmp_path / "log", tmp_path / "docker"
+    docker.write_text(f'#!/bin/sh\necho "$@" >>{log}\n[ "$2" != inspect ] || exit {0 if exists else 1}\n')
+    docker.chmod(0o755)
+    command = f"{deploy._remove_old_proxy_cmd('corex')} && echo deployed"
+    done = subprocess.run(["sh", "-c", command], env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, text=True)
+    assert done.stdout.splitlines()[-1] == "deployed"
+    assert log.read_text().splitlines() == calls
+    assert "_remove_old_proxy_cmd(stack_name)" in inspect.getsource(deploy._deploy_swarm)

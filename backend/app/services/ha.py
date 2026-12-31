@@ -530,8 +530,9 @@ def get_ha_health(db: Session | None = None) -> dict[str, Any]:
     try:
         stats = dataplane.get_stats()
         for row in stats:
-            backend = row.get("backend_name", "") or row.get("backend", "")
-            if backend == "policy-agent":
+            backend = row.get("backend_name", "") or row.get("backend", "") or row.get("pxname", "")
+            # The second is the name in HAProxy's config.
+            if backend in ("policy-agent", "cx:policy") and row.get("svname") != "BACKEND":
                 agent_health.append(
                     {
                         "name": row.get("server_name", "") or row.get("svname", ""),

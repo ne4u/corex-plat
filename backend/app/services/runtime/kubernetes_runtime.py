@@ -423,6 +423,7 @@ class KubernetesRuntime(RuntimeBackend):
             return ok, "" if ok else "policy-agent restart failed"
 
         in_pod = {
+            "dataplane": self._angie_container,
             "angie": self._angie_container,
             "mcp-gateway-rs": "mcp-gateway-rs",
             "mcp-server": "mcp-server",

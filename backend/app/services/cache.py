@@ -9,6 +9,8 @@ Per-backend purges target ``/_purge/cache_<backend>`` (whole-zone wildcard);
 the global purge clears every zone. Until the caching config is emitted, the
 PURGE requests 404 and the callers degrade to "clear failed" messages —
 the same contract ``varnish.purge_*`` had when Varnish was unreachable.
+
+HAProxy keeps its caches in the memory of its process, and a reload empties them.
 """
 
 import logging
@@ -27,19 +29,15 @@ settings = get_settings()
 _PURGE_TIMEOUT = 10
 
 
-def _purge_haproxy_cache(backend_name: str) -> bool:
-    from .angie import _safe_name
-    from .runtime import get_runtime
+def _purge_haproxy() -> bool:
+    """Empty the caches of all backends. HAProxy has no command for that, but
+    each reload starts a new process with new caches. Visitors do not notice."""
+    from .haproxy import reload_haproxy
 
-    cache_name = f"cache_{_safe_name(backend_name)}"
-    code, output = get_runtime().dataplane_exec(
-        ["sh", "-c", f"echo 'clear cache {cache_name}' | socat stdio {settings.HAPROXY_SOCKET_PATH}"],
-        timeout=8,
-    )
-    if code != 0:
-        logger.warning("HAProxy cache clear failed: %s", output)
-        return False
-    return True
+    result = reload_haproxy()
+    if result["status"] != "ok":
+        logger.warning("HAProxy cache clear failed: %s", result.get("message"))
+    return result["status"] == "ok"
 
 
 def _purge_zone(cache_id: str) -> bool:
@@ -94,11 +92,14 @@ def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
     if backend.protocol != "tcp" and (cc.disk_cache_enabled or cc.haproxy_enabled):
         from .proxy_engine import is_haproxy
 
-        purged = _purge_haproxy_cache(backend.name) if is_haproxy() else _purge_zone(_zone_for_backend(backend))
+        haproxy = is_haproxy()
+        purged = _purge_haproxy() if haproxy else _purge_zone(_zone_for_backend(backend))
         if purged:
-            disk_cleared = cc.disk_cache_enabled
+            disk_cleared = cc.disk_cache_enabled and not haproxy
             memory_cleared = cc.haproxy_enabled
             messages.append(f"Cache cleared for backend '{backend.name}'")
+            if haproxy:
+                messages.append("HAProxy can only empty all caches at once, so those of other backends are empty now, too")
         else:
             messages.append(f"Cache clear failed for backend '{backend.name}'")
             failed.append(backend.name)
@@ -135,16 +136,18 @@ def clear_all_caches(db: Session) -> dict[str, Any]:
         backends = {
             b.id: b for b in db.query(Backend).filter(Backend.id.in_(backend_ids)).all() if b.protocol != "tcp"
         }
+        from .proxy_engine import is_haproxy
+
+        haproxy = is_haproxy()
+        all_purged = haproxy and bool(backends) and _purge_haproxy()
         for cc in configs:
             backend = backends.get(cc.backend_id)
             if not backend:
                 continue
-            from .proxy_engine import is_haproxy
-
-            purged = _purge_haproxy_cache(backend.name) if is_haproxy() else _purge_zone(_zone_for_backend(backend))
+            purged = all_purged if haproxy else _purge_zone(_zone_for_backend(backend))
             if purged:
                 memory_cleared = memory_cleared or cc.haproxy_enabled
-                disk_cleared = disk_cleared or cc.disk_cache_enabled
+                disk_cleared = disk_cleared or (cc.disk_cache_enabled and not haproxy)
             else:
                 failures.append(backend.name)
         cleared = len(backends) - len(failures)

@@ -137,10 +137,19 @@ describe('LiveStatus', () => {
     await waitFor(() => expect(h.getLiveStats.mock.calls.length).toBe(calls + 1))
   })
 
-  it('shows a clear message when the Angie status API is unreachable', async () => {
+  it('leaves out what HAProxy does not have', async () => {
+    const live = await h.getLiveStats()
+    h.getLiveStats.mockResolvedValue({ data: { ...live.data, engine: 'haproxy', angie: { ...live.data.angie, generation: null } } })
+    render(<LiveStatus />)
+    expect(await screen.findByText('HAProxy counts from here on')).toBeInTheDocument()
+    expect(screen.queryByText('Config generation')).not.toBeInTheDocument()
+    expect(screen.queryByText('Shared zones')).not.toBeInTheDocument()
+  })
+
+  it('shows a clear message when the proxy does not answer', async () => {
     h.getLiveStats.mockResolvedValue({ data: { available: false } })
     render(<LiveStatus />)
-    expect(await screen.findByText(/status API is not reachable/)).toBeInTheDocument()
+    expect(await screen.findByText(/The proxy does not answer/)).toBeInTheDocument()
   })
 
   it('shows an error when the request fails', async () => {

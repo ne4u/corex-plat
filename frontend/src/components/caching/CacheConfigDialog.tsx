@@ -1,5 +1,6 @@
 import { FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useProxyEngine } from '../../hooks/useProxyEngine'
 import { cache, getErrorDetail } from '../../services/api'
 import { CacheConfig, diskLimit } from '../../lib/caching'
 import { DurationInput, Field } from '../businessLogic/fields'
@@ -38,7 +39,10 @@ export default function CacheConfigDialog({ config, backends, onClose, onSaved }
   const id = useId()
   const [backendId, setBackendId] = useState(config?.backend_id ?? backends[0]?.id ?? 0)
   const [memory, setMemory] = useState(config?.haproxy_enabled ?? true)
-  const [disk, setDisk] = useState(config?.disk_cache_enabled ?? false)
+  // HAProxy has no disk cache. The switch can still be on, from Angie.
+  const memoryOnly = useProxyEngine() === 'haproxy'
+  const [onDisk, setDisk] = useState(config?.disk_cache_enabled ?? false)
+  const disk = onDisk && !memoryOnly
   const [memoryMb, setMemoryMb] = useState(config?.haproxy_total_max_size ?? 100)
   const [memorySeconds, setMemorySeconds] = useState(config?.haproxy_max_age ?? 300)
   const [diskSeconds, setDiskSeconds] = useState(config?.disk_cache_ttl ?? 3600)
@@ -85,9 +89,11 @@ export default function CacheConfigDialog({ config, backends, onClose, onSaved }
         <fieldset className="space-y-3">
           <legend className="label">{t('pages:caching.modal.storeIn')}</legend>
           <Check label={t('pages:caching.modal.memory.title')} help={t('pages:caching.modal.memory.help')} checked={memory} onChange={setMemory} />
-          <Check label={t('pages:caching.modal.disk.title')} help={t('pages:caching.modal.disk.help')} checked={disk} onChange={setDisk} />
+          {memoryOnly
+            ? <p className="text-xs text-muted-foreground">{t('pages:caching.modal.memoryOnly')}</p>
+            : <Check label={t('pages:caching.modal.disk.title')} help={t('pages:caching.modal.disk.help')} checked={disk} onChange={setDisk} />}
           {memory && disk && <p className="text-xs text-muted-foreground">{t('pages:caching.modal.both')}</p>}
-          {!memory && !disk && <p className="text-xs text-amber-400">{t('pages:caching.modal.neither')}</p>}
+          {!memory && !disk && <p className="text-xs text-amber-400">{t(memoryOnly ? 'pages:caching.modal.memoryOff' : 'pages:caching.modal.neither')}</p>}
         </fieldset>
 
         {(memory || disk) && (

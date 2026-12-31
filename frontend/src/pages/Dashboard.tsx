@@ -26,7 +26,7 @@ import {
 // Platform services that can be restarted from the System Health panel,
 // mapped to their health-check state. Keys match backend service names.
 const RESTARTABLE_ROWS: { service: string; labelKey: string; isOk: (h: any) => boolean; visible?: (h: any) => boolean }[] = [
-  { service: 'angie', labelKey: 'pages:dashboard.healthChecks.angieApi', isOk: (h) => !!h.angie_api?.available },
+  { service: 'dataplane', labelKey: 'pages:dashboard.healthChecks.angieApi', isOk: (h) => !!h.angie_api?.available },
   { service: 'valkey', labelKey: 'pages:dashboard.healthChecks.valkeyRedis', isOk: (h) => !!h.valkey?.available },
   { service: 'vector', labelKey: 'pages:dashboard.healthChecks.vector', isOk: (h) => !!h.vector?.running },
   { service: 'policy-agent', labelKey: 'pages:dashboard.healthChecks.policyAgent', isOk: (h) => !!h.policy_agent?.available },
@@ -469,8 +469,8 @@ export default function Dashboard() {
                 ok={health.angie_api?.available}
                 okText={t('pages:dashboard.healthChecks.available')}
                 failText={t('pages:dashboard.healthChecks.notAvailable')}
-                onRestart={() => restartSvc('angie', t('pages:dashboard.healthChecks.angieApi'))}
-                restarting={restarting['angie']}
+                onRestart={() => restartSvc('dataplane', t('pages:dashboard.healthChecks.angieApi'))}
+                restarting={restarting['dataplane']}
                 restartLabel={t('pages:dashboard.healthChecks.restart')}
               />
               <HealthRow

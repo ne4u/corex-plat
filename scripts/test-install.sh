@@ -982,6 +982,11 @@ test_swarm_prebuilt_deploys_ghcr_refs() {
     if grep -q -E '^docker build' "$shim_log"; then
         fail "swarm built images locally even though prebuilt images were available"
     fi
+    # From before the proxy service was called dataplane. It has to go first, as
+    # it holds the ports.
+    [ "$(grep -n -m1 -x 'docker service rm corex_angie' "$shim_log" | cut -d: -f1)" -lt \
+        "$(grep -n -m1 '^docker stack deploy' "$shim_log" | cut -d: -f1)" ] \
+        || fail "swarm deploy did not remove the old proxy service first"
 }
 
 # Update a Swarm installation. Prints the number of replicas that `docker stack

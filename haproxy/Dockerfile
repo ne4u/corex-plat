@@ -51,7 +51,7 @@ RUN patch -p1 < /src/xngin/patches/0001-mux-record-what-a-client-sends-first.pat
     && patch -p1 < /src/xngin/patches/0002-mux-h1-use-large-buffers-for-messages-held-in-one.patch \
     && cp -R /src/xngin/addon xngin \
     && cp -R /src/recode/addon recode \
-    && make -j"$(nproc)" TARGET=linux-glibc USE_OPENSSL_AWSLC=1 USE_QUIC=1 USE_PCRE2=1 USE_ZLIB=1 \
+    && make -j"$(nproc)" TARGET=linux-glibc USE_OPENSSL_AWSLC=1 USE_QUIC=1 USE_PCRE2=1 USE_ZLIB=1 USE_PROMEX=1 \
         SSL_INC=/opt/awslc/include SSL_LIB=/opt/awslc/lib \
         EXTRA_MAKE="xngin recode" \
     && make install PREFIX=/usr/local \

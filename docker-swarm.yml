@@ -157,7 +157,8 @@ services:
       # machines in, set ANGIE_STATS_USER and ANGIE_STATS_PASS, and add:
       # - "8404:8404"
     volumes:
-      - ${DATA_DIR:-./data}/angie:/app/data
+      # `haproxy` with docker-swarm.haproxy.yml
+      - ${DATA_DIR:-./data}/${SWARM_PROXY_DATA:-angie}:/app/data
       - ${DATA_DIR:-./data}/certs:/app/certs
     environment:
       - ANGIE_STATS_USER=${ANGIE_STATS_USER:-}

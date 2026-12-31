@@ -214,6 +214,22 @@ class TestDockerRuntimeStoppedContainerRestart:
         mock_client.containers.list.assert_called_with(all=True)
         stopped_container.restart.assert_called_once_with(timeout=10)
 
+    @pytest.mark.parametrize("asked", ["angie", "haproxy", "dataplane"])
+    @pytest.mark.parametrize("installed", ["dataplane", "angie"])
+    def test_restart_service_finds_the_proxy_by_any_of_its_names(self, mock_docker_sdk, asked, installed):
+        """Its service was called `angie` before it became `dataplane`."""
+        _, mock_client, _ = mock_docker_sdk
+        other, proxy = MagicMock(labels={"com.docker.compose.service": "api"}), MagicMock()
+        proxy.name = f"corex-{installed}-1"
+        proxy.labels = {"com.docker.compose.service": installed}
+        mock_client.containers.list.return_value = [other, proxy]
+
+        from app.services.runtime.docker_runtime import DockerRuntime
+
+        assert DockerRuntime().restart_service(asked) == (True, "")
+        proxy.restart.assert_called_once_with(timeout=10)
+        other.restart.assert_not_called()
+
 
 class TestDockerRuntimeHealth:
     """Verify DockerRuntime health/describe methods."""

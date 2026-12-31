@@ -408,17 +408,17 @@ class DockerRuntime(RuntimeBackend):
             return ok, "" if ok else "policy-agent container not available"
         if docker is None:
             return False, "Docker SDK not installed"
+        # The proxy has the name of its engine in installations from before the
+        # service was called `dataplane`, and in requests of older clients.
+        proxy = ("dataplane", "angie", "haproxy")
+        names = proxy if service in proxy else (service,)
         try:
             with _docker_client() as client:
-                container = None
-                for c in client.containers.list(all=True):
-                    labels = c.labels or {}
-                    if labels.get("com.docker.compose.service") == service:
-                        container = c
-                        break
-                    if c.name == service:
-                        container = c
-                        break
+                containers = client.containers.list(all=True)
+                container = next((
+                    c for name in names for c in containers
+                    if name in ((c.labels or {}).get("com.docker.compose.service"), c.name)
+                ), None)
                 if not container:
                     return False, f"container for service {service!r} not found"
                 logger.info("Restarting %s container: %s", service, container.name)

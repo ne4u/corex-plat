@@ -1,13 +1,16 @@
 """HAProxy receiver reload uses the master CLI, not a changing master PID."""
 
+import base64
 import importlib.util
 from pathlib import Path
 
-RECEIVER = Path(__file__).resolve().parents[3] / "haproxy" / "receiver.py"
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("haproxy_receiver", RECEIVER)
+def _load(proxy="haproxy"):
+    spec = importlib.util.spec_from_file_location(f"{proxy}_receiver", ROOT / proxy / "receiver.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -67,3 +70,52 @@ def test_backend_reload_treats_master_success_zero_as_rejected(db, monkeypatch):
     assert result["rejected"] is True
     assert "socat -t 25" in seen["command"][-1]
     assert seen["timeout"] == 30
+
+
+@pytest.mark.parametrize("proxy", ["angie", "haproxy"])
+@pytest.mark.parametrize("user, password, login, allowed", [
+    (None, None, None, True),
+    ("admin", None, None, False),
+    ("admin", None, "admin:", False),
+    (None, "secret", ":secret", True),
+    ("admin", "secret", None, False),
+    ("admin", "secret", "admin:", False),
+    ("admin", "secret", "admin:wrong", False),
+    ("admin", "secret", "other:secret", False),
+    ("admin", "secret", "admin:secret", True),
+    ("admin", "pässwörd", "admin:pässwörd", True),
+    ("admin", "with:colon", "admin:with:colon", True),
+])
+def test_a_user_without_a_password_is_no_login(monkeypatch, proxy, user, password, login, allowed):
+    """docker-swarm.yml publishes the port and sets only the user by default."""
+    receiver = _load(proxy)
+    monkeypatch.setattr(receiver, "USER", user)
+    monkeypatch.setattr(receiver, "PASSWORD", password)
+    handler = object.__new__(receiver.Handler)
+    handler.headers = {} if login is None else {"Authorization": "Basic " + base64.b64encode(login.encode()).decode()}
+    assert handler._auth_ok() is allowed
+
+
+@pytest.mark.parametrize("proxy", ["angie", "haproxy"])
+def test_a_login_that_cannot_be_read_is_refused(monkeypatch, proxy):
+    receiver = _load(proxy)
+    monkeypatch.setattr(receiver, "USER", "admin")
+    monkeypatch.setattr(receiver, "PASSWORD", "secret")
+    handler = object.__new__(receiver.Handler)
+    for value in ("Bearer x", "Basic a", "Basic /w==", "Basic ä"):
+        handler.headers = {"Authorization": value}
+        assert handler._auth_ok() is False
+
+
+def test_the_control_plane_gets_the_texts_of_the_socket(monkeypatch):
+    receiver = _load()
+    monkeypatch.setattr(receiver, "_socket_command", lambda command: f"answer to {command}")
+    sent = []
+    handler = object.__new__(receiver.Handler)
+    handler.path = "/runtime"
+    for name in [n for n in dir(handler) if "auth" in n.lower()]:
+        monkeypatch.setattr(receiver.Handler, name, lambda self: True)
+    monkeypatch.setattr(receiver.Handler, "_send", lambda self, status, body: sent.append((status, body)))
+    handler.do_GET()
+    commands = ("show info", "show cache", "show stat")
+    assert sent == [(200, {"status": "ok", "texts": {c: f"answer to {c}" for c in commands}})]

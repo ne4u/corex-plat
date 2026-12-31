@@ -307,6 +307,8 @@ jobs:
           set -a && . ./.env && set +a
           docker stack config -c docker-swarm.yml >/dev/null
           docker stack config -c docker-swarm.yml -c docker-swarm.xdp.yml >/dev/null
+          # As install.sh and deploy.py set them. The file requires them.
+          export SWARM_PROXY_DATA=haproxy SWARM_ANGIE_IMAGE=corex-plat-haproxy:latest
           docker compose -f docker-swarm.yml -f docker-swarm.haproxy.yml config --quiet
           docker stack config -c docker-swarm.yml -c docker-swarm.haproxy.yml >/dev/null
 

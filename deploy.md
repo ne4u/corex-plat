@@ -545,9 +545,9 @@ The script only rebuilds/restarts services whose files changed. The mapping is:
 
 ### Special cases
 
-- **`docker-compose.yml` or `.env` changes** → full redeploy (all services, `docker compose up -d`).
+- **`docker-compose.yml` or `.env` changes** → full redeploy (all services, `docker compose up -d --remove-orphans`).
 - **`backend/app/` changes** → `docker compose restart api` only (~5s). No image rebuild needed because `backend/app/` is bind-mounted into the container.
-- **No changes** → `docker compose up -d` (ensures all containers are running, no rebuilds).
+- **No changes** → `docker compose up -d --remove-orphans` (ensures all containers are running, no rebuilds).
 - **No manifest** (first deploy or manifest deleted) → full deploy (rebuild all buildable services).
 
 ### Build cache
@@ -678,7 +678,11 @@ its result, and the API log names the node and the reason.
 - Set `REMOTE_NODE_API_USER` and `REMOTE_NODE_API_PASSWORD`. Without them the
   receiver on port 9100 accepts a config from anyone who can reach it.
   `install.sh` generates them on a fresh install, and on a Swarm update when the
-  password is empty. Hosts that were installed separately need the same values.
+  password is empty, and `deploy.py` generates a missing password for Swarm. With
+  a user but no password, the receiver refuses all requests, and an Apply says
+  so. `docker-swarm.yml` sets the user `admin` by default, so set the password
+  before you update a stack with `docker stack deploy` alone. Hosts that were
+  installed separately need the same values.
 - Certificates and keys are not sent. Nodes on different hosts need the
   certificate folder on shared storage.
 - The GeoIP databases must be directly in the data folder, as they are by
@@ -915,7 +919,9 @@ makes its `/status` endpoint reject the control plane with HTTP 403.
 running `docker compose up` by hand and compose stops with
 `MCP_ADMIN_TOKEN is required`, generate each missing value with
 `python -c "import secrets; print(secrets.token_urlsafe(32))"`, add it to `.env`,
-and re-run `docker compose up -d`.
+and re-run `docker compose up -d --remove-orphans`. Keep that option: the proxy
+service used to be called `angie`, and its old container would keep ports 80
+and 443.
 
 ### Enabling
 

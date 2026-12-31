@@ -35,7 +35,17 @@ RESERVED_ZONES = {"recode_webp"}
 
 
 def _fetch_status(path: str = "") -> dict[str, Any]:
-    """GET a branch of the Angie status tree. Returns {} on failure."""
+    """GET a branch of the Angie status tree. Returns {} on failure. With
+    HAProxy, the same branch made from its own statistics."""
+    from .proxy_engine import is_haproxy
+
+    if is_haproxy():
+        from . import haproxy_stats
+
+        branch: Any = haproxy_stats.status()
+        for part in filter(None, path.split("/")):
+            branch = branch.get(part) or {}
+        return branch
     url = settings.ANGIE_API_URL.rstrip("/")
     if path:
         url = f"{url}/{path.lstrip('/')}"
@@ -215,39 +225,14 @@ def _upstream_to_backend_row(name: str, upstream: dict[str, Any]) -> dict[str, A
 def _connection_capacity() -> int:
     """How many connections Angie can have: all workers together, because its
     status counts them together, too."""
+    from .proxy_engine import is_haproxy
+
+    if is_haproxy():
+        from . import haproxy_stats
+
+        return _to_int(haproxy_stats.info().get("Maxconn"))
     with SessionLocal() as db:
         return connection_capacity(db)
-
-
-@cache(ttl=5, key_prefix="angie")
-def _haproxy_info() -> dict[str, Any]:
-    from .haproxy import show_info
-
-    info: dict[str, Any] = {}
-    for line in show_info().splitlines():
-        if ":" not in line:
-            continue
-        key, _, value = line.partition(":")
-        info[key.strip()] = value.strip()
-    return info
-
-
-def _haproxy_stat_rows() -> list[dict[str, Any]]:
-    from .haproxy import show_stat
-
-    text = show_stat()
-    if not text:
-        return []
-    lines = [line for line in text.splitlines() if line.strip()]
-    if not lines:
-        return []
-    header = [col.strip() for col in lines[0].lstrip("# ").split(",")]
-    rows: list[dict[str, Any]] = []
-    for line in lines[1:]:
-        values = line.split(",")
-        row = {header[i]: values[i] if i < len(values) else "" for i in range(len(header))}
-        rows.append(row)
-    return rows
 
 
 @cache(ttl=5, key_prefix="angie")
@@ -263,20 +248,9 @@ def get_process_info(metrics_snapshot: bool = False) -> dict[str, Any]:
     from .proxy_engine import is_haproxy
 
     if is_haproxy():
-        raw = _haproxy_info()
-        info = {
-            "Pid": raw.get("Pid", "0"),
-            "Name": "HAProxy",
-            "Version": raw.get("Version", ""),
-            "CurrConns": raw.get("CurrConns", "0"),
-            "ConnAccepted": raw.get("CumConns", raw.get("ConnRate", "0")),
-            "Maxconn": raw.get("Maxconn", "0"),
-            "CumReq": raw.get("CumReq", "0"),
-            "CumInBytes": raw.get("BytesIn", raw.get("CumInBytes", "0")),
-            "TotalBytesOut": raw.get("BytesOut", raw.get("TotalBytesOut", "0")),
-            "Idle_pct": raw.get("Idle_pct", "0"),
-            "PoolUsed_MB": "0",
-        } if raw else {}
+        from . import haproxy_stats
+
+        info = haproxy_stats.process_info()
         _attach_cpu_load(info, metrics_snapshot=metrics_snapshot)
         return info
 
@@ -330,7 +304,9 @@ def get_backend_stats() -> list[dict[str, Any]]:
     from .proxy_engine import is_haproxy
 
     if is_haproxy():
-        return _haproxy_stat_rows()
+        from . import haproxy_stats
+
+        return haproxy_stats.rows()
     http = _fetch_status("http")
     rows: list[dict[str, Any]] = []
     for name, zone in (http.get("server_zones") or {}).items():
@@ -434,6 +410,8 @@ def get_cache_zone_stats() -> dict[str, dict[str, int]]:
     in shared memory, `disk_*` the stored responses, in bytes. A size of 0 is
     not known.
     """
+    from .proxy_engine import is_haproxy
+
     out: dict[str, dict[str, int]] = {}
     slabs = _fetch_status("slabs")
     for name, zone in _fetch_status("http/caches").items():
@@ -452,6 +430,10 @@ def get_cache_zone_stats() -> dict[str, dict[str, int]]:
             "disk_used": _to_int(zone.get("size")),
             "disk_size": _to_int(zone.get("max_size")),
         }
+        if is_haproxy():
+            # Its responses are in memory, too.
+            out[name].update(memory_used=out[name]["disk_used"], memory_size=out[name]["disk_size"],
+                             disk_used=0, disk_size=0)
     return out
 
 
@@ -460,7 +442,12 @@ def get_bytes_saved() -> dict[int, dict[str, int]]:
     the backend and by what did it: `compress` (zstd and brotli), `gzip` or
     `webp`. Reloads do not reset it."""
     from .angie import SAVED_ZONE
+    from .proxy_engine import is_haproxy
 
+    if is_haproxy():
+        from . import haproxy_stats
+
+        return haproxy_stats.bytes_saved()
     out: dict[int, dict[str, int]] = {}
     for key, value in _fetch_status(f"http/metric_zones/{SAVED_ZONE}/metrics").items():
         backend_id, _, how = key.partition(".")
@@ -700,14 +687,9 @@ def _live_alerts(
 
 @cache(ttl=5, key_prefix="angie")
 def get_live_status() -> dict[str, Any]:
-    """Structured live view of the Angie status tree (peers, zones, slabs, caches)."""
+    """Structured live view of the status tree (peers, zones, slabs, caches)."""
     from .proxy_engine import is_haproxy
 
-    if is_haproxy():
-        rows = _haproxy_stat_rows()
-        if not rows:
-            return {"available": False}
-        return {"available": True, "engine": "haproxy", "rows": rows}
     root = _fetch_status()
     if not root:
         return {"available": False}
@@ -728,11 +710,13 @@ def get_live_status() -> dict[str, Any]:
     caches = _live_caches(root, http)
     return {
         "available": True,
+        "engine": "haproxy" if is_haproxy() else "angie",
         "angie": {
             "version": str(angie_info.get("version", "")),
             "build_time": angie_info.get("build_time"),
             "address": angie_info.get("address"),
-            "generation": _to_int(angie_info.get("generation")),
+            # HAProxy does not count its reloads.
+            "generation": None if is_haproxy() else _to_int(angie_info.get("generation")),
             "load_time": angie_info.get("load_time"),
         },
         "connections": connections,

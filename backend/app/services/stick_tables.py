@@ -244,7 +244,9 @@ def _haproxy_zones() -> dict[str, dict[str, Any]]:
 def _all_zones() -> dict[str, dict[str, Any]]:
     from .proxy_engine import is_haproxy
 
-    zones = _haproxy_zones() if is_haproxy() else _zones()
+    zones = _zones()
+    if is_haproxy():
+        zones.update(_haproxy_zones())
     zones.update(_agent_zones())
     return zones
 

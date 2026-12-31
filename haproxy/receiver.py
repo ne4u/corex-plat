@@ -8,13 +8,14 @@
     DELETE /files/<path>   delete one from a folder of policy files
     GET  /info     version/paths/uptime
     GET  /stats    HAProxy `show stat` CSV as rows
+    GET  /runtime  the answers to `show info`, `show cache` and `show stat`
 
 Runs inside the HAProxy container next to the master. Stdlib only.
 
 Env:
     REMOTE_NODE_API_LISTEN     host:port to bind (default 0.0.0.0:9100)
-    REMOTE_NODE_API_USER       basic-auth user (empty = no auth)
-    REMOTE_NODE_API_PASSWORD   basic-auth password
+    REMOTE_NODE_API_USER       basic-auth user (both empty = no auth)
+    REMOTE_NODE_API_PASSWORD   basic-auth password (a user without one: all requests are refused)
     HAPROXY_CONFIG_PATH        target config (default /app/data/haproxy.cfg)
     HAPROXY_PID_PATH           master pidfile (default /run/haproxy.pid)
     HAPROXY_BINARY_PATH        haproxy binary (default /usr/local/sbin/haproxy)
@@ -22,7 +23,9 @@ Env:
 """
 
 import base64
+import fcntl
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -284,13 +287,21 @@ def _install(tmp: str) -> dict:
             previous = f.read()
     except FileNotFoundError:
         previous = None
-    os.replace(tmp, CONFIG_PATH)
+    _replace_config(tmp)
     result = _reload()
     if result.get("rejected") and previous is not None:
         with open(tmp, "wb") as f:
             f.write(previous)
-        os.replace(tmp, CONFIG_PATH)
+        _replace_config(tmp)
     return result
+
+
+def _replace_config(tmp: str) -> None:
+    """Under the lock of the entrypoint, which puts an older config back as soon
+    as that is valid, but not over a new one."""
+    with open(os.path.join(_data_dir(), ".config_write.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        os.replace(tmp, CONFIG_PATH)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -302,14 +313,18 @@ class Handler(BaseHTTPRequestHandler):
     def _auth_ok(self) -> bool:
         if not (USER or PASSWORD):
             return True
+        if not PASSWORD:
+            # Only a name is no login. docker-swarm.yml has one by default, and
+            # publishes this port.
+            return False
         hdr = self.headers.get("Authorization", "")
         if not hdr.startswith("Basic "):
             return False
         try:
-            user, _, pw = base64.b64decode(hdr[6:]).decode().partition(":")
-        except Exception:
+            given = base64.b64decode(hdr[6:])
+        except ValueError:
             return False
-        return user == (USER or "") and pw == (PASSWORD or "")
+        return hmac.compare_digest(given, f"{USER or ''}:{PASSWORD}".encode())
 
     def _send(self, code: int, obj, ctype="application/json"):
         body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
@@ -325,10 +340,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _guard(self) -> bool:
         if not self._auth_ok():
+            closed = {"status": "error", "message": "REMOTE_NODE_API_PASSWORD is not set on this node"}
+            body = b"" if PASSWORD else json.dumps(closed).encode()
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="corex-node"')
-            self.send_header("Content-Length", "0")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
             return False
         return True
 
@@ -347,6 +365,13 @@ class Handler(BaseHTTPRequestHandler):
                 "engine": _haproxy_version(),
                 "proxy_engine": "haproxy",
             })
+        elif self.path == "/runtime":
+            # For the control plane, which reads them from the socket elsewhere.
+            try:
+                texts = {c: _socket_command(c) for c in ("show info", "show cache", "show stat")}
+                self._send(200, {"status": "ok", "texts": texts})
+            except Exception as e:
+                self._send(502, {"status": "error", "message": str(e)})
         elif self.path == "/stats":
             try:
                 self._send(200, {"status": "ok", "data": _status()})
@@ -499,6 +524,10 @@ def main():
         sys.stderr.write(
             "receiver: WARNING: REMOTE_NODE_API_USER and REMOTE_NODE_API_PASSWORD are not set. Anyone who "
             "can reach this port can replace the configuration and the policy files.\n")
+    elif not PASSWORD:
+        sys.stderr.write(
+            "receiver: REMOTE_NODE_API_PASSWORD is not set, so every request is refused, also an Apply. "
+            "Set the same password for this container and the API.\n")
     host, _, port = LISTEN.rpartition(":")
     srv = ThreadingHTTPServer((host or "0.0.0.0", int(port)), Handler)
     sys.stderr.write(f"receiver: listening on {host or '0.0.0.0'}:{port}\n")

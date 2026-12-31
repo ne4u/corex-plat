@@ -1,13 +1,24 @@
 """HAProxy generator emits xngin, recode, native cache, ACME, and stats."""
 
+import json
+import re
 from pathlib import Path
 
+import pytest
 from app.models.cache import CacheConfig
-from app.models.proxy import FcgiApp
+from app.models.proxy import BackendRule, Certificate, CipherSuite, FcgiApp
 from app.models.routing import Redirect, RequestHeader
-from app.services import haproxy
+from app.services import haproxy, haproxy_frontends
 from app.services.settings import set_setting
-from tests.factories import make_backend, make_listener, make_server
+from tests.factories import make_backend, make_cache_rule, make_listener, make_server, make_waf_rule
+
+
+def _section(cfg: str, title: str) -> list[str]:
+    """The lines of one section, such as `backend web`."""
+    lines = cfg.splitlines()
+    start = lines.index(title)
+    end = next((i for i, line in enumerate(lines[start + 1:], start + 1) if line and line[0] not in " #"), len(lines))
+    return lines[start:end]
 
 
 def _http_stack(db, **listener_kw):
@@ -21,20 +32,22 @@ def test_http_listener_emits_xngin_filter_and_policy_backend(db):
     set_setting(db, "ja4h_enabled", "true")
     _http_stack(db)
     cfg = haproxy.generate_config(db)
-    assert "backend policy" in cfg
+    assert "backend cx:policy" in cfg
     assert "server a1 unix@/run/xngin/policy.sock" in cfg
-    assert "filter xngin agent policy,peers=web timeout 6s" in cfg
+    assert "filter xngin agent cx:policy,peers=web timeout 6s" in cfg
     assert "ja4h-h3-host" in cfg
-    assert "request-body hold" in cfg
-    assert "fail open" in cfg
+    # Nothing looks at the bodies, so uploads and downloads go straight through.
+    assert "request-body" not in cfg and "response hold" not in cfg
+    assert "fail close" in cfg
+    assert "fail open" not in cfg
     assert "frontend edge" in cfg
     assert "bind 0.0.0.0:80" in cfg
     assert "default_backend web" in cfg
     assert "server srv1 10.0.0.8:8080" in cfg
-    assert "frontend stats" in cfg
+    assert "frontend cx:stats" in cfg
     assert "bind *:8404" in cfg
-    assert "backend acme_webroot" in cfg
-    assert "use_backend acme_webroot if is_acme" in cfg
+    assert "backend cx:acme" in cfg
+    assert "use_backend cx:acme if " in cfg
     assert "Coraza" not in cfg
     assert "varnish" not in cfg.lower()
     assert "lua-load" not in cfg
@@ -43,18 +56,24 @@ def test_http_listener_emits_xngin_filter_and_policy_backend(db):
 def test_native_cache_and_recode(db):
     backend, _listener = _http_stack(db)
     backend.options = {
-        "compression_enabled": True,
         "compression_algorithm": "zstd",
         "img_2_webp_enabled": True,
     }
-    db.add(CacheConfig(backend_id=backend.id, haproxy_enabled=True, haproxy_max_age=120, haproxy_total_max_size=50))
+    cache = CacheConfig(backend_id=backend.id, haproxy_enabled=True, haproxy_max_age=120, haproxy_total_max_size=50)
+    db.add(cache)
     db.commit()
+    make_cache_rule(db, cache.id, match_type="extension", pattern="css", action="cache", tier="memory")
     cfg = haproxy.generate_config(db)
-    assert "cache cache_web" in cfg
-    assert "http-request cache-use cache_web" in cfg
-    assert "http-response cache-store cache_web" in cfg
-    assert "recode-profile recode_web" in cfg
-    assert "filter recode recode_web" in cfg
+    # By id: names of caches must have 32 characters at most, and two backends
+    # may have names that only differ after that.
+    cached, recoded = f"cache_{backend.id}", f"recode_{backend.id}"
+    assert f"cache {cached}" in cfg
+    assert f"http-request cache-use {cached}" in cfg
+    assert f"http-response cache-store {cached}" in cfg
+    assert f"recode-profile {recoded}" in cfg
+    # The cache keeps the original, and each visitor gets the encoding they can read.
+    web = [line.strip() for line in _section(cfg, "backend web")]
+    assert web.index(f"filter cache {cached}") < web.index(f"filter recode {recoded}")
     assert "zstd on" in cfg
     assert "webp on" in cfg
 
@@ -63,8 +82,10 @@ def test_mcp_route_when_the_gateway_is_on(db):
     set_setting(db, "mcp_gateway_enabled", "true")
     _http_stack(db, options={"mcp_route_enabled": True})
     cfg = haproxy.generate_config(db)
-    assert "backend mcp_gateway" in cfg
-    assert "use_backend mcp_gateway if is_mcp or is_mcp_oauth" in cfg
+    assert "backend cx:mcp_gateway" in cfg
+    edge = _section(cfg, "frontend edge")
+    assert [line for line in edge if line.startswith("    acl ") and line.endswith("/mcp /.well-known/oauth-protected-resource")]
+    assert [line for line in edge if line.startswith("    use_backend cx:mcp_gateway if ")]
 
 
 def test_tcp_listener_skips_the_http_filter(db):
@@ -93,7 +114,7 @@ def test_tls_quic_redirect_headers_and_fastcgi(db, monkeypatch):
     cfg = haproxy.generate_config(db)
     assert "bind 0.0.0.0:443 ssl crt /app/data/haproxy-certs/site.pem" in cfg
     assert "bind quic4@0.0.0.0:443 ssl crt /app/data/haproxy-certs/site.pem alpn h3" in cfg
-    assert "http-request redirect location https://example.test/new code 302 if redir_" in cfg
+    assert "    http-request redirect location 'https://example.test/new%[var(txn.cx_with_query)]' code 302 if " in cfg
     assert "http-request add-header X-Trace 1" in cfg
     assert "fcgi-app php" in cfg
     assert "option keep-conn" in cfg
@@ -125,7 +146,7 @@ def test_tls_listener_without_a_certificate_fails(db):
 
 def test_policy_backend_uses_the_swarm_tcp_socket(monkeypatch):
     monkeypatch.setattr(haproxy.settings, "POLICY_AGENT_SOCKET", "tcp:policy-agent:9000")
-    cfg = haproxy.generate_policy_backend()
+    cfg = haproxy_frontends.generate_agent_backend()
     assert "server a1 policy-agent:9000" in cfg
     assert "unix@" not in cfg
 
@@ -366,8 +387,16 @@ def test_restore_client_ip_honors_trusted_networks(db):
     db.commit()
     set_setting(db, "restore_client_ip_trusted_network_list", "cdn_edges")
 
-    cfg = haproxy.generate_config(db)
-    assert "http-request set-src hdr_ip(X-Forwarded-For) if { hdr(X-Forwarded-For) -m found } { src 173.245.48.0/20 }" in cfg
+    edge = _section(haproxy.generate_config(db), "frontend edge")
+    assert "    acl cx_src_trusted src 173.245.48.0/20" in edge
+    first = "    tcp-request content set-src hdr_ip(x-forwarded-for,-1) if cx_src_trusted { hdr_ip(x-forwarded-for,-1) -m found }"
+    assert first in edge
+    # Further back only while the address before is a trusted proxy too.
+    assert edge[edge.index(first) + 1].startswith(
+        "    tcp-request content set-src hdr_ip(x-forwarded-for,-2) if cx_src_trusted "
+    )
+    # The policy agent is asked before any http-request rule.
+    assert not [line for line in edge if "http-request set-src" in line]
 
 
 def test_restore_client_ip_stays_ungated_without_a_trusted_list(db):
@@ -375,9 +404,9 @@ def test_restore_client_ip_stays_ungated_without_a_trusted_list(db):
     backend.restore_client_ip = True
     db.commit()
 
-    cfg = haproxy.generate_config(db)
-    assert "http-request set-src hdr_ip(X-Forwarded-For) if { hdr(X-Forwarded-For) -m found }" in cfg
-    assert "{ src " not in cfg.split("frontend edge", 1)[1]
+    edge = _section(haproxy.generate_config(db), "frontend edge")
+    assert "    tcp-request content set-src hdr_ip(x-forwarded-for,1) if { hdr_ip(x-forwarded-for,1) -m found }" in edge
+    assert not [line for line in edge if "cx_src_trusted" in line]
 
 
 def test_stats_frontend_honors_listen_and_credentials(monkeypatch):
@@ -441,7 +470,266 @@ def test_haproxy_tuning_overrides_defaults(db):
     assert "timeout client 30s" in cfg
 
 
-def test_validate_accepts_generated_text_without_a_binary(db):
+def test_nothing_is_valid_that_no_haproxy_has_checked(db, monkeypatch):
+    """The container was down, and an Apply replaced its config with one that
+    does not start."""
     _http_stack(db)
-    ok, _out = haproxy.validate_config_text(haproxy.generate_config(db))
-    assert ok is True
+    monkeypatch.setattr(haproxy, "_check_runtime", lambda path: (False, "angie container check failed: not running"))
+    monkeypatch.setattr(haproxy.shutil, "which", lambda name: None)
+    ok, out = haproxy.validate_config_text(haproxy.generate_config(db))
+    assert (ok, out) == (False, "HAProxy cannot be asked, is its container running? not running")
+    # On a host with the binary, that one says so.
+    monkeypatch.setattr(haproxy.shutil, "which", lambda name: name)
+    monkeypatch.setattr(haproxy, "_check_local", lambda path: (True, "valid"))
+    assert haproxy.validate_config_text("global\n") == (True, "valid")
+
+
+def test_the_metrics_for_prometheus_need_the_login_too(monkeypatch):
+    monkeypatch.setattr(haproxy.settings, "ANGIE_STATS_USER", "")
+    assert "auth" not in haproxy.generate_stats_frontend()
+    monkeypatch.setattr(haproxy.settings, "ANGIE_STATS_USER", "ad min")
+    monkeypatch.setattr(haproxy.settings, "ANGIE_STATS_PASS", "it's")
+    lines = haproxy.generate_stats_frontend().splitlines()
+    assert "    user 'ad min' insecure-password 'it'\\''s'" in lines
+    # An older image has no exporter, and would refuse the whole configuration.
+    start = lines.index("    .if feature(PROMEX)")
+    assert lines[start + 1:start + 4] == [
+        "    http-request auth realm status if { path /prometheus } !{ http_auth(cx:stats_users) }",
+        "    http-request use-service prometheus-exporter if { path /prometheus }",
+        "    .endif",
+    ]
+
+
+@pytest.mark.parametrize("user, password, line", [
+    ("ad min", "pa#ss \\w'x", "    stats auth 'ad min:pa#ss \\w'\\''x'"),
+    # HAProxy splits at the first colon, so this one could never log in.
+    ("a:b", "secret", "    http-request deny unless { path /healthz }"),
+    ("admin", "two\nlines", "    http-request deny unless { path /healthz }"),
+])
+def test_a_stats_login_never_leaves_the_page_open(monkeypatch, user, password, line):
+    monkeypatch.setattr(haproxy.settings, "ANGIE_STATS_USER", user)
+    monkeypatch.setattr(haproxy.settings, "ANGIE_STATS_PASS", password)
+    assert line in haproxy.generate_stats_frontend().splitlines()
+
+
+def test_the_agent_gets_the_waf_profile_and_the_scheme_of_the_listener(db):
+    _backend, listener = _http_stack(db, options={"api_armor": True})
+    make_waf_rule(db, listener_id=listener.id)
+    cfg = haproxy.generate_config(db)
+    assert f'var waf_profile "listener_{listener.id}"' in cfg
+    assert 'var visitor_scheme "%[var(txn.scheme)]"' in cfg
+    assert 'var api_armor "1"' in cfg
+
+
+def test_fails_open_only_where_the_waf_rule_says_so(db):
+    backend, listener = _http_stack(db)
+    make_listener(db, backend=backend, name="other", bind_port=81)
+    rule = make_waf_rule(db, listener_id=listener.id)
+    rule.fail_open = True
+    db.commit()
+    cfg = haproxy.generate_config(db)
+    assert " fail open " in "\n".join(_section(cfg, "frontend edge"))
+    assert " fail close " in "\n".join(_section(cfg, "frontend other"))
+
+
+def test_never_fails_open_where_only_the_agent_checks_users(db, monkeypatch):
+    from app.services import angie
+
+    _backend, listener = _http_stack(db)
+    make_waf_rule(db, listener_id=listener.id).fail_open = True
+    db.commit()
+    monkeypatch.setattr(angie, "_agent_checks_users", lambda *_: True)
+    assert "fail open" not in haproxy.generate_config(db)
+
+
+def test_the_address_is_restored_only_for_the_backends_that_want_it(db):
+    _backend, listener = _http_stack(db)
+    shop = make_backend(db, name="shop", restore_client_ip=True, client_ip_header="CF-Connecting-IP")
+    db.add(BackendRule(listener_id=listener.id, backend_id=shop.id, name="r", priority=1, condition_type="path", value="/shop"))
+    db.commit()
+    edge = _section(haproxy.generate_config(db), "frontend edge")
+    chosen = next(i for i, line in enumerate(edge) if f"set-var(txn.backend_id) str({shop.id})" in line)
+    restored = [i for i, line in enumerate(edge) if "set-src" in line]
+    assert restored and min(restored) > chosen
+    assert all(f"{{ var(txn.backend_id) -m str {shop.id} }}" in edge[i] for i in restored)
+
+
+def test_the_first_matching_rule_decides_which_backend_the_agent_sees(db):
+    _backend, listener = _http_stack(db)
+    first, second = make_backend(db, name="first"), make_backend(db, name="second")
+    for priority, backend, path in ((1, first, "/api/v1"), (2, second, "/api")):
+        db.add(BackendRule(listener_id=listener.id, backend_id=backend.id, name=path, priority=priority,
+                           condition_type="path", value=path))
+    db.commit()
+    choice = [line for line in _section(haproxy.generate_config(db), "frontend edge") if "set-var(txn.backend_id)" in line]
+    # The last one that applies wins.
+    assert [f"str({b.id})" in line for b, line in zip((_backend, second, first), choice, strict=True)] == [True] * 3
+
+
+def test_src_rules_need_one_way_to_find_the_address(db):
+    _backend, listener = _http_stack(db)
+    shop = make_backend(db, name="shop", restore_client_ip=True)
+    db.add(BackendRule(listener_id=listener.id, backend_id=shop.id, name="r", priority=1, condition_type="src", value="10.0.0.0/8"))
+    db.commit()
+    with pytest.raises(ValueError, match="src routing rules"):
+        haproxy.generate_config(db)
+
+    _backend.restore_client_ip = True
+    db.commit()
+    edge = _section(haproxy.generate_config(db), "frontend edge")
+    restored = max(i for i, line in enumerate(edge) if "set-src" in line)
+    assert restored < min(i for i, line in enumerate(edge) if "set-var(txn.backend_id)" in line)
+
+
+def test_only_load_balancers_may_send_the_proxy_protocol(db):
+    _backend, web = _http_stack(db)
+    pool = make_backend(db, name="tcp_pool", protocol="tcp", mode="tcp")
+    make_server(db, pool.id)
+    tcp = make_listener(db, backend=pool, name="tcp_in", protocol="tcp", mode="tcp", bind_port=9000)
+    web.proxy_protocol = tcp.proxy_protocol = True
+    db.commit()
+    cfg = haproxy.generate_config(db)
+    for name in ("edge", "tcp_in"):
+        lines = _section(cfg, f"frontend {name}")
+        assert "    tcp-request connection set-var(sess.cx_peer) src" in lines
+        assert "    tcp-request session set-src var(sess.cx_peer) unless cx_from_lb" in lines
+        assert [line for line in lines if line.startswith("    acl cx_from_lb var(sess.cx_peer) -m ip 10.0.0.0/8 ")]
+
+
+def test_long_network_lists_fit_the_words_of_a_line():
+    networks = [f"10.0.{i}.0/24" for i in range(120)]
+    lines = haproxy_frontends._network_acl("x", "src", networks)
+    assert len(lines) == 3 and all(len(line.split()) <= 64 for line in lines)
+    assert [word for line in lines for word in line.split()[3:]] == networks
+
+
+def test_the_backend_gets_the_address_that_haproxy_saw(db):
+    _http_stack(db)
+    edge = _section(haproxy.generate_config(db), "frontend edge")
+    assert "    http-request set-header X-Real-IP %[src]" in edge
+    assert "    http-request set-header X-Forwarded-For %[var(txn.xff)]" in edge
+    assert "    http-request set-header X-Forwarded-Proto %[var(txn.scheme)]" in edge
+    # Only a load balancer may say that the visitor came with HTTPS.
+    said = [line for line in edge if "req.hdr(X-Forwarded-Proto)" in line]
+    assert len(said) == 2 and all(" if cx_from_lb " in line for line in said)
+
+
+def _tls_edge(db, tmp_path, suite=None):
+    pem, key = tmp_path / "site.pem", tmp_path / "site.key"
+    pem.write_text("CERT\n")
+    key.write_text("KEY\n")
+    cert = Certificate(name="site", domain="site.test", cert_path=str(pem), key_path=str(key))
+    db.add(cert)
+    db.commit()
+    _backend, listener = _http_stack(db)
+    listener.ssl_enabled = listener.quic = True
+    listener.certificate_id = cert.id
+    listener.cipher_suite_id = suite.id if suite else None
+    db.commit()
+    tcp, quic = [line for line in _section(haproxy.generate_config(db), "frontend edge") if line.startswith("    bind ")]
+    return tcp, quic
+
+
+def test_the_cipher_suite_of_a_listener_counts(db, tmp_path):
+    suite = CipherSuite(name="strict", baseline="custom", ciphers="ECDHE-ECDSA-AES128-GCM-SHA256", min_tls_version="TLSv1.3",
+                        quantum_safe=False)
+    db.add(suite)
+    db.commit()
+    tcp, quic = _tls_edge(db, tmp_path, suite)
+    assert tcp.endswith(" ciphers ECDHE-ECDSA-AES128-GCM-SHA256 ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3")
+    assert "ssl-min-ver" not in quic and "curves" not in quic
+
+
+def test_the_default_cipher_suite_is_the_one_of_angie(db, tmp_path):
+    from app.services import angie
+
+    tcp, quic = _tls_edge(db, tmp_path)
+    assert f" ciphers {angie.CIPHER_BASELINES['modern']} curves {angie._quantum_safe_curves()} " in tcp
+    assert tcp.endswith(" ssl-min-ver TLSv1.2 ssl-max-ver TLSv1.3")
+    assert quic.endswith(f" curves {angie._quantum_safe_curves()}")
+
+
+def test_upstream_certificates_are_checked(db, tmp_path):
+    backend, _listener = _http_stack(db)
+    backend.upstream_tls_enabled = True
+    backend.upstream_tls_verify = "required"
+    backend.upstream_tls_sni = "api.test"
+    db.commit()
+    with pytest.raises(ValueError, match="requires a CA certificate"):
+        haproxy.generate_config(db)
+
+    pem = tmp_path / "my ca.pem"
+    pem.write_text("CERT\n")
+    ca = Certificate(name="ca", domain="ca", kind="ca", cert_path=str(pem), key_path="")
+    db.add(ca)
+    db.commit()
+    backend.upstream_tls_ca_certificate_id = ca.id
+    db.commit()
+    server = next(line for line in _section(haproxy.generate_config(db), "backend web") if line.startswith("    server "))
+    assert f" ssl verify required ca-file '{pem}' verifyhost api.test sni str(api.test)" in server
+    assert "verify none" not in server
+
+
+def _cache_lines(db, *rules):
+    backend, _listener = _http_stack(db)
+    cache = CacheConfig(backend_id=backend.id, haproxy_enabled=True)
+    db.add(cache)
+    db.commit()
+    for priority, (match_type, pattern, action, tier) in enumerate(rules):
+        make_cache_rule(db, cache.id, match_type=match_type, pattern=pattern, action=action, tier=tier, priority=priority)
+    lines = [line.strip() for line in _section(haproxy.generate_config(db), "backend web")]
+    return [line for line in lines if "cache" in line or "cx_cache" in line or "cx_store" in line]
+
+
+def test_nothing_is_cached_without_a_rule_that_says_so(db):
+    lines = _cache_lines(db, ("path", "/account", "bypass", "memory"))
+    assert lines == ["# No cache rule: nothing is cached"]
+
+
+def test_cache_rules_apply_in_their_order(db):
+    lines = _cache_lines(
+        db, ("path", "/account", "bypass", "memory"), ("path", "/private", "bypass", "disk"), ("extension", "css", "cache", "disk"),
+    )
+    undecided = "!{ var(txn.cx_cache) -m found }"
+    name = lines[0].removeprefix("filter cache ")
+    assert lines[1:] == [
+        # `//account` and `/x/../account` may be `/account` for the backend.
+        "http-request set-var(txn.cx_cache) str(bypass) if { path,url_dec -m reg '//|/\\.\\.?(/|$)' }",
+        f"http-request set-var(txn.cx_cache) str(bypass) if {undecided} {{ path,url_dec -m beg /account }}",
+        f"http-request set-var(txn.cx_cache) str(bypass) if {undecided} {{ path,url_dec -m beg /private }}",
+        f"http-request set-var(txn.cx_cache) str(cache) if {undecided} {{ path,url_dec -m end -i .css }}",
+        f"http-request cache-use {name} if {{ var(txn.cx_cache) -m str cache }}",
+        # The session of one visitor is not for the next one.
+        "http-response set-var(txn.cx_store) str(bypass) if { res.hdr(Set-Cookie) -m found }",
+        f"http-response cache-store {name} if {{ var(txn.cx_cache) -m str cache }} !{{ var(txn.cx_store) -m str bypass }}",
+    ]
+
+
+def test_cache_rules_on_the_response_decide_what_is_stored(db):
+    lines = _cache_lines(db, ("status_code", "5xx", "bypass", "memory"), ("content_type", "image/*", "cache", "memory"))
+    unset = "!{ var(txn.cx_store) -m found }"
+    assert f"http-response set-var(txn.cx_store) str(bypass) if {unset} {{ status 500:599 }}" in lines
+    assert f"http-response set-var(txn.cx_store) str(cache) if {unset} {{ res.hdr(Content-Type) -m beg -i image/ }}" in lines
+    assert lines[-1].endswith(" or !{ var(txn.cx_cache) -m found } { var(txn.cx_store) -m str cache }")
+
+
+def test_the_workers_are_not_root_and_slow_requests_end(db):
+    lines = [line.strip() for line in haproxy.generate_config(db).splitlines()]
+    assert {"user haproxy", "group haproxy", "setcap cap_net_bind_service", "timeout http-request 10s"} <= set(lines)
+    bootstrap = (Path(__file__).resolve().parents[3] / "haproxy/haproxy.cfg").read_text()
+    assert "    user haproxy\n" in bootstrap and "    timeout http-request 10s\n" in bootstrap
+
+    set_setting(db, "haproxy_global_options", json.dumps([{"directive": d, "value": "root"} for d in ("user", "group")]))
+    lines = [line.strip() for line in haproxy.generate_config(db).splitlines()]
+    assert "user root" in lines and "user haproxy" not in lines
+
+
+def test_the_access_log_is_json_with_the_fields_of_angie(db):
+    from app.services.angie import _json_log_fields
+
+    _http_stack(db)
+    edge = _section(haproxy.generate_config(db), "frontend edge")
+    line = next(line for line in edge if line.startswith("    log-format "))
+    # HAProxy itself escapes quotes and the like in the values.
+    assert line.startswith("    log-format '%{+json}o %(ts:str)")
+    assert re.findall(r"%\((\w+):str\)", line) == list(_json_log_fields(db))

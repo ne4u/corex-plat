@@ -50,7 +50,6 @@ _thread: threading.Thread | None = None
 _reload_pending = False
 
 _UPSTREAM_START = re.compile(r"(?m)^(?P<indent>[ \t]*)upstream\s+(?P<name>\S+)\s*\{")
-_HAPROXY_BACKEND = re.compile(r"(?m)^backend\s+(?P<name>\S+)\s*$")
 _STREAM_START = re.compile(r"(?m)^stream\s*\{")
 
 
@@ -58,13 +57,11 @@ def _server_tokens(line: str) -> tuple[str, list[str], str] | None:
     stripped = line.strip()
     if not stripped.startswith("server "):
         return None
-    haproxy = is_haproxy()
-    if not haproxy and not stripped.endswith(";"):
+    if not stripped.endswith(";"):
         return None
     indent = line[: len(line) - len(line.lstrip())]
     newline = "\n" if line.endswith("\n") else ""
-    tokens = stripped[:-1].split() if stripped.endswith(";") else stripped.split()
-    return indent, tokens, newline
+    return indent, stripped[:-1].split(), newline
 
 
 def set_server_line_down(line: str, down: bool) -> str:
@@ -75,8 +72,7 @@ def set_server_line_down(line: str, down: bool) -> str:
     tokens = [token for token in tokens if token != "down"]
     if down:
         tokens.append("down")
-    suffix = "" if is_haproxy() else ";"
-    return f"{indent}{' '.join(tokens)}{suffix}{newline}"
+    return f"{indent}{' '.join(tokens)};{newline}"
 
 
 def normalize_angie_runtime_health(text: str) -> str:
@@ -87,22 +83,7 @@ def normalize_angie_runtime_health(text: str) -> str:
     )
 
 
-def _haproxy_backend_spans(config: str) -> list[tuple[str, int, int]]:
-    spans: list[tuple[str, int, int]] = []
-    matches = list(_HAPROXY_BACKEND.finditer(config))
-    for index, match in enumerate(matches):
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(config)
-        # A later frontend/listen/defaults section ends this backend.
-        nxt = re.search(r"(?m)^(frontend|listen|defaults|global|cache|backend) ", config[match.end():end])
-        if nxt:
-            end = match.end() + nxt.start()
-        spans.append((match.group("name"), match.start(), end))
-    return spans
-
-
 def _upstream_spans(config: str) -> list[tuple[str, int, int]]:
-    if is_haproxy():
-        return _haproxy_backend_spans(config)
     spans: list[tuple[str, int, int]] = []
     for match in _UPSTREAM_START.finditer(config):
         depth = 0
@@ -164,9 +145,7 @@ def _patch_upstream_block(block: str, checks: list[dict[str, Any]], down_keys: s
             parsed = _server_tokens(lines[index])
             if parsed is None:
                 continue
-            # Angie: `server host:port`. HAProxy: `server name host:port`.
-            address_at = 2 if is_haproxy() else 1
-            address = parsed[1][address_at] if len(parsed[1]) > address_at else ""
+            address = parsed[1][1] if len(parsed[1]) > 1 else ""
             match = _match_check(address, unused)
             if match is None:
                 continue
@@ -267,6 +246,9 @@ def sync_health_down_flags(db: Session) -> bool:
     """
     global _reload_pending
 
+    if is_haproxy():
+        # It checks these servers itself, and a reload would empty its caches.
+        return False
     checks = _read_applied_health_checks()
     if checks is None:
         return False
@@ -274,8 +256,7 @@ def sync_health_down_flags(db: Session) -> bool:
         preview = _read_applied_config()
         if not preview:
             return False
-        down_marker = " down" if is_haproxy() else " down;"
-        if down_marker not in preview and not _needs_down_flags(preview, checks):
+        if " down;" not in preview and not _needs_down_flags(preview, checks):
             return False
 
     snapshot = _agent_health_snapshot()

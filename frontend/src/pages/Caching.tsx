@@ -10,6 +10,7 @@ import { Button, Menu } from '../components/ui'
 import CachingWizard from '../components/wizard/CachingWizard'
 import { useNotifications } from '../contexts/NotificationContext'
 import useConfirmedDelete from '../hooks/useConfirmedDelete'
+import { useProxyEngine } from '../hooks/useProxyEngine'
 import { CacheConfig, CacheMetrics, Range, RANGES } from '../lib/caching'
 import { notifyConfigChanged } from '../lib/configStatus'
 
@@ -25,6 +26,7 @@ export default function Caching() {
   const { t } = useTranslation(['pages', 'common'])
   const { addNotification } = useNotifications()
   const confirmDelete = useConfirmedDelete()
+  const memoryOnly = useProxyEngine() === 'haproxy'
   const [configs, setConfigs] = useState<CacheConfig[]>([])
   const [allBackends, setAllBackends] = useState<Backend[]>([])
   const [loading, setLoading] = useState(true)
@@ -109,7 +111,7 @@ export default function Caching() {
 
   const saved = async (config: CacheConfig) => {
     // Without rules nothing is cached, so they are the next step.
-    setDialog(config.rule_count === 0 && (config.haproxy_enabled || config.disk_cache_enabled) ? { type: 'rules', config } : null)
+    setDialog(config.rule_count === 0 && (config.haproxy_enabled || (config.disk_cache_enabled && !memoryOnly)) ? { type: 'rules', config } : null)
     await changed()
   }
 
@@ -150,10 +152,11 @@ export default function Caching() {
           metrics={metrics?.all.backends}
           range={range}
           isTcp={isTcp}
+          memoryOnly={memoryOnly}
           onEdit={(config) => setDialog({ type: 'edit', config })}
           onRules={(config) => setDialog({ type: 'rules', config })}
           onClear={(config) => clear(
-            t('pages:caching.confirmClear', { name: config.backend_name }),
+            t(memoryOnly ? 'pages:caching.confirmClearHaproxy' : 'pages:caching.confirmClear', { name: config.backend_name }),
             () => cache.clearBackend(config.backend_id),
             t('pages:caching.failedToClearCache'),
           )}
@@ -176,6 +179,7 @@ export default function Caching() {
       {(configs.length > 0 || !!metrics?.shown.snapshots.length) && (
         <CacheMetricsCard
           configs={configs}
+          memoryOnly={memoryOnly}
           data={metrics?.shown ?? null}
           loading={metricsLoading}
           failed={metricsFailed}

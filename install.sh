@@ -1532,7 +1532,8 @@ swarm_deploy() {
         "SWARM_ANGIE_IMAGE=$(swarm_image_ref "$(proxy_image_name)")"
     )
     if [ "$(env_get COREX_PROXY_ENGINE "$INSTALL_DIR/.env")" = "haproxy" ]; then
-        stack_env+=("SWARM_HAPROXY_IMAGE=$(swarm_image_ref "$(proxy_image_name)")")
+        # docker-swarm.haproxy.yml says why the proxy service gets it like this.
+        stack_env+=("SWARM_PROXY_DATA=haproxy")
     fi
     stack_env+=(
         "SWARM_POLICY_AGENT_IMAGE=$(swarm_image_ref corex-plat-policy-agent)"
@@ -1549,6 +1550,15 @@ swarm_deploy() {
         deploy_args+=(--with-registry-auth)
     fi
     deploy_args+=("$STACK_NAME")
+
+    # From before the proxy service was renamed to `dataplane`. `stack deploy`
+    # keeps it, and with it ports 80 and 443. Not `--prune`: that also removes
+    # what was added with another file, such as docker-swarm.xdp.yml.
+    if docker service inspect "${STACK_NAME}_angie" >/dev/null 2>&1; then
+        log "Removing the old proxy service '${STACK_NAME}_angie'..."
+        docker service rm "${STACK_NAME}_angie" >/dev/null \
+            || die "could not remove the old proxy service '${STACK_NAME}_angie'"
+    fi
 
     log "Deploying Swarm stack '$STACK_NAME'..."
     (
