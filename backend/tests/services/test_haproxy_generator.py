@@ -166,6 +166,23 @@ def test_reload_rewrites_combined_certificates(db, tmp_path, monkeypatch):
     assert "OLD CERT" not in dest.read_text()
 
 
+def test_disabled_listener_does_not_block_certificate_refresh(db, tmp_path, monkeypatch):
+    from app.models.models import Certificate
+
+    bad = tmp_path / "certs" / "disabled"
+    bad.mkdir(parents=True)
+    # A directory is readable as a path and fails when the PEM is read.
+    cert = Certificate(name="disabled", domain="off.test", cert_path=str(bad), key_path=str(bad))
+    db.add(cert)
+    db.flush()
+    _backend, listener = _http_stack(db, ssl_enabled=True, bind_port=443, enabled=False)
+    listener.certificate_id = cert.id
+    db.commit()
+
+    monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(tmp_path / "certs"))
+    haproxy.refresh_combined_certs(db)
+
+
 def test_combined_certificate_is_private(tmp_path, monkeypatch):
     cert = tmp_path / "fullchain.pem"
     key = tmp_path / "privkey.pem"

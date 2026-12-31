@@ -170,7 +170,11 @@ def _listener_certs(listener: Listener, db: Session) -> list[str]:
 def refresh_combined_certs(db: Session) -> None:
     """Rewrite the combined PEMs HAProxy binds. Renewal updates the source files
     in place, and a reload alone would keep serving the previous copy."""
-    listeners = db.query(Listener).filter(Listener.ssl_enabled.is_(True)).all()
+    listeners = (
+        db.query(Listener)
+        .filter(Listener.enabled.is_(True), Listener.ssl_enabled.is_(True))
+        .all()
+    )
     for listener in listeners:
         _listener_certs(listener, db)
 
@@ -830,7 +834,7 @@ def reload_haproxy(*, reload_agent: bool = True) -> dict[str, Any]:
                 logger.warning("policy-agent reload signal failed: %s", exc)
         master = settings.HAPROXY_MASTER_SOCKET_PATH
         code, out = runtime.dataplane_exec(
-            ["sh", "-c", f"printf 'reload\\n' | socat stdio {master}"],
+            ["sh", "-c", f"printf 'reload\\n' | socat -t 25 stdio {master}"],
             timeout=30,
         )
         if code != 0:

@@ -47,11 +47,15 @@ def test_rejected_reload_restores_the_previous_config(tmp_path, monkeypatch):
 def test_backend_reload_treats_master_success_zero_as_rejected(db, monkeypatch):
     from app.services import haproxy
 
+    seen = {}
+
     class Runtime:
         def reload_agent(self):
             return None
 
         def dataplane_exec(self, command, timeout=15):
+            seen["command"] = command
+            seen["timeout"] = timeout
             return 0, "Success=0\n--\nFatal errors found in configuration.\n"
 
     monkeypatch.setattr(haproxy.settings, "SWARM_MODE", False)
@@ -61,3 +65,5 @@ def test_backend_reload_treats_master_success_zero_as_rejected(db, monkeypatch):
 
     assert result["status"] == "error"
     assert result["rejected"] is True
+    assert "socat -t 25" in seen["command"][-1]
+    assert seen["timeout"] == 30
