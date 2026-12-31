@@ -297,3 +297,21 @@ def test_every_swarm_valkey_announces_its_service_name():
     assert "--replica-announce-ip valkey\n" in primary
     assert "--replica-announce-ip valkey-replica\n" in replica
     assert "VALKEY_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-0}" in replica
+
+
+@pytest.mark.parametrize("exists, calls", [
+    (True, ["service inspect corex_angie", "service rm corex_angie"]),
+    (False, ["service inspect corex_angie"]),
+])
+def test_swarm_removes_the_proxy_service_with_its_old_name(tmp_path, exists, calls):
+    """`stack deploy` keeps it otherwise, and with it ports 80 and 443."""
+    import subprocess
+
+    log, docker = tmp_path / "log", tmp_path / "docker"
+    docker.write_text(f'#!/bin/sh\necho "$@" >>{log}\n[ "$2" != inspect ] || exit {0 if exists else 1}\n')
+    docker.chmod(0o755)
+    command = f"{deploy._remove_old_proxy_cmd('corex')} && echo deployed"
+    done = subprocess.run(["sh", "-c", command], env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, text=True)
+    assert done.stdout.splitlines()[-1] == "deployed"
+    assert log.read_text().splitlines() == calls
+    assert "_remove_old_proxy_cmd(stack_name)" in inspect.getsource(deploy._deploy_swarm)

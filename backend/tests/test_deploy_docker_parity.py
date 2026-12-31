@@ -113,7 +113,10 @@ class TestDeployDockerTargetUnchanged:
         src = inspect.getsource(deploy_module._deploy_docker)
         assert "_compose_cmd" in src
         assert "_build_and_start" in src
-        assert '"up -d"' in src
+        # Without the option, the proxy container from before its service was
+        # renamed to `dataplane` keeps ports 80 and 443.
+        assert '"up -d --remove-orphans"' in src
+        assert '"up -d"' not in src
         assert '"restart' in src
         build_src = inspect.getsource(deploy_module._build_and_start)
         assert "build" in build_src
@@ -257,3 +260,17 @@ class TestEnsureMcpTokens:
         src = inspect.getsource(deploy_module._deploy_docker)
         assert "up -d --no-deps api mcp-gateway-rs mcp-server" in src
         assert "mcp_tokens_generated" not in src
+
+
+@pytest.mark.parametrize("engine, wanted", [("angie", {"api", "dataplane"}), ("haproxy", {"api", "dataplane"})])
+def test_the_proxy_is_built_by_its_name_in_the_compose_files(deploy_module, monkeypatch, engine, wanted):
+    import yaml
+
+    monkeypatch.setattr(deploy_module, "_COMPOSE_PROXY_ENGINE", engine)
+    assert deploy_module._compose_services({"api", "angie", "haproxy"}) == wanted
+    other = "haproxy" if engine == "angie" else "angie"
+    assert deploy_module._compose_services({other}) == set()
+
+    root = Path(deploy_module.__file__).parent
+    services = set(yaml.safe_load((root / "docker-compose.yml").read_text())["services"])
+    assert deploy_module._compose_services(deploy_module.BUILDABLE_SERVICES) <= services

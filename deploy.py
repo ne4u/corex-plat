@@ -438,6 +438,10 @@ def _build_and_start(
     `up` call (compose would otherwise try to rebuild the missing image
     itself and fail again).
 
+    Starting the whole project also removes the containers of services that it
+    no longer has. A proxy container from before the service was renamed to
+    `dataplane` would otherwise keep ports 80 and 443.
+
     Returns (rc, failed). A non-empty `failed` set means a partial deploy —
     callers must NOT upload the manifest so the next run retries them.
     """
@@ -470,7 +474,7 @@ def _build_and_start(
                 up_args = " ".join(s for s in all_svcs if s not in failed)
                 rc = _remote_docker(
                     host, user, ssh_pass, sudo_prefix, remote_path,
-                    _compose_cmd(ha_enabled, f"up -d {up_args}"),
+                    _compose_cmd(ha_enabled, f"up -d --remove-orphans {up_args}"),
                 )
             elif built:
                 # Couldn't enumerate services — at least start what built.
@@ -483,7 +487,7 @@ def _build_and_start(
         else:
             rc = _remote_docker(
                 host, user, ssh_pass, sudo_prefix, remote_path,
-                _compose_cmd(ha_enabled, "up -d"),
+                _compose_cmd(ha_enabled, "up -d --remove-orphans"),
             )
     elif built:
         rc = _remote_docker(
@@ -584,6 +588,17 @@ def _detect_ha_enabled(
 _COMPOSE_PROXY_ENGINE = "angie"
 
 
+def _without_other_proxy(targets: set[str]) -> set[str]:
+    """Build targets without the proxy that this installation does not run."""
+    return targets - ({"angie", "haproxy"} - {_COMPOSE_PROXY_ENGINE})
+
+
+def _compose_services(targets: set[str]) -> set[str]:
+    """Names of the build targets in the compose files, where the installed
+    proxy is always called `dataplane`."""
+    return {"dataplane" if t == _COMPOSE_PROXY_ENGINE else t for t in _without_other_proxy(targets)}
+
+
 def _compose_cmd(ha_enabled: bool, *args: str) -> str:
     """Build a docker compose command, including the HA and HAProxy overrides."""
     files = ["-f", "docker-compose.yml"]
@@ -621,6 +636,7 @@ def _detect_ha_state_change(
 # the corresponding HA service should also be rebuilt.
 _HA_COUNTERPARTS: dict[str, list[str]] = {
     "angie": ["angie2"],
+    "haproxy": ["angie2"],  # the same service, with the other image
     "policy-agent": ["policy-agent2"],
 }
 
@@ -780,9 +796,9 @@ def _print_deploy_plan(
     print("\n  Commands:")
     if full_redeploy:
         print("    docker compose build")
-        print("    docker compose up -d")
+        print("    docker compose up -d --remove-orphans")
     elif not services_to_rebuild and not services_to_restart:
-        print("    docker compose up -d")
+        print("    docker compose up -d --remove-orphans")
     else:
         if services_to_rebuild:
             build_targets = " ".join(sorted(services_to_rebuild))
@@ -1077,6 +1093,11 @@ def _deploy_docker(args: argparse.Namespace) -> int:
             services_to_rebuild |= ha_additions
             print(f"\n  HA counterparts added to rebuild: {', '.join(sorted(ha_additions))}")
 
+    # From here on by their names in the compose files.
+    global _COMPOSE_PROXY_ENGINE
+    _COMPOSE_PROXY_ENGINE = _remote_proxy_engine(host, user, ssh_password, remote_path) or args.proxy
+    services_to_rebuild = _compose_services(services_to_rebuild)
+
     # Print deploy plan
     _print_deploy_plan(
         services_to_rebuild, services_to_restart, full_redeploy, all_changes, args.force_rebuild
@@ -1147,14 +1168,14 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         print("\nFull redeploy — building and starting all services...")
         rc, failed_builds = _build_and_start(
             host, user, ssh_password, sudo_prefix, remote_path, ha_enabled,
-            set(BUILDABLE_SERVICES), include_other_services=True,
+            _compose_services(BUILDABLE_SERVICES), include_other_services=True,
         )
     elif not services_to_rebuild and not services_to_restart:
         # No changes — ensure all containers are running (no build)
         print("\nNo changes — ensuring all services are running...")
         rc = _remote_docker(
             host, user, ssh_password, sudo_prefix, remote_path,
-            _compose_cmd(ha_enabled, "up -d"),
+            _compose_cmd(ha_enabled, "up -d --remove-orphans"),
         )
     elif services_to_rebuild:
         # Rebuild changed services (with layer cache, no --no-cache)
@@ -1263,11 +1284,19 @@ def _stack_cmd(stack_name: str, *args: str) -> str:
     return f"docker stack deploy {files} {stack_name} " + " ".join(args)
 
 
-def _record_remote_proxy_engine(
-    host: str, user: str, ssh_password: str, sudo_prefix: str, remote_path: str, wanted: str, explicit: bool
-) -> str:
-    """Keep the engine already on the host. A new deploy writes `--proxy`."""
-    global _COMPOSE_PROXY_ENGINE
+def _remove_old_proxy_cmd(stack_name: str) -> str:
+    """Remove the proxy service from before it was renamed to `dataplane`.
+
+    `docker stack deploy` keeps services that the stack file no longer has, and
+    this one would keep ports 80 and 443. Not `--prune`: that also removes what
+    was added with another file, such as docker-swarm.xdp.yml.
+    """
+    old = shlex.quote(f"{stack_name}_angie")
+    return f"{{ ! docker service inspect {old} >/dev/null 2>&1 || docker service rm {old}; }}"
+
+
+def _remote_proxy_engine(host: str, user: str, ssh_password: str, remote_path: str) -> str:
+    """The proxy in the .env of the host, or "" if it names none."""
     rc, out = _ssh_capture(
         host, user,
         f"cd {shlex.quote(remote_path)} && "
@@ -1275,8 +1304,17 @@ def _record_remote_proxy_engine(
         f'echo "${{COREX_PROXY_ENGINE:-}}"',
         ssh_password,
     )
-    current = (out.strip().splitlines()[-1] if rc == 0 and out.strip() else "") or ""
-    if current in ("angie", "haproxy"):
+    current = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
+    return current if current in ("angie", "haproxy") else ""
+
+
+def _record_remote_proxy_engine(
+    host: str, user: str, ssh_password: str, sudo_prefix: str, remote_path: str, wanted: str, explicit: bool
+) -> str:
+    """Keep the engine already on the host. A new deploy writes `--proxy`."""
+    global _COMPOSE_PROXY_ENGINE
+    current = _remote_proxy_engine(host, user, ssh_password, remote_path)
+    if current:
         if explicit and wanted != current:
             print(
                 f"Error: this deploy already runs {current}; changing the proxy is a new install.",
@@ -1483,7 +1521,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
 
     if services_to_rebuild or full_redeploy:
         print(f"\nBuilding images on remote (tag: {image_tag})...")
-        for service in sorted(services_to_rebuild if services_to_rebuild else BUILDABLE_SERVICES):
+        for service in sorted(_without_other_proxy(services_to_rebuild or BUILDABLE_SERVICES)):
             image_name = SWARM_IMAGE_NAMES.get(service, f"corex-{service}")
             full_name = f"{image_name}:{image_tag}"
             if registry:
@@ -1549,6 +1587,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
 
     deploy_cmd = (
         f"cd {shlex.quote(remote_path)} && "
+        f"{_remove_old_proxy_cmd(stack_name)} && "
         f"set -a && . ./.env && set +a && "
         f"{stack_env_prefix}"
         f"{_stack_cmd(stack_name)}"

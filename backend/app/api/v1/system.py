@@ -162,7 +162,8 @@ def system_health(
         "angie_api": {"available": angie_ok, "url": settings.ANGIE_API_URL},
         "proxy_engine": installed_engine(db),
         "proxy_engine_label": engine_label(installed_engine(db)),
-        "proxy_version": (get_runtime().dataplane_version() or "").splitlines()[0] if angie_ok else None,
+        # Unknown on Swarm, where the api cannot run commands in the proxy.
+        "proxy_version": next(iter((get_runtime().dataplane_version() or "").splitlines()), None) if angie_ok else None,
         "database": _database_health(db),
         "valkey": valkey,
         "docker": {"available": rt_desc.get("available", False), "error": rt_desc.get("error")},
