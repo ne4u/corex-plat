@@ -167,6 +167,14 @@ def _listener_certs(listener: Listener, db: Session) -> list[str]:
     return out
 
 
+def refresh_combined_certs(db: Session) -> None:
+    """Rewrite the combined PEMs HAProxy binds. Renewal updates the source files
+    in place, and a reload alone would keep serving the previous copy."""
+    listeners = db.query(Listener).filter(Listener.ssl_enabled.is_(True)).all()
+    for listener in listeners:
+        _listener_certs(listener, db)
+
+
 def _raw_options(options: Any) -> list[str]:
     lines: list[str] = []
     if not isinstance(options, list):
@@ -427,14 +435,21 @@ def generate_recode_profiles(db: Session) -> str:
 
 def generate_policy_backend() -> str:
     sock = getattr(settings, "POLICY_AGENT_SOCKET", "unix:/run/xngin/policy.sock")
-    path = sock.removeprefix("unix:").removeprefix("unix@")
-    if not path.startswith("/"):
-        path = "/run/xngin/policy.sock"
+    # Swarm sets tcp:host:port. HAProxy wants host:port, or unix@/path.
+    target = sock.removeprefix("tcp:")
+    if target.startswith("unix:"):
+        target = target.removeprefix("unix:")
+    if target.startswith("/"):
+        server = f"unix@{target}"
+    elif ":" in target and not target.startswith("unix@"):
+        server = _safe_token(target)
+    else:
+        server = "unix@/run/xngin/policy.sock"
     return (
         "backend policy\n"
         "    mode tcp\n"
         "    timeout server 30s\n"
-        f"    server a1 unix@{path}\n\n"
+        f"    server a1 {server}\n\n"
     )
 
 
@@ -785,6 +800,16 @@ def validate_config_text_local(config_text: str) -> tuple[bool, str]:
 
 
 def reload_haproxy(*, reload_agent: bool = True) -> dict[str, Any]:
+    from app.core.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        refresh_combined_certs(db)
+    except Exception as exc:
+        return {"status": "error", "message": f"Could not refresh HAProxy certificates: {exc}"}
+    finally:
+        db.close()
+
     if getattr(settings, "SWARM_MODE", False):
         from . import ha as ha_service
 

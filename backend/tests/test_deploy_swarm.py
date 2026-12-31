@@ -275,6 +275,15 @@ def test_swarm_sentinels_have_the_settings_of_the_file():
             assert line in script
 
 
+def test_swarm_dataplane_keeps_the_angie_task_name():
+    """Config pushes and the remote node API still address tasks.angie."""
+    service = _swarm_services()["dataplane"]
+    assert service["networks"]["corex-net"]["aliases"] == ["angie", "haproxy"]
+    environment = dict(line.split("=", 1) for line in _swarm_services()["api"]["environment"])
+    assert environment["HAPROXY_INSTANCES"] == "${HAPROXY_INSTANCES:-angie=http://tasks.angie:9100}"
+    assert environment["REMOTE_NODE_API_URL"] == "${REMOTE_NODE_API_URL:-http://tasks.angie:9100}"
+
+
 def test_swarm_angie_asks_the_agent_over_tcp():
     """.env has the unix socket of the other installations, and must not win."""
     assert "POLICY_AGENT_SOCKET=tcp:policy-agent:9000" in _swarm_services()["api"]["environment"]

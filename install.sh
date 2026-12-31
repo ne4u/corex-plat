@@ -871,7 +871,7 @@ provided_env_value() {
 }
 
 record_proxy_engine() {
-    local env_file="$1" current wanted
+    local env_file="$1" fresh="${2:-0}" current wanted
     current=$(env_get COREX_PROXY_ENGINE "$env_file")
     [ -n "$current" ] || current=angie
     case "$current" in
@@ -884,7 +884,9 @@ record_proxy_engine() {
             angie|haproxy) ;;
             *) die "--proxy must be angie or haproxy" ;;
         esac
-        if [ -n "$(env_get COREX_PROXY_ENGINE "$env_file")" ] && [ "$wanted" != "$current" ]; then
+        # A new .env is copied from .env.example, which already says angie.
+        # That default is not an existing install, so --proxy may still choose.
+        if [ "$fresh" -eq 0 ] && [ -n "$(env_get COREX_PROXY_ENGINE "$env_file")" ] && [ "$wanted" != "$current" ]; then
             die "this install already runs $current; changing the proxy is a new install"
         fi
         current="$wanted"
@@ -921,7 +923,7 @@ create_or_update_env() {
         fi
 
         generate_node_api_login "$env_file"
-        record_proxy_engine "$env_file"
+        record_proxy_engine "$env_file" 1
 
         # PostgreSQL has explicit operational defaults; make them visible in the
         # generated env rather than relying on compose-file fallbacks.

@@ -44,7 +44,7 @@ def test_rejected_reload_restores_the_previous_config(tmp_path, monkeypatch):
     assert config.read_text() == "old\n"
 
 
-def test_backend_reload_treats_master_success_zero_as_rejected(monkeypatch):
+def test_backend_reload_treats_master_success_zero_as_rejected(db, monkeypatch):
     from app.services import haproxy
 
     class Runtime:

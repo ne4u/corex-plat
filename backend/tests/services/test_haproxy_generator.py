@@ -121,6 +121,51 @@ def test_tls_listener_without_a_certificate_fails(db):
         raise AssertionError("TLS listener without a certificate was generated")
 
 
+def test_policy_backend_uses_the_swarm_tcp_socket(monkeypatch):
+    monkeypatch.setattr(haproxy.settings, "POLICY_AGENT_SOCKET", "tcp:policy-agent:9000")
+    cfg = haproxy.generate_policy_backend()
+    assert "server a1 policy-agent:9000" in cfg
+    assert "unix@" not in cfg
+
+
+def test_reload_rewrites_combined_certificates(db, tmp_path, monkeypatch):
+    from app.models.models import Certificate
+
+    cert_dir = tmp_path / "certs" / "site"
+    cert_dir.mkdir(parents=True)
+    bundle = cert_dir / "haproxy.pem"
+    key = cert_dir / "privkey.pem"
+    bundle.write_text("OLD CERT\nOLD PRIVATE KEY\n")
+    key.write_text("OLD PRIVATE KEY\n")
+    cert = Certificate(name="site", domain="site.test", cert_path=str(bundle), key_path=str(key))
+    db.add(cert)
+    db.flush()
+    _backend, listener = _http_stack(db, ssl_enabled=True, bind_port=443)
+    listener.certificate_id = cert.id
+    db.commit()
+
+    class Runtime:
+        def reload_agent(self):
+            return None
+
+        def dataplane_exec(self, command, timeout=15):
+            return 0, "Success=1\n"
+
+    monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(tmp_path / "certs"))
+    monkeypatch.setattr(haproxy.settings, "SWARM_MODE", False)
+    monkeypatch.setattr("app.services.runtime.get_runtime", lambda: Runtime())
+    haproxy.refresh_combined_certs(db)
+    dest = tmp_path / "certs" / "haproxy" / "site.pem"
+    assert "OLD CERT" in dest.read_text()
+
+    bundle.write_text("NEW CERT\nNEW PRIVATE KEY\n")
+    key.write_text("NEW PRIVATE KEY\n")
+    result = haproxy.reload_haproxy(reload_agent=False)
+    assert result["status"] == "ok"
+    assert "NEW CERT" in dest.read_text()
+    assert "OLD CERT" not in dest.read_text()
+
+
 def test_combined_certificate_is_private(tmp_path, monkeypatch):
     cert = tmp_path / "fullchain.pem"
     key = tmp_path / "privkey.pem"
