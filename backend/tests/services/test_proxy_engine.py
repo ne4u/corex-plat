@@ -1,8 +1,46 @@
 """Install-time proxy engine: default Angie, persistence, and mixed HA refusal."""
 
+from pathlib import Path
+
 import pytest
 from app.services import proxy_engine
 from app.services.settings import get_setting, set_setting
+
+
+def test_ha_apply_uses_the_installed_engine():
+    source = Path(__file__).resolve().parents[2] / "app" / "api" / "v1" / "ha.py"
+    text = source.read_text()
+    assert "from ...services.proxy_engine import applied_config, apply_locked, undo_apply, write_config" in text
+    assert "from ...services.angie import applied_config" not in text
+
+
+def test_ha_apply_writes_haproxy_config_when_that_engine_is_installed(client, db, monkeypatch):
+    from app.core.config import get_settings
+    from app.services import ha as ha_service
+    from app.services import node_sync
+    from tests.factories import make_backend, make_listener, make_server
+
+    set_setting(db, "proxy_engine", "haproxy")
+    backend = make_backend(db, name="web")
+    make_server(db, backend.id, address="10.0.0.8", port=8080)
+    make_listener(db, backend=backend, name="edge")
+    db.commit()
+    monkeypatch.setattr(node_sync, "send_files", lambda db: {})
+    monkeypatch.setattr(node_sync, "sync_nodes", lambda db, **kwargs: {})
+    monkeypatch.setattr(
+        ha_service,
+        "push_config_to_all_instances",
+        lambda db, config, failed: {"local": {"status": "ok"}},
+    )
+
+    response = client.post("/api/v1/ha/apply")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    written = Path(get_settings().HAPROXY_CONFIG_PATH).read_text()
+    assert "frontend edge" in written
+    assert "filter xngin" in written
+    assert "server {" not in written
 
 
 def test_missing_engine_is_angie(db, monkeypatch):

@@ -2,7 +2,7 @@
 """Remote-node receiver — the HAProxy-side API the backend talks to.
 
     POST /config   raw haproxy.cfg text → `haproxy -c` → write → master reload
-    POST /reload   re-validate + SIGUSR2 the running master
+    POST /reload   re-validate + master CLI reload
     GET  /files    checksums of the config, the bundle and the policy files
     PUT  /files/<path>     write one policy file (X-Sha256: its checksum)
     DELETE /files/<path>   delete one from a folder of policy files
@@ -27,7 +27,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -45,14 +44,9 @@ BUNDLE_PATH = os.environ.get("POLICY_AGENT_CONFIG_PATH", "/app/data/policy-agent
 PID_PATH = os.environ.get("HAPROXY_PID_PATH", "/run/haproxy.pid")
 HAPROXY = os.environ.get("HAPROXY_BINARY_PATH", "/usr/local/sbin/haproxy")
 SOCKET_PATH = os.environ.get("HAPROXY_SOCKET_PATH", "/var/run/haproxy.sock")
-ANGIE = HAPROXY
-STATUS_URL = ""
-STATUS_USER = None
-STATUS_PASSWORD = ""
-# How long Angie gets to take over a config before the reload counts as
-# rejected. Angie retries a port it cannot bind for 2.5 s. The backend waits
-# 30 s for an answer, and `angie -t` may use 15 s of that.
-RELOAD_TIMEOUT = 10.0
+MASTER_SOCKET = os.environ.get("HAPROXY_MASTER_SOCKET_PATH", "/var/run/haproxy-master.sock")
+# The backend waits 30 s for an answer, and `haproxy -c` may use 15 s of that.
+RELOAD_TIMEOUT = 20.0
 # One at a time, or a reload could pass for the success of another.
 _reload_lock = threading.Lock()
 
@@ -62,11 +56,6 @@ SYNC_FILES = re.compile(r"[\w-][\w.-]*\.mmdb|page-protect-beacon\.js")
 # A file is refused if it would leave less than this free on the disk.
 MIN_FREE = 256 * 1024 * 1024
 TMP_PREFIX = ".receiver-"
-
-# What this image had before ngx_http_recode_module.so.
-OLD_MODULES = re.compile(
-    rb'^([ \t]*load_module\s+"?\S*/ngx_http_)(?:brotli_filter|brotli_static|zstd_filter|zstd_static|image_filter)'
-    rb'(_module\.so"?;).*\n', re.M)
 
 STARTED = time.time()
 
@@ -93,8 +82,7 @@ def _update_config(path: str) -> None:
             os.fchown(f.fileno(), was.st_uid, was.st_gid)
             os.fchmod(f.fileno(), was.st_mode & 0o777)
         os.replace(path + ".start", path)
-        sys.stderr.write(f"receiver: {path} is for an older image. It now loads ngx_http_recode_module.so "
-                         "instead of modules that are gone. The next Apply writes a new one.\n")
+        sys.stderr.write(f"receiver: {path} was rewritten for this image. The next Apply writes a new one.\n")
 
 
 def _data_dir() -> str:
@@ -249,52 +237,47 @@ def _status(path: str = "", timeout: float = 5):
     return rows
 
 
-def _config_in_use():
-    """Master pid changes across a successful HAProxy reload."""
-    return _master_pid()
+def _master_reload() -> str:
+    """Ask the master CLI to reload. HAProxy answers Success=1 or Success=0."""
+    import socket as unix_socket
+
+    sock = unix_socket.socket(unix_socket.AF_UNIX, unix_socket.SOCK_STREAM)
+    sock.settimeout(RELOAD_TIMEOUT)
+    try:
+        sock.connect(MASTER_SOCKET)
+        sock.sendall(b"reload\n")
+        sock.shutdown(unix_socket.SHUT_WR)
+        chunks = []
+        while True:
+            piece = sock.recv(65536)
+            if not piece:
+                break
+            chunks.append(piece)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    finally:
+        sock.close()
 
 
 def _reload() -> dict:
-    """The answer to the backend. `rejected`: Angie does not use the config file.
-    `notice`: what could not be checked."""
+    """The answer to the backend. `rejected`: HAProxy still runs the previous config."""
     ok, out = _validate(CONFIG_PATH)
     if not ok:
         return {"status": "error", "rejected": True, "message": f"config test failed: {out}"}
-    pid = _master_pid()
-    if pid is None:
-        return {"status": "error", "message": f"no master pid at {PID_PATH}"}
-    before = _config_in_use()
     try:
-        os.kill(pid, signal.SIGUSR2)
+        answer = _master_reload()
     except OSError as e:
-        return {"status": "error", "message": f"SIGUSR2 failed: {e}"}
-    # Angie can still reject a config that passed the test, and then keeps the
-    # old one.
-    asked = time.monotonic()
-    deadline = asked + RELOAD_TIMEOUT
-    unchanged = None  # when the status API last showed the old config
-    while before is not None and time.monotonic() < deadline:
-        time.sleep(0.2)
-        asked = time.monotonic()
-        now = _config_in_use()
-        if now is not None and now != before:
-            return {"status": "ok", "message": "reloaded"}
-        if now is not None:
-            unchanged = asked
-    # A missed answer or two do not hide a rejection. But a longer silence can
-    # also mean that the new config has another password for the status API.
-    if unchanged is None or asked - unchanged >= 3:
-        return {"status": "ok", "message": "told to reload", "notice": (
-            "Angie's status API did not answer, so it is not known whether Angie uses the new "
-            "configuration. Check ANGIE_STATUS_URL, ANGIE_STATS_USER and ANGIE_STATS_PASS.")}
-    return {"status": "error", "rejected": True, "message": (
-        "Angie rejected the new configuration and still runs the previous one. The Angie log on this "
-        "node has the reason. If it says that an address is already in use, disable all listeners on "
-        "that port and Apply, then enable them and Apply again.")}
+        return {"status": "error", "message": f"HAProxy master reload failed: {e}"}
+    if "Success=0" in answer:
+        return {"status": "error", "rejected": True, "message": (
+            "HAProxy rejected the new configuration and still runs the previous one."),
+            "output": answer}
+    if "Success=1" in answer:
+        return {"status": "ok", "message": "reloaded"}
+    return {"status": "error", "message": f"HAProxy master reload gave no result: {answer}"}
 
 
 def _install(tmp: str) -> dict:
-    """Make this checked file the config and reload Angie. If Angie rejects it,
+    """Make this checked file the config and reload HAProxy. If HAProxy rejects it,
     the old file comes back, so that the next start works."""
     try:
         with open(CONFIG_PATH, "rb") as f:
@@ -461,7 +444,7 @@ class Handler(BaseHTTPRequestHandler):
                         pass
             self._send_result(result)
         elif self.path == "/bundle":
-            # Policy-agent bundle — written next to angie.conf; the
+            # Policy-agent bundle, written next to haproxy.cfg. The
             # agent's mtime watcher picks it up (no signal needed).
             length = int(self.headers.get("Content-Length") or 0)
             text = self.rfile.read(length)

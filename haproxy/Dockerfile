@@ -75,4 +75,4 @@ RUN chmod +x /entrypoint.sh /usr/local/bin/keepalived_notify.sh \
     && mkdir -p /app/data /run/xngin /var/run
 EXPOSE 80 443 443/udp 8404 9100
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["haproxy", "-W", "-db", "-f", "/app/data/haproxy.cfg", "-p", "/run/haproxy.pid"]
+CMD ["haproxy", "-W", "-db", "-f", "/app/data/haproxy.cfg", "-p", "/run/haproxy.pid", "-S", "/var/run/haproxy-master.sock"]

@@ -1528,6 +1528,11 @@ swarm_deploy() {
     stack_env+=(
         "SWARM_API_IMAGE=$(swarm_image_ref corex-plat-api)"
         "SWARM_ANGIE_IMAGE=$(swarm_image_ref "$(proxy_image_name)")"
+    )
+    if [ "$(env_get COREX_PROXY_ENGINE "$INSTALL_DIR/.env")" = "haproxy" ]; then
+        stack_env+=("SWARM_HAPROXY_IMAGE=$(swarm_image_ref "$(proxy_image_name)")")
+    fi
+    stack_env+=(
         "SWARM_POLICY_AGENT_IMAGE=$(swarm_image_ref corex-plat-policy-agent)"
         "SWARM_FRONTEND_IMAGE=$(swarm_image_ref corex-plat-frontend)"
         "SWARM_MCP_GATEWAY_RS_IMAGE=$(swarm_image_ref corex-plat-mcp-gateway-rs)"

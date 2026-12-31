@@ -95,7 +95,7 @@ def apply_ha_config(
     writes files to disk, and pushes to every instance's Data Plane API.
     Returns per-instance push results.
     """
-    from ...services.angie import applied_config, apply_locked, undo_apply, write_config
+    from ...services.proxy_engine import applied_config, apply_locked, undo_apply, write_config
 
     try:
         from ...services import ha as _ha

@@ -14,7 +14,7 @@ services:
       - ANGIE_CONFIG_PATH=/app/data/haproxy.cfg
 
   dataplane:
-    image: ${SWARM_ANGIE_IMAGE:-corex-plat-haproxy:latest}
+    image: ${SWARM_HAPROXY_IMAGE:-corex-plat-haproxy:latest}
     volumes:
       - ${DATA_DIR:-./data}/haproxy:/app/data
       - ${DATA_DIR:-./data}/certs:/app/certs

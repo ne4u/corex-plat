@@ -120,13 +120,34 @@ def applied_config(db: Session) -> AppliedConfig:
     )
 
 
-def _combined_pem(cert_path: str, key_path: str, dest: Path) -> str:
-    """HAProxy `crt` wants the certificate and the key in one file."""
+def _write_private(dest: Path, text: str) -> None:
+    """Replace a file that holds a private key. Mode 0600, visible only when complete."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, dest)
+        os.chmod(dest, 0o600)
+    except Exception:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _combined_pem(cert_path: str, key_path: str, dest: Path) -> str:
+    """HAProxy `crt` wants the certificate and the key in one file.
+
+    The file lives under CERT_DIR, which every node mounts. Combined PEMs are
+    not copied through the receiver: that channel carries policy files, and
+    certificates stay on the shared cert volume.
+    """
     cert = Path(cert_path).read_text()
     key = Path(key_path).read_text() if key_path and Path(key_path).exists() else ""
     text = cert if "PRIVATE KEY" in cert else cert.rstrip() + "\n" + key
-    dest.write_text(text)
+    _write_private(dest, text)
     return str(dest)
 
 
@@ -134,13 +155,15 @@ def _listener_certs(listener: Listener, db: Session) -> list[str]:
     from app.services.angie import _listener_cert_records
 
     out: list[str] = []
-    cert_dir = _config_dir() / "haproxy-certs"
+    cert_dir = Path(settings.CERT_DIR) / "haproxy"
     for cert, pem, key in _listener_cert_records(listener, db):
         dest = cert_dir / f"{_safe_name(getattr(cert, 'name', None) or str(cert.id))}.pem"
         try:
             out.append(_combined_pem(pem, key, dest))
         except OSError as exc:
-            logger.warning("Could not write HAProxy certificate %s: %s", dest, exc)
+            raise ValueError(
+                f"listener '{listener.name}': could not write HAProxy certificate {dest}: {exc}"
+            ) from exc
     return out
 
 
@@ -196,6 +219,8 @@ def _server_line(backend: Backend, server: Server) -> str:
         parts.append(f"track {_safe_token(server.track)}")
     if server.backup:
         parts.append("backup")
+    if backend.fcgi_app_id:
+        parts.append("proto fcgi")
     if server.slowstart:
         parts.append(f"slowstart {int(server.slowstart)}s")
     if server.ssl or backend.upstream_tls_enabled:
@@ -240,7 +265,16 @@ def _rule_acl(rule: BackendRule, index: int) -> tuple[str, str]:
 
 
 def _xngin_filter(db: Session, listener: Listener, backend_id: int | None) -> str:
-    flags = ["agent", "policy", "timeout", "6s"]
+    peers = [
+        _safe_name(b.name)
+        for b in db.query(Backend).all()
+        if (b.protocol or "http") != "tcp" and b.servers and b.health_check_enabled
+    ]
+    agent = "policy"
+    if peers:
+        # xngin takes peers on the agent argument, not as a separate keyword.
+        agent += ",peers=" + "+".join(peers)
+    flags = ["agent", agent, "timeout", "6s"]
     if listener.ssl_enabled and _capture_on(db, "ja4_enabled"):
         flags.append("tls-inspect")
     if _capture_on(db, "ja4t_enabled"):
@@ -255,13 +289,6 @@ def _xngin_filter(db: Session, listener: Listener, backend_id: int | None) -> st
     ])
     fail = "close" if _truthy((listener.options or {}).get("xngin_fail_close")) else "open"
     flags.extend(["fail", fail])
-    peers = [
-        _safe_name(b.name)
-        for b in db.query(Backend).all()
-        if (b.protocol or "http") != "tcp" and b.servers and b.health_check_enabled
-    ]
-    if peers:
-        flags.append("peers=" + "+".join(peers))
     waf = _safe_token(str((listener.options or {}).get("waf_profile") or "default"))
     vars_ = [
         f'var listener_id "{listener.id}"',
@@ -300,7 +327,6 @@ def generate_global_section(db: Session) -> str:
         f"    maxconn {maxconn}",
         "    pidfile /run/haproxy.pid",
         f"    stats socket {settings.HAPROXY_SOCKET_PATH} mode 600 expose-fd listeners level admin",
-        f"    stats socket {settings.HAPROXY_MASTER_SOCKET_PATH} mode 600 level admin",
         "    stats timeout 30s",
         "    chroot /",
         "    tune.stick-counters 6",
@@ -463,7 +489,7 @@ def generate_fcgi_app(app: FcgiApp) -> str:
         lines.append(f"    index {_safe_token(app.index)}")
     if app.path_info:
         lines.append(f"    path-info {_safe_token(app.path_info)}")
-    lines.append("    keep-conn" if app.keep_conn else "    no keep-conn")
+    lines.append("    option keep-conn" if app.keep_conn else "    no option keep-conn")
     return "\n".join(lines) + "\n\n"
 
 
@@ -499,7 +525,10 @@ def generate_backend(backend: Backend, db: Session) -> str:
             expire = _safe_token(backend.stick_table_expire or "30m")
             kind = _safe_token(backend.stick_table_type or "ip")
             lines.append(f"    stick-table type {kind} size {size} expire {expire}")
-            lines.append("    stick on src" if kind == "ip" else f"    stick on {kind}")
+            # `stick on` needs a fetch. The table type is not a fetch, so only
+            # an IP table can stick on the client address.
+            if kind == "ip":
+                lines.append("    stick on src")
         cache = backend.cache_config
         if cache and cache.haproxy_enabled:
             cache_name = f"cache_{name}"
@@ -560,6 +589,8 @@ def generate_frontend(listener: Listener, db: Session) -> str:
     mode = "tcp" if (listener.protocol or listener.mode) == "tcp" else "http"
     bind = f"bind {address}:{port}"
     certs = _listener_certs(listener, db) if listener.ssl_enabled else []
+    if listener.ssl_enabled and not certs:
+        raise ValueError(f"listener '{listener.name}': TLS is enabled but no certificate is available")
     if listener.ssl_enabled and certs:
         alpn = _safe_token(listener.alpn or ("h2,http/1.1" if listener.http2 else "http/1.1"))
         bind += " ssl " + " ".join(f"crt {path}" for path in certs) + f" alpn {alpn}"
@@ -591,7 +622,7 @@ def generate_frontend(listener: Listener, db: Session) -> str:
         '\\"backend\\":\\"%b\\",'
         '\\"server\\":\\"%s\\",'
         '\\"method\\":\\"%HM\\",'
-        '\\"host\\":\\"%[req.hdr(host)]\\",'
+        '\\"host\\":\\"%[var(txn.host)]\\",'
         '\\"uri\\":\\"%HP\\",'
         '\\"status\\":%ST,'
         '\\"bytes\\":%B,'
@@ -605,6 +636,8 @@ def generate_frontend(listener: Listener, db: Session) -> str:
     if default and default.restore_client_ip:
         header = _safe_token(default.client_ip_header or "X-Forwarded-For")
         lines.append(f"    http-request set-src hdr_ip({header}) if {{ hdr({header}) -m found }}")
+    # log-format cannot read request headers directly; capture Host first.
+    lines.append("    http-request set-var(txn.host) req.hdr(host)")
     lines.append("    http-request set-var(txn.backend_id) str(" + (str(default.id) if default else "0") + ")")
     rules = (
         db.query(BackendRule)
@@ -722,16 +755,19 @@ def validate_config_text(config_text: str) -> tuple[bool, str]:
         with os.fdopen(fd, "w") as fh:
             fh.write(config_text)
         ok, out = _check_runtime(tmp)
-        if ok or "failed" not in out.lower() and "not" not in out.lower():
-            if ok:
-                return True, out
+        # The runtime prefixes its own failures. A HAProxy alert is the check
+        # itself, even when that alert contains "not found".
+        runtime_unavailable = out.startswith("angie container check failed:")
+        if not runtime_unavailable:
+            return ok, out
         local_ok, local_out = _check_local(tmp)
         if local_ok:
             return True, local_out
-        # Tests and API hosts often have neither the container nor the binary.
-        if "No such file" in local_out or "not found" in local_out.lower() or "docker" in out.lower():
-            return True, local_out or out
-        return False, out or local_out
+        # Unit tests have neither the container nor the binary.
+        binary = str(getattr(settings, "HAPROXY_BINARY_PATH", "haproxy"))
+        if "No such file or directory" in local_out and binary in local_out:
+            return True, local_out
+        return False, local_out or out
     finally:
         Path(tmp).unlink(missing_ok=True)
 
@@ -746,15 +782,6 @@ def validate_config_text_local(config_text: str) -> tuple[bool, str]:
         return _check_local(tmp)
     finally:
         Path(tmp).unlink(missing_ok=True)
-
-
-def _master_pid() -> int | None:
-    for path in ("/run/haproxy.pid", "/var/run/haproxy.pid"):
-        try:
-            return int(Path(path).read_text().strip().split()[0])
-        except (OSError, ValueError):
-            continue
-    return None
 
 
 def reload_haproxy(*, reload_agent: bool = True) -> dict[str, Any]:
@@ -776,20 +803,23 @@ def reload_haproxy(*, reload_agent: bool = True) -> dict[str, Any]:
                 runtime.reload_agent()
             except Exception as exc:
                 logger.warning("policy-agent reload signal failed: %s", exc)
-        if not runtime.reload_dataplane():
-            return {"status": "error", "message": "HAProxy reload failed (master reload not delivered)"}
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            code, _out = runtime.dataplane_exec(
-                ["sh", "-c", f"echo show info | socat stdio {settings.HAPROXY_SOCKET_PATH}"],
-                timeout=5,
-            )
-            if code == 0:
-                return {"status": "ok", "message": "HAProxy reloaded"}
-            time.sleep(0.2)
-        return {"status": "ok", "message": "HAProxy was told to reload", "notice": (
-            "The stats socket did not answer, so it is not known whether HAProxy uses the new configuration."
-        )}
+        master = settings.HAPROXY_MASTER_SOCKET_PATH
+        code, out = runtime.dataplane_exec(
+            ["sh", "-c", f"printf 'reload\\n' | socat stdio {master}"],
+            timeout=30,
+        )
+        if code != 0:
+            return {"status": "error", "message": f"HAProxy master reload failed: {out}"}
+        if "Success=0" in out:
+            return {
+                "status": "error",
+                "rejected": True,
+                "message": "HAProxy rejected the new configuration and still runs the previous one.",
+                "output": out,
+            }
+        if "Success=1" in out:
+            return {"status": "ok", "message": "HAProxy reloaded"}
+        return {"status": "error", "message": f"HAProxy master reload gave no result: {out}"}
 
 
 def write_config(

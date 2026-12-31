@@ -21,7 +21,7 @@ def test_http_listener_emits_xngin_filter_and_policy_backend(db):
     cfg = haproxy.generate_config(db)
     assert "backend policy" in cfg
     assert "server a1 unix@/run/xngin/policy.sock" in cfg
-    assert "filter xngin agent policy timeout 6s" in cfg
+    assert "filter xngin agent policy,peers=web timeout 6s" in cfg
     assert "ja4h-h3-host" in cfg
     assert "request-body hold" in cfg
     assert "fail open" in cfg
@@ -94,8 +94,53 @@ def test_tls_quic_redirect_headers_and_fastcgi(db, monkeypatch):
     assert "http-request redirect location https://example.test/new code 302 if redir_" in cfg
     assert "http-request add-header X-Trace 1" in cfg
     assert "fcgi-app php" in cfg
+    assert "option keep-conn" in cfg
     assert "use-fcgi-app php" in cfg
+    assert "proto fcgi" in cfg
     assert "tune.bufsize 65536" in cfg
+
+
+def test_non_ip_stick_table_does_not_stick_on_the_table_type(db):
+    backend, _listener = _http_stack(db)
+    backend.stick_table = True
+    backend.stick_table_type = "string"
+    db.commit()
+    cfg = haproxy.generate_config(db)
+    assert "stick-table type string" in cfg
+    assert "stick on string" not in cfg
+    assert "stick on src" not in cfg
+
+
+def test_tls_listener_without_a_certificate_fails(db):
+    _http_stack(db, ssl_enabled=True, bind_port=443)
+    try:
+        haproxy.generate_config(db)
+    except ValueError as exc:
+        assert "no certificate" in str(exc)
+    else:
+        raise AssertionError("TLS listener without a certificate was generated")
+
+
+def test_combined_certificate_is_private(tmp_path, monkeypatch):
+    cert = tmp_path / "fullchain.pem"
+    key = tmp_path / "privkey.pem"
+    cert.write_text("CERT\n")
+    key.write_text("PRIVATE KEY\n")
+    dest = tmp_path / "site.pem"
+    haproxy._combined_pem(str(cert), str(key), dest)
+    assert dest.stat().st_mode & 0o777 == 0o600
+    assert "PRIVATE KEY" in dest.read_text()
+
+
+def test_runtime_rejection_is_not_treated_as_success(monkeypatch):
+    monkeypatch.setattr(
+        haproxy,
+        "_check_runtime",
+        lambda path: (False, "[ALERT] certificate file '/missing.pem' not found"),
+    )
+    ok, out = haproxy.validate_config_text("global\n")
+    assert ok is False
+    assert "not found" in out
 
 
 def test_haproxy_tuning_overrides_defaults(db):
