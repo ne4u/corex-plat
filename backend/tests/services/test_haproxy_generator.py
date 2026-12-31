@@ -130,6 +130,19 @@ def test_policy_backend_uses_the_swarm_tcp_socket(monkeypatch):
     assert "unix@" not in cfg
 
 
+def _combined_dest(cert_root, cert):
+    return cert_root / "haproxy" / f"{cert.id}-{cert.name}.pem"
+
+
+def _record_applied_config(db, config_dir, monkeypatch):
+    cfg_path = config_dir / "haproxy.cfg"
+    monkeypatch.setattr(haproxy.settings, "HAPROXY_CONFIG_PATH", str(cfg_path))
+    text = haproxy.generate_config(db)
+    cfg_path.write_text(text)
+    Path(f"{cfg_path}.applied").write_text(text)
+    return text
+
+
 def test_reload_rewrites_combined_certificates(db, tmp_path, monkeypatch):
     from app.models.models import Certificate
 
@@ -156,8 +169,8 @@ def test_reload_rewrites_combined_certificates(db, tmp_path, monkeypatch):
     monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(tmp_path / "certs"))
     monkeypatch.setattr(haproxy.settings, "SWARM_MODE", False)
     monkeypatch.setattr("app.services.runtime.get_runtime", lambda: Runtime())
-    haproxy.generate_config(db)
-    dest = tmp_path / "certs" / "haproxy" / "site.pem"
+    _record_applied_config(db, tmp_path, monkeypatch)
+    dest = _combined_dest(tmp_path / "certs", cert)
     assert "OLD CERT" in dest.read_text()
 
     bundle.write_text("NEW CERT\nNEW PRIVATE KEY\n")
@@ -205,8 +218,8 @@ def test_reload_refreshes_the_certificate_the_running_config_binds(db, tmp_path,
     monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(cert_root))
     monkeypatch.setattr(haproxy.settings, "SWARM_MODE", False)
     monkeypatch.setattr("app.services.runtime.get_runtime", lambda: Runtime())
-    haproxy.generate_config(db)
-    dest = cert_root / "haproxy" / "site.pem"
+    _record_applied_config(db, tmp_path, monkeypatch)
+    dest = _combined_dest(cert_root, site)
     assert "OLD CERT" in dest.read_text()
 
     # The listener now points at another certificate, but that change is not applied.
@@ -216,7 +229,7 @@ def test_reload_refreshes_the_certificate_the_running_config_binds(db, tmp_path,
     result = haproxy.reload_haproxy(reload_agent=False)
     assert result["status"] == "ok"
     assert "NEW CERT" in dest.read_text()
-    assert not (cert_root / "haproxy" / "other.pem").exists()
+    assert not _combined_dest(cert_root, other).exists()
 
 
 def test_pending_unreadable_certificate_does_not_block_reload(db, tmp_path, monkeypatch):
@@ -243,13 +256,101 @@ def test_pending_unreadable_certificate_does_not_block_reload(db, tmp_path, monk
     db.commit()
 
     monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(cert_root))
-    haproxy.generate_config(db)
+    _record_applied_config(db, tmp_path, monkeypatch)
 
     extra = make_listener(db, backend=backend, name="pending", bind_port=8443, ssl_enabled=True)
     extra.certificate_id = pending.id
     db.commit()
     haproxy.refresh_combined_certs(db)
-    assert "OLD CERT" in (cert_root / "haproxy" / "site.pem").read_text()
+    assert "OLD CERT" in _combined_dest(cert_root, site).read_text()
+
+
+def test_stale_unbound_certificate_does_not_block_refresh(db, tmp_path, monkeypatch):
+    from app.models.models import Certificate
+
+    cert_root = tmp_path / "certs"
+    folder = cert_root / "site"
+    folder.mkdir(parents=True)
+    (folder / "haproxy.pem").write_text("OLD CERT\nPRIVATE KEY\n")
+    (folder / "privkey.pem").write_text("PRIVATE KEY\n")
+    site = Certificate(
+        name="site",
+        domain="site.test",
+        cert_path=str(folder / "haproxy.pem"),
+        key_path=str(folder / "privkey.pem"),
+    )
+    stale = Certificate(
+        name="stale",
+        domain="stale.test",
+        cert_path=str(cert_root / "missing" / "haproxy.pem"),
+        key_path=str(cert_root / "missing" / "privkey.pem"),
+    )
+    db.add_all([site, stale])
+    db.flush()
+    _backend, listener = _http_stack(db, ssl_enabled=True, bind_port=443)
+    listener.certificate_id = site.id
+    db.commit()
+
+    monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(cert_root))
+    _record_applied_config(db, tmp_path, monkeypatch)
+    leftover = cert_root / "haproxy" / f"{stale.id}-stale.pem"
+    leftover.write_text("STALE CERT\nPRIVATE KEY\n")
+
+    haproxy.refresh_combined_certs(db)
+    assert leftover.exists()
+    assert "OLD CERT" in _combined_dest(cert_root, site).read_text()
+
+    class Runtime:
+        def reload_agent(self):
+            return None
+
+        def dataplane_exec(self, command, timeout=15):
+            return 0, "Success=1\n"
+
+    monkeypatch.setattr(haproxy.settings, "SWARM_MODE", False)
+    monkeypatch.setattr("app.services.runtime.get_runtime", lambda: Runtime())
+    result = haproxy.reload_haproxy(reload_agent=False)
+    assert result["status"] == "ok"
+    assert not leftover.exists()
+    assert _combined_dest(cert_root, site).exists()
+
+
+def test_colliding_certificate_names_write_separate_files(db, tmp_path, monkeypatch):
+    from app.models.models import Certificate
+
+    cert_root = tmp_path / "certs"
+    certs = []
+    for index, (name, text) in enumerate((("a b", "CERT AB"), ("a_b", "CERT A_B"))):
+        folder = cert_root / f"src{index}"
+        folder.mkdir(parents=True)
+        (folder / "haproxy.pem").write_text(f"{text}\nPRIVATE KEY\n")
+        (folder / "privkey.pem").write_text("PRIVATE KEY\n")
+        cert = Certificate(
+            name=name,
+            domain=f"{name.replace(' ', '')}.test",
+            cert_path=str(folder / "haproxy.pem"),
+            key_path=str(folder / "privkey.pem"),
+        )
+        db.add(cert)
+        certs.append(cert)
+    db.flush()
+    backend = make_backend(db, name="web")
+    make_server(db, backend.id, address="10.0.0.8", port=8080)
+    first = make_listener(db, backend=backend, name="one", ssl_enabled=True, bind_port=443)
+    second = make_listener(db, backend=backend, name="two", ssl_enabled=True, bind_port=8443)
+    first.certificate_id = certs[0].id
+    second.certificate_id = certs[1].id
+    db.commit()
+
+    monkeypatch.setattr(haproxy.settings, "CERT_DIR", str(cert_root))
+    cfg = haproxy.generate_config(db)
+    first_pem = cert_root / "haproxy" / f"{certs[0].id}-a_b.pem"
+    second_pem = cert_root / "haproxy" / f"{certs[1].id}-a_b.pem"
+    assert first_pem != second_pem
+    assert "CERT AB" in first_pem.read_text()
+    assert "CERT A_B" in second_pem.read_text()
+    assert f"crt {first_pem}" in cfg
+    assert f"crt {second_pem}" in cfg
 
 
 def test_disabled_listener_does_not_block_certificate_refresh(db, tmp_path, monkeypatch):

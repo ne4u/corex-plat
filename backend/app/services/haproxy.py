@@ -36,6 +36,8 @@ settings = get_settings()
 _CONFIG_LOCK_PATH = ".config_write.lock"
 _reload_lock = threading.Lock()
 _NAME_RE = re.compile(r"[^A-Za-z0-9_.-]")
+_CRT_RE = re.compile(r"\bcrt\s+(\S+)")
+_COMBINED_ID_RE = re.compile(r"^(\d+)-")
 
 
 def _safe_name(name: str) -> str:
@@ -151,13 +153,22 @@ def _combined_pem(cert_path: str, key_path: str, dest: Path) -> str:
     return str(dest)
 
 
+def _combined_filename(cert: Certificate) -> str:
+    """Stable combined-PEM name. The id keeps renamed or colliding names apart."""
+    name = _safe_name(getattr(cert, "name", None) or str(getattr(cert, "id", "") or "cert"))
+    cert_id = getattr(cert, "id", None)
+    if cert_id is None:
+        return f"{name}.pem"
+    return f"{int(cert_id)}-{name}.pem"
+
+
 def _listener_certs(listener: Listener, db: Session) -> list[str]:
     from app.services.angie import _listener_cert_records
 
     out: list[str] = []
     cert_dir = Path(settings.CERT_DIR) / "haproxy"
     for cert, pem, key in _listener_cert_records(listener, db):
-        dest = cert_dir / f"{_safe_name(getattr(cert, 'name', None) or str(cert.id))}.pem"
+        dest = cert_dir / _combined_filename(cert)
         try:
             out.append(_combined_pem(pem, key, dest))
         except OSError as exc:
@@ -167,24 +178,73 @@ def _listener_certs(listener: Listener, db: Session) -> list[str]:
     return out
 
 
-def refresh_combined_certs(db: Session) -> None:
-    """Rewrite the combined PEMs already on disk.
+def _applied_config_text() -> str:
+    cfg_path = Path(settings.HAPROXY_CONFIG_PATH)
+    applied = Path(f"{cfg_path}.applied")
+    source = applied if applied.exists() else cfg_path
+    if not source.exists():
+        return ""
+    return source.read_text()
 
-    Those files are what the running HAProxy config binds. Renewal updates the
-    source certificate in place, and the listener rows may already name a
-    different certificate that has not been applied yet.
-    """
+
+def _bound_combined_certs() -> list[Path]:
+    """Combined PEMs named by the config HAProxy is running, or about to load."""
     cert_dir = Path(settings.CERT_DIR) / "haproxy"
-    if not cert_dir.is_dir():
-        return
-    certs = {
-        _safe_name(cert.name or str(cert.id)): cert
-        for cert in db.query(Certificate).all()
-    }
-    for dest in sorted(cert_dir.glob("*.pem")):
-        cert = certs.get(dest.stem)
-        if cert is None or not cert.cert_path:
+    try:
+        cert_root = cert_dir.resolve()
+    except OSError:
+        cert_root = cert_dir
+    bound: list[Path] = []
+    seen: set[Path] = set()
+    for raw in _CRT_RE.findall(_applied_config_text()):
+        path = Path(raw)
+        try:
+            parent = path.parent.resolve()
+        except OSError:
+            parent = path.parent
+        if parent != cert_root and path.parent != cert_dir:
             continue
+        if path in seen:
+            continue
+        seen.add(path)
+        bound.append(path)
+    return bound
+
+
+def _certificate_for_pem(
+    dest: Path,
+    by_id: dict[int, Certificate],
+    by_name: dict[str, Certificate],
+) -> Certificate | None:
+    match = _COMBINED_ID_RE.match(dest.stem)
+    if match:
+        cert = by_id.get(int(match.group(1)))
+        if cert is not None:
+            return cert
+    return by_name.get(dest.stem)
+
+
+def refresh_combined_certs(db: Session) -> None:
+    """Rewrite the combined PEMs the applied HAProxy config binds.
+
+    Renewal updates the source certificate in place, and the listener rows may
+    already name a different certificate that has not been applied yet. A PEM
+    left on disk after a listener moved or was deleted is not refreshed, and a
+    missing source for that unused file does not fail the reload.
+    """
+    bound = _bound_combined_certs()
+    if not bound:
+        return
+    certs = db.query(Certificate).all()
+    by_id = {int(cert.id): cert for cert in certs if cert.id is not None}
+    by_name = {_safe_name(cert.name or str(cert.id)): cert for cert in certs}
+    for dest in bound:
+        cert = _certificate_for_pem(dest, by_id, by_name)
+        if cert is None or not cert.cert_path:
+            if dest.exists():
+                logger.warning("HAProxy certificate %s has no matching certificate row", dest)
+                continue
+            raise ValueError(f"could not refresh HAProxy certificate {dest}: certificate is missing")
         if not Path(cert.cert_path).exists():
             raise ValueError(f"could not refresh HAProxy certificate {dest}: source certificate is missing")
         key = cert.key_path if cert.key_path and Path(cert.key_path).exists() else cert.cert_path
@@ -192,6 +252,34 @@ def refresh_combined_certs(db: Session) -> None:
             _combined_pem(cert.cert_path, key, dest)
         except OSError as exc:
             raise ValueError(f"could not refresh HAProxy certificate {dest}: {exc}") from exc
+
+
+def drop_unbound_combined_certs() -> None:
+    """Remove combined PEMs the applied config no longer binds.
+
+    Call this only after HAProxy has accepted that config. A rejected reload
+    still serves the previous files.
+    """
+    cert_dir = Path(settings.CERT_DIR) / "haproxy"
+    if not cert_dir.is_dir():
+        return
+    bound = set()
+    for path in _bound_combined_certs():
+        try:
+            bound.add(path.resolve())
+        except OSError:
+            bound.add(path)
+    for dest in cert_dir.glob("*.pem"):
+        try:
+            resolved = dest.resolve()
+        except OSError:
+            resolved = dest
+        if resolved in bound or dest in bound:
+            continue
+        try:
+            dest.unlink()
+        except OSError as exc:
+            logger.warning("could not remove unused HAProxy certificate %s: %s", dest, exc)
 
 
 def _raw_options(options: Any) -> list[str]:
@@ -836,6 +924,7 @@ def reload_haproxy(*, reload_agent: bool = True) -> dict[str, Any]:
         failed = {n: r for n, r in nodes.items() if r.get("status") == "error"}
         if failed:
             return {"status": "error", "message": "HAProxy reload failed on a peer", "nodes": nodes}
+        drop_unbound_combined_certs()
         return {"status": "ok", "message": "HAProxy reloaded", "nodes": nodes}
 
     from .runtime import get_runtime
@@ -862,6 +951,7 @@ def reload_haproxy(*, reload_agent: bool = True) -> dict[str, Any]:
                 "output": out,
             }
         if "Success=1" in out:
+            drop_unbound_combined_certs()
             return {"status": "ok", "message": "HAProxy reloaded"}
         return {"status": "error", "message": f"HAProxy master reload gave no result: {out}"}
 
