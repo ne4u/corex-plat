@@ -49,6 +49,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -1053,6 +1054,8 @@ def _mcp_gateway_proxy_body(ctx: _GenCtx) -> str:
     protected-resource metadata (it builds the resource URL from them).
     The gateway believes X-Forwarded-* from here, so none of them may be the
     client's own: it checks Web Bot Auth signatures against the host.
+
+    It sets no `xngin_var` of its own, so Angie hands it the server's list.
     """
     return "\n".join([
         f"proxy_pass  http://{_MCP_GATEWAY_UPSTREAM};",
@@ -1066,7 +1069,7 @@ def _mcp_gateway_proxy_body(ctx: _GenCtx) -> str:
         "proxy_buffering  off;",
         "proxy_read_timeout  300s;",
         "proxy_send_timeout  300s;",
-    ] + ctx.location_real_ip + ctx.cur_listener_vars)
+    ] + ctx.location_real_ip + ctx.mcp_vars)
 
 
 # ------------------------------------------------------------------
@@ -1893,6 +1896,12 @@ class _GenCtx:
         # Every proxy location therefore re-emits this list (filled
         # per listener by generate_server_block) alongside backend_id.
         self.cur_listener_vars: list[str] = []
+        # The same list for the MCP route, if that must not inherit it: a raw
+        # option adds variables to the server that no location has had so far.
+        self.mcp_vars: list[str] = []
+        # Response pages of the listener being generated: the name of each file
+        # without its suffix, and its content type.
+        self.cur_pages: dict[str, str] = {}
         # Server-level add_header lines of the listener being generated;
         # see _with_server_add_headers.
         self.server_add_headers: list[str] = []
@@ -3055,8 +3064,7 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> tuple[list
             if not ep:
                 continue
             prefix = f"r{r.id}_"
-            path = _write_error_page(listener, ep, ctx, prefix, _page_values(r.error_page_query))
-            uri = _ep_uri(listener, ep, prefix)
+            uri = _write_error_page(listener, ep, ctx, prefix, _page_values(r.error_page_query))
             # An `error_page` for the whole server would show the page of this
             # rule for every other response with that status, too.
             gate = f"{_EP_PATH}{_safe_name(listener.name)}/r{r.id}"
@@ -3064,7 +3072,6 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> tuple[list
             error, sent = (ep.code, "") if _is_error_code(ep.code) else (418, f"={ep.code}  ")
             out.append(f"if ($uri ~ {_map_quote(pat)}) {{ rewrite ^ {gate} last; }}")
             out.append(_block(f"location = {gate}", f"internal;\nerror_page  {error}  {sent}{uri};\nreturn  {error};"))
-            out.append(_error_page_location(uri, path, ep))
             continue
         target, _ = fill_redirect_target(_safe_regex(r.target))
         if not target:
@@ -3287,7 +3294,10 @@ def _page_values(query: str | None) -> dict[str, str]:
 def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "",
                       values: dict[str, str] | None = None) -> str:
     """Render `{{var}}` → SSI echo, or its value if it is one of ``values``,
-    and write the page file."""
+    and write the page file. Returns its internal address.
+
+    Old files stay. A preview comes through here as well, and so does a config
+    that Angie rejects: the running one may still show them."""
     content = (ep.content or "").replace("\r", "")
     lname = _safe_name(listener.name)
 
@@ -3307,23 +3317,46 @@ def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "",
     content = _EP_TEMPLATE_RE.sub(sub, content)
     d = _errorfiles_dir(listener) / "_cx_ep"
     _ensure_angie_dir(d)
-    fname = f"{prefix}{ep.code}-{ep.id}.html"
-    dest = d / fname
+    uri = _ep_uri(listener, ep, prefix)
+    dest = d / uri.rsplit("/", 1)[-1]
     dest.write_text(content)
     _angie_readable_file(dest)
-    return str(dest)
+    ctx.cur_pages[dest.stem] = _safe_token(ep.content_type) or "text/html"
+    return uri
 
 
-def _error_page_location(uri: str, path: str, ep) -> str:
-    # empty types{} + default_type forces the stored content_type over
-    # the .html mime lookup
-    return _block(f"location = {uri}", "\n".join([
+# Angie takes no more than 4096 characters for the address of a location.
+_PAGES_PER_LOCATION = 100
+
+
+def _error_page_locations(listener: Listener, pages: dict[str, str]) -> list[str]:
+    """The location for the folder with the pages of a listener. It only knows
+    the current ones, by content type: a file of an old config is a 404, also
+    for a backend that asks for it with `X-Accel-Redirect`.
+
+    Those inside are regexes. `^~` keeps them ahead of any other location, and a
+    variable keeps the name, as a `map` with a regex can replace `$1`."""
+    if not pages:
+        return []
+    folder = f"{_EP_PATH}{_safe_name(listener.name)}/"
+    names: dict[str, list[str]] = {}
+    for name, content_type in pages.items():
+        names.setdefault(content_type, []).append(re.escape(name))
+    return [_block(f"location ^~ {folder}", "\n".join([
         "internal;",
         "ssi  on;",
-        f"alias  {path};",
+        # empty types{} + default_type forces the stored content_type over
+        # the .html mime lookup
         "types  { }",
-        f'default_type  {_safe_token(ep.content_type) or "text/html"};',
-    ]))
+        "return  404;",
+        *(
+            _block(f"location ~ ^{re.escape(folder)}(?<cx_page_file>{'|'.join(some)})\\.html$", "\n".join([
+                f"alias  {_errorfiles_dir(listener)}/_cx_ep/$cx_page_file.html;",
+                f"default_type  {content_type};",
+            ]))
+            for content_type, same in names.items() for some in itertools.batched(same, _PAGES_PER_LOCATION)
+        ),
+    ]))]
 
 
 def _is_error_code(code: int) -> bool:
@@ -3346,10 +3379,7 @@ def _emit_error_pages(listener: Listener, db: Session, ctx: _GenCtx) -> list[str
         if (listener.id, ep.code) in ctx.err_codes:
             continue
         ctx.err_codes.add((listener.id, ep.code))
-        path = _write_error_page(listener, ep, ctx)
-        uri = _ep_uri(listener, ep)
-        out.append(f"error_page  {ep.code}  {uri};")
-        out.append(_error_page_location(uri, path, ep))
+        out.append(f"error_page  {ep.code}  {_write_error_page(listener, ep, ctx)};")
     return out
 
 
@@ -4363,6 +4393,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     ctx.cur_site_mixed = False
     ctx.location_clears = {}
     ctx.cur_listener_rewrites = False
+    ctx.cur_pages = {}
     if not listener.enabled:
         return ""
     name = _safe_name(listener.name)
@@ -4527,6 +4558,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         # evaluating http.request.tls.cipher resolve it.
         lines.append('xngin_var     ssl_cipher   "$ssl_cipher";')
         ctx.cur_listener_vars.append('xngin_var     ssl_cipher   "$ssl_cipher";')
+    raw_vars = {"xngin_var", "include"}.intersection(map(_directive, listener_section_opts))
+    ctx.mcp_vars = ctx.cur_listener_vars if raw_vars else []
 
     # Error pages: `error_page` at server level catches nginx/upstream
     # errors; agent verdict denies get the same pages from the bundle.
@@ -4580,6 +4613,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
             f"server_name  {name};",
             *before_certs,
             *lines,
+            *_error_page_locations(listener, ctx.cur_pages),
             *headers({listener.default_backend_id or 0}),
             # It often has no backend: those of the sites that it leads to know.
             *(real_ip or _real_ip_of_sites(legacy_redirect_listeners(listener, all_listeners), ctx, db)),
@@ -4603,7 +4637,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     real_ip = _emit_server_real_ip(listener, rows, ctx, db)
     redirects, redirect_kinds = _emit_redirects(listener, db, ctx)
     rewrites = _emit_rewrites(listener, db, ctx)
-    pages = any(f"location = {_EP_PATH}" in line for line in [*lines, *redirects])
+    pages = bool(ctx.cur_pages)
+    page_locations = _error_page_locations(listener, ctx.cur_pages)
     if redirects or rewrites:
         redirects = [*_emit_own_paths_guard(listener, db, pages), *redirects]
     redirects = [*_emit_early_data_guard(listener), *redirects]
@@ -4645,14 +4680,15 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
 
     default_backend = ctx.backends.get(listener.default_backend_id)
     repeated = [
-        *before_certs, *after_certs, *redirects, *page_protect_locations(), *endpoints, *acme,
+        *before_certs, *after_certs, *page_locations, *redirects, *page_protect_locations(), *endpoints, *acme,
         *(line for host, line in rewrites if not host),
     ]
     sites = _listener_sites(
         rules,
         cert_groups,
         default_backend.id if default_backend and not to_mcp else None,
-        sum(line.startswith(("if ", "location ")) for line in repeated),
+        sum(line.startswith(("if ", "location ")) for line in repeated)
+        + sum(block.count("\n    location ") for block in page_locations),
     )
     any_depth = len(cert_groups) <= 1
     rewrite_sites = {host: _site_of_host(host, sites, any_depth) for host, _ in rewrites if host}
@@ -4724,6 +4760,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
             *before_certs,
             *(_static_cert_lines(cert_groups[site.cert_group][1]) if cert_groups else []),
             *after_certs,
+            *page_locations,
             *header_lines,
             *real_ip,
             *_emit_site_routing(default_id, checked, ctx, bool(redirects or own_locations), pages),
@@ -5176,6 +5213,72 @@ def generate_http_tuning(db: Session, raw: dict[str, str] | None = None) -> list
     return lines
 
 
+class _Shareable(NamedTuple):
+    """Directives that Angie hands down from `http{}`."""
+
+    used: str  # the generated line that is there wherever these count
+    names: tuple[str, ...]
+    blocked_by: frozenset[str]  # raw options that make them count elsewhere, too
+
+
+_SHAREABLE = (
+    _Shareable(
+        "ssl_session_tickets",
+        # The one that marks the TLS servers is the last one to go.
+        ("ssl_protocols", "ssl_ciphers", "ssl_ecdh_curve", "ssl_session_tickets"),
+        # A listener without TLS here can have it from raw options.
+        frozenset({"ssl_certificate", "ssl_reject_handshake"}),
+    ),
+    *(_Shareable(
+        name,
+        (f"{name}_comp_level", f"{name}_min_length", f"{name}_types"),
+        frozenset({name}),
+    ) for name in ("zstd", "brotli", "gzip")),
+)
+# Angie's own values, for a server that has none where the others share one.
+# The `*_types` are not here: Angie warns about its own, text/html.
+_ANGIE_DEFAULTS = {"ssl_ciphers": "HIGH:!aNULL:!MD5", "ssl_ecdh_curve": "auto"}
+
+
+def _share_settings(blocks: list[str], raw: set[str]) -> tuple[list[str], list[str]]:
+    """What most server blocks or locations set alike, for `http{}`, and the
+    blocks of the listeners without it. With many sites that is most of the file.
+
+    Whoever has another value keeps it, and whoever has none gets Angie's own.
+    A directive in a raw option (`raw`: those of `http{}` and all listeners)
+    stays where it is: Angie refuses most of them twice in one place, adds up
+    `ssl_protocols`, and a raw one must not get to where ours has been so far.
+    Nobody knows what is in an `include`.
+    """
+    shared: list[str] = []
+    if "include" in raw:
+        return shared, blocks
+    for used, names, blocked_by in _SHAREABLE:
+        if raw & blocked_by:
+            continue
+        user = re.compile(rf"^( *){used}  .*\n", re.M)
+        users = sum(len(user.findall(block)) for block in blocks)
+        if not users:
+            continue
+        for name in names:
+            setting = re.compile(rf"^ *({name}  .*)\n", re.M)
+            found = Counter(line for block in blocks for line in setting.findall(block))
+            if not found or name in raw:
+                continue
+            line, count = found.most_common(1)[0]
+            without = users - found.total()
+            default = _ANGIE_DEFAULTS.get(name)
+            if count - 1 <= without or (without and not default):
+                continue
+            shared.append(line)
+            if without:
+                own = rf"\g<0>\g<1>{name}  {default};\n"
+                blocks = [block if setting.search(block) else user.sub(own, block) for block in blocks]
+            same = re.compile(rf"^ *{re.escape(line)}\n", re.M)
+            blocks = [same.sub("", block) for block in blocks]
+    return shared, blocks
+
+
 # Angie takes these only before the first `map`, and its Prometheus templates
 # have some.
 _BEFORE_MAPS = ("map_hash_max_size", "map_hash_bucket_size")
@@ -5284,6 +5387,11 @@ def generate_http_section(db: Session) -> str:
         parts += unless_raw(f"webp_cache  {settings.IMG_2_WEBP_CACHE_SIZE};")
     if any(SAVED_ZONE in block for block in listener_blocks):
         parts.append(f"metric_zone  {SAVED_ZONE}:1m  gauge;")
+    raw_names = set(raw).union(*(
+        _raw_directives([o for o in (l.haproxy_options or []) if isinstance(o, dict)]) for l in listeners))
+    shared, listener_blocks = _share_settings(listener_blocks, raw_names)
+    if shared:
+        parts += ["# For every server and location below that does not say otherwise", *shared]
     # Maps collected during server generation must precede the servers.
     if ctx.http_maps:
         # A rewrite or header rule adds the same map for each of its listeners.

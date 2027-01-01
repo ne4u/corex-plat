@@ -318,7 +318,8 @@ def test_each_rule_shows_its_own_page(db):
         assert f'if ($uri ~ "^{source}") {{ rewrite ^ /_cx_ep/http_in/r{rule.id} last; }}' in cfg
         assert re.search(rf"location = /_cx_ep/http_in/r{rule.id} {{\s+internal;\s+"
                          rf"error_page  503  /_cx_ep/http_in/r{rule.id}_503-{page.id}\.html;\s+return  503;", cfg)
-        assert cfg.count(f"location = /_cx_ep/http_in/r{rule.id}_503-{page.id}.html {{") == 1
+    # One location has all of them.
+    assert re.findall(r"location (.*/_cx_ep/\S+(?:\.html|/)) {", cfg) == ["^~ /_cx_ep/http_in/"]
     # The other 503s of the listener keep their page.
     assert re.findall(r"^ {8}error_page .*$", cfg, re.M) == [f"        error_page  503  /_cx_ep/http_in/503-{usual.id}.html;"]
 
