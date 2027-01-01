@@ -144,5 +144,32 @@ def test_every_xngin_var_list_names_the_proxy_and_returns_the_unique_id(db):
                 checked += 1
         elif words[:1] == ["xngin_var"]:
             blocks[-1].append(" ".join(words[1:]))
-    # Three servers, and at least a location in each and the MCP route.
-    assert checked >= 7
+    # Three servers, and at least a location in each. The MCP route inherits
+    # the list of its server.
+    assert checked >= 6
+
+
+def _vars(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip().startswith("xngin_var")]
+
+
+@pytest.mark.parametrize("raw, repeated", [
+    (None, False),
+    ({"directive": "client_body_timeout", "value": "20s"}, False),
+    # No location has had this one so far.
+    ({"directive": "xngin_var", "value": "mine 1"}, True),
+    ({"directive": "include", "value": "/etc/angie/mine.conf"}, True),
+])
+def test_the_mcp_route_has_the_variables_of_its_server(db, raw, repeated):
+    set_setting(db, "mcp_gateway_enabled", "true")
+    listener = _web_listener(db, options={"mcp_route_enabled": True, "api_armor": True})
+    listener.haproxy_options = [raw] if raw else []
+    db.flush()
+    cfg = angie.generate_config(db)
+    ours = [line for line in _vars(cfg.split("location ", 1)[0]) if "mine" not in line]
+    assert 'xngin_var     api_armor    "1";' in ours
+    for path in ("/mcp", "/.well-known/oauth-protected-resource"):
+        route = cfg.split(f"location ^~ {path} {{", 1)[1].split("}", 1)[0]
+        assert _vars(route) == (ours if repeated else [])
+    # A location with a variable of its own inherits none of the others.
+    assert _vars(cfg.split("location / {", 1)[1].split("}", 1)[0])[1:] == ours
