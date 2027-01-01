@@ -57,7 +57,8 @@ def test_error_pages_are_written_readable_by_angie(db):
     uri = angie._ep_uri(listener, page)
     assert f"error_page  403  {uri};" in cfg
     assert uri == f"/_cx_ep/http_in/{dest.name}"
-    assert f"location ^~ /_cx_ep/http_in/ {{\n            internal;\n            ssi  on;\n            alias  {folder}/;" in cfg
+    assert "location ^~ /_cx_ep/http_in/ {\n            internal;\n            ssi  on;" in cfg
+    assert f"alias  {folder}/$cx_page_file.html;" in cfg
 
 
 def test_error_pages_ignore_a_restrictive_umask(db):

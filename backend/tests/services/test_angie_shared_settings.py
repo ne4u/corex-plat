@@ -6,6 +6,7 @@ So these tests work out what every server and location ends up with.
 
 import json
 import re
+import shutil
 from collections import Counter
 
 import pytest
@@ -234,43 +235,134 @@ def _page(db, code, content_type="text/html"):
     return page
 
 
-def _page_locations(cfg):
-    return {block.removeprefix("location "): own for block, own, _ in _blocks(cfg)
-            if block.startswith("location") and "alias" in own}
+@pytest.fixture(autouse=True)
+def _no_old_pages():
+    """All tests have the same folder for the files of a config."""
+    shutil.rmtree(angie._config_dir() / "errorfiles", ignore_errors=True)
 
 
-def test_one_location_has_the_pages_of_a_listener(db):
+def _rule_page(db, page, name="r", **fields):
+    rule = Redirect(name=name, source="/off", target="", type="permanent", code=page.code, error_page_id=page.id, **fields)
+    db.add(rule)
+    db.flush()
+    return rule
+
+
+def _folder(listener):
+    return angie._errorfiles_dir(listener) / "_cx_ep"
+
+
+def _shown(cfg, listener):
+    """What Angie shows for the address of each file that is in the folder of
+    the pages: the file and its content type, or None for a 404."""
+    own = {block: own for block, own, _ in _blocks(cfg)}
+    folder = f"/_cx_ep/{listener.name}/"
+    outer = own[f"location ^~ {folder}"]
+    assert outer == {"internal": [""], "ssi": ["on"], "return": ["404"]}
+    inner = {block.removeprefix("location ~ "): own for block, own in own.items() if block.startswith("location ~ ^/_cx_ep")}
+    shown = {}
+    for file in _folder(listener).iterdir():
+        found = None
+        for pattern, page in inner.items():
+            if match := re.search(pattern.replace("(?<", "(?P<"), folder + file.name):
+                assert not found
+                [alias], [content_type] = page["alias"], page["default_type"]
+                found = (alias.replace("$cx_page_file", match["cx_page_file"]), content_type)
+        shown[file.name] = found
+    return shown
+
+
+def test_a_listener_shows_its_pages(db):
     listener = make_listener(db, backend=_backend(db, "web"), name="web")
-    pages = [_page(db, code) for code in (502, 503, 504)]
+    pages = [_page(db, 502), _page(db, 503, "application/json"), _page(db, 504), _page(db, 413, "text/plain")]
     # A rule shows one of them, in the same folder.
-    db.add(Redirect(name="r", source="/off", target="", type="permanent", code=503, error_page_id=pages[1].id))
+    rule = _rule_page(db, pages[1])
+    cfg = angie.generate_config(db)
+    shown = _shown(cfg, listener)
+    assert shown == {name: (str(_folder(listener) / name), content_type) for name, content_type in {
+        f"502-{pages[0].id}.html": "text/html",
+        f"503-{pages[1].id}.html": "application/json",
+        f"504-{pages[2].id}.html": "text/html",
+        f"413-{pages[3].id}.html": "text/plain",
+        f"r{rule.id}_503-{pages[1].id}.html": "application/json",
+    }.items()}
+    # Each address that the config shows is one of them.
+    assert sorted(re.findall(r"/_cx_ep/web/(\S+\.html);", cfg)) == sorted(shown)
+    assert cfg.count("types  { }") == 1
+
+
+def test_no_location_has_a_page_of_an_old_config(db):
+    """Its file is still there: the config may be a preview, or Angie may
+    reject it, and the running one still shows that page."""
+    listener = make_listener(db, backend=_backend(db, "web"), name="web")
+    stays, goes = _page(db, 502), _page(db, 504)
+    kept, gone, moved = (_rule_page(db, stays, name) for name in ("kept", "gone", "moved"))
+    angie.generate_config(db)
+    before = {file.name: file.read_text() for file in _folder(listener).iterdir()}
+    assert len(before) == 5
+
+    db.delete(goes)
+    db.delete(gone)
+    other = _page(db, 503)
+    moved.code, moved.error_page_id = 503, other.id
+    db.flush()
+    shown = _shown(angie.generate_config(db), listener)
+    assert {name for name, page in shown.items() if page} == {
+        f"502-{stays.id}.html", f"503-{other.id}.html",
+        f"r{kept.id}_502-{stays.id}.html", f"r{moved.id}_503-{other.id}.html"}
+    assert {name for name, page in shown.items() if not page} == {
+        f"504-{goes.id}.html", f"r{gone.id}_502-{stays.id}.html", f"r{moved.id}_502-{stays.id}.html"}
+    assert all((_folder(listener) / name).read_text() == text for name, text in before.items())
+
+
+def test_a_rule_page_with_another_query_replaces_the_old_one(db):
+    """It has the same name, so nothing of the old query is left."""
+    listener = make_listener(db, backend=_backend(db, "web"), name="web")
+    page = _page(db, 503)
+    page.content = "{{message}}"
+    rule = _rule_page(db, page, error_page_query="message=old")
+    file = _folder(listener) / f"r{rule.id}_503-{page.id}.html"
+    for message in ("old", "new"):
+        rule.error_page_query = f"message={message}"
+        db.flush()
+        shown = _shown(angie.generate_config(db), listener)
+        assert shown[file.name] and len(shown) == 2
+        assert file.read_text() == message
+
+
+def test_the_name_of_a_listener_is_not_a_pattern(db):
+    listener = make_listener(db, backend=_backend(db, "web"), name="a.b-c")
+    page = _page(db, 502)
+    cfg = angie.generate_config(db)
+    assert all(_shown(cfg, listener).values())
+    [pattern] = re.findall(r"location ~ (\^/_cx_ep/\S+) {", cfg)
+    pattern = re.compile(pattern.replace("(?<", "(?P<"))
+    for address in (f"/_cx_ep/aXb-c/502-{page.id}.html", f"/_cx_ep/a.b-c/x/502-{page.id}.html",
+                    f"/_cx_ep/a.b-c/502-{page.id}Xhtml", f"/_cx_ep/a.b-c/1502-{page.id}.html",
+                    f"/_cx_ep/a.b-c/502-{page.id}.html/x"):
+        assert not pattern.search(address)
+
+
+def test_many_rule_pages_fit_in_a_config(db):
+    """Angie refuses a parameter of more than 4096 characters."""
+    listener = make_listener(db, backend=_backend(db, "web"), name="w" * 100)
+    page = _page(db, 503)
+    db.add_all(Redirect(id=2_000_000_000 + n, name=f"r{n}", source=f"/{n}", target="", type="permanent", code=503,
+                        error_page_id=page.id) for n in range(450))
     db.flush()
     cfg = angie.generate_config(db)
-    folder = angie._errorfiles_dir(listener) / "_cx_ep"
-    assert _page_locations(cfg) == {"^~ /_cx_ep/web/": {
-        "internal": [""], "ssi": ["on"], "alias": [f"{folder}/"], "default_type": ["text/html"]}}
-    assert cfg.count('types  { }') == 1
-    shown = re.findall(r"/_cx_ep/web/(\S+\.html);", cfg)
-    assert len(shown) == 4 and all((folder / name).is_file() for name in shown)
-
-
-def test_a_page_of_another_type_has_a_location_of_its_own(db):
-    listener = make_listener(db, backend=_backend(db, "web"), name="web")
-    _page(db, 502)
-    _page(db, 504)
-    other = _page(db, 503, "application/json")
-    locations = _page_locations(angie.generate_config(db))
-    uri = angie._ep_uri(listener, other)
-    assert {match: own["default_type"] for match, own in locations.items()} == {
-        "^~ /_cx_ep/web/": ["text/html"], f"= {uri}": ["application/json"]}
-    assert locations[f"= {uri}"]["alias"] == [str(angie._errorfiles_dir(listener) / "_cx_ep" / uri.split("/")[-1])]
+    shown = _shown(cfg, listener)
+    assert len(shown) == 451 and all(shown.values())
+    assert max(map(len, cfg.split())) < 4096
 
 
 def test_each_listener_has_its_own_folder(db):
-    for port, name in ((80, "a"), (81, "b")):
-        make_listener(db, backend=_backend(db, name), name=name, bind_port=port)
+    listeners = [make_listener(db, backend=_backend(db, name), name=name, bind_port=port) for port, name in ((80, "a"), (81, "b"))]
     _page(db, 502)
-    assert list(_page_locations(angie.generate_config(db))) == ["^~ /_cx_ep/a/", "^~ /_cx_ep/b/"]
+    cfg = angie.generate_config(db)
+    assert re.findall(r"location \^~ (/_cx_ep/\S+) {", cfg) == ["/_cx_ep/a/", "/_cx_ep/b/"]
+    assert cfg.count("location ~ ^/_cx_ep/") == 2
+    assert all(f"alias  {_folder(listener)}/$cx_page_file.html;" in cfg for listener in listeners)
 
 
 def test_a_listener_that_only_redirects_has_its_pages_too(db):
@@ -279,22 +371,22 @@ def test_a_listener_that_only_redirects_has_its_pages_too(db):
     _page(db, 502)
     db.flush()
     cfg = angie.generate_config(db)
-    assert list(_page_locations(cfg)) == ["^~ /_cx_ep/old/"]
+    assert all(_shown(cfg, listener).values())
     assert "error_page  502  /_cx_ep/old/" in cfg
 
 
-def test_pages_cost_a_server_block_one_location(db, monkeypatch):
+def test_pages_cost_a_server_block_their_locations(db, monkeypatch):
     """`_listener_sites` counts the locations that each block repeats."""
     costs = []
     sites = angie._listener_sites
     monkeypatch.setattr(angie, "_listener_sites", lambda *args: costs.append(args[3]) or sites(*args))
     make_listener(db, backend=_backend(db, "web"))
-    for codes in ((), (502, 503, 504)):
-        for code in codes:
-            _page(db, code)
+    for pages in ((), ((502, "text/html"), (503, "text/html")), ((504, "application/json"),)):
+        for page in pages:
+            _page(db, *page)
         angie.generate_config(db)
-    without, with_pages = costs
-    assert with_pages == without + 1
+    # The folder, and one for each content type in it.
+    assert [cost - costs[0] for cost in costs] == [0, 2, 3]
 
 
 def test_the_whole_file_gets_shorter(db, tmp_path, monkeypatch):

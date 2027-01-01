@@ -1899,8 +1899,9 @@ class _GenCtx:
         # The same list for the MCP route, if that must not inherit it: a raw
         # option adds variables to the server that no location has had so far.
         self.mcp_vars: list[str] = []
-        # Response pages of the listener being generated.
-        self.cur_pages: list[_Page] = []
+        # Response pages of the listener being generated: the name of each file
+        # without its suffix, and its content type.
+        self.cur_pages: dict[str, str] = {}
         # Server-level add_header lines of the listener being generated;
         # see _with_server_add_headers.
         self.server_add_headers: list[str] = []
@@ -3063,8 +3064,7 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> tuple[list
             if not ep:
                 continue
             prefix = f"r{r.id}_"
-            path = _write_error_page(listener, ep, ctx, prefix, _page_values(r.error_page_query))
-            uri = _ep_uri(listener, ep, prefix)
+            uri = _write_error_page(listener, ep, ctx, prefix, _page_values(r.error_page_query))
             # An `error_page` for the whole server would show the page of this
             # rule for every other response with that status, too.
             gate = f"{_EP_PATH}{_safe_name(listener.name)}/r{r.id}"
@@ -3072,7 +3072,6 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> tuple[list
             error, sent = (ep.code, "") if _is_error_code(ep.code) else (418, f"={ep.code}  ")
             out.append(f"if ($uri ~ {_map_quote(pat)}) {{ rewrite ^ {gate} last; }}")
             out.append(_block(f"location = {gate}", f"internal;\nerror_page  {error}  {sent}{uri};\nreturn  {error};"))
-            ctx.cur_pages.append(_Page(uri, path, ep))
             continue
         target, _ = fill_redirect_target(_safe_regex(r.target))
         if not target:
@@ -3295,7 +3294,10 @@ def _page_values(query: str | None) -> dict[str, str]:
 def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "",
                       values: dict[str, str] | None = None) -> str:
     """Render `{{var}}` → SSI echo, or its value if it is one of ``values``,
-    and write the page file."""
+    and write the page file. Returns its internal address.
+
+    Old files stay. A preview comes through here as well, and so does a config
+    that Angie rejects: the running one may still show them."""
     content = (ep.content or "").replace("\r", "")
     lname = _safe_name(listener.name)
 
@@ -3315,47 +3317,46 @@ def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "",
     content = _EP_TEMPLATE_RE.sub(sub, content)
     d = _errorfiles_dir(listener) / "_cx_ep"
     _ensure_angie_dir(d)
-    fname = f"{prefix}{ep.code}-{ep.id}.html"
-    dest = d / fname
+    uri = _ep_uri(listener, ep, prefix)
+    dest = d / uri.rsplit("/", 1)[-1]
     dest.write_text(content)
     _angie_readable_file(dest)
-    return str(dest)
+    ctx.cur_pages[dest.stem] = _safe_token(ep.content_type) or "text/html"
+    return uri
 
 
-class _Page(NamedTuple):
-    """A page file of a listener, and the internal address that shows it."""
-
-    uri: str
-    path: str
-    page: Any  # CustomErrorPage
-
-    @property
-    def content_type(self) -> str:
-        return _safe_token(self.page.content_type) or "text/html"
+# Angie takes no more than 4096 characters for the address of a location.
+_PAGES_PER_LOCATION = 100
 
 
-def _error_page_locations(listener: Listener, pages: list[_Page]) -> list[str]:
-    """One location for the folder with the pages of a listener. Those with
-    another content type than most have their own, which wins over it."""
+def _error_page_locations(listener: Listener, pages: dict[str, str]) -> list[str]:
+    """The location for the folder with the pages of a listener. It only knows
+    the current ones, by content type: a file of an old config is a 404, also
+    for a backend that asks for it with `X-Accel-Redirect`.
+
+    Those inside are regexes. `^~` keeps them ahead of any other location, and a
+    variable keeps the name, as a `map` with a regex can replace `$1`."""
     if not pages:
         return []
-
-    def location(match: str, path: str, content_type: str) -> str:
+    folder = f"{_EP_PATH}{_safe_name(listener.name)}/"
+    names: dict[str, list[str]] = {}
+    for name, content_type in pages.items():
+        names.setdefault(content_type, []).append(re.escape(name))
+    return [_block(f"location ^~ {folder}", "\n".join([
+        "internal;",
+        "ssi  on;",
         # empty types{} + default_type forces the stored content_type over
         # the .html mime lookup
-        return _block(f"location {match}", "\n".join([
-            "internal;",
-            "ssi  on;",
-            f"alias  {path};",
-            "types  { }",
-            f"default_type  {content_type};",
-        ]))
-
-    usual = Counter(page.content_type for page in pages).most_common(1)[0][0]
-    return [
-        location(f"^~ {_EP_PATH}{_safe_name(listener.name)}/", f"{_errorfiles_dir(listener)}/_cx_ep/", usual),
-        *(location(f"= {page.uri}", page.path, page.content_type) for page in pages if page.content_type != usual),
-    ]
+        "types  { }",
+        "return  404;",
+        *(
+            _block(f"location ~ ^{re.escape(folder)}(?<cx_page_file>{'|'.join(some)})\\.html$", "\n".join([
+                f"alias  {_errorfiles_dir(listener)}/_cx_ep/$cx_page_file.html;",
+                f"default_type  {content_type};",
+            ]))
+            for content_type, same in names.items() for some in itertools.batched(same, _PAGES_PER_LOCATION)
+        ),
+    ]))]
 
 
 def _is_error_code(code: int) -> bool:
@@ -3378,10 +3379,7 @@ def _emit_error_pages(listener: Listener, db: Session, ctx: _GenCtx) -> list[str
         if (listener.id, ep.code) in ctx.err_codes:
             continue
         ctx.err_codes.add((listener.id, ep.code))
-        path = _write_error_page(listener, ep, ctx)
-        uri = _ep_uri(listener, ep)
-        out.append(f"error_page  {ep.code}  {uri};")
-        ctx.cur_pages.append(_Page(uri, path, ep))
+        out.append(f"error_page  {ep.code}  {_write_error_page(listener, ep, ctx)};")
     return out
 
 
@@ -4395,7 +4393,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     ctx.cur_site_mixed = False
     ctx.location_clears = {}
     ctx.cur_listener_rewrites = False
-    ctx.cur_pages = []
+    ctx.cur_pages = {}
     if not listener.enabled:
         return ""
     name = _safe_name(listener.name)
@@ -4689,7 +4687,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         rules,
         cert_groups,
         default_backend.id if default_backend and not to_mcp else None,
-        sum(line.startswith(("if ", "location ")) for line in repeated),
+        sum(line.startswith(("if ", "location ")) for line in repeated)
+        + sum(block.count("\n    location ") for block in page_locations),
     )
     any_depth = len(cert_groups) <= 1
     rewrite_sites = {host: _site_of_host(host, sites, any_depth) for host, _ in rewrites if host}
